@@ -273,7 +273,7 @@ class FuelScreen(host: MainActivity) : Screen(host) {
         gravity = Gravity.CENTER
     }
 
-    private fun cap(s: String) = ui.text(s.uppercase(Locale.US), 11f, Palette.MUTED, Ui.Weight.BOLD).apply { letterSpacing = 0.12f }
+    private fun cap(s: String) = ui.caption(s)
 
     private fun stat(label: String, value: TextView, unit: String): LinearLayout =
         ui.vstack(2, cap(label).apply { gravity = Gravity.CENTER }, value, cap(unit).apply { gravity = Gravity.CENTER }).apply {
@@ -320,7 +320,7 @@ class RefillSheet(private val host: MainActivity, private val refill: Refill?) {
         }
         val views = ArrayList<View>()
         views += ui.vstack(2, ui.text(title, 18f, Palette.TEXT, Ui.Weight.BOLD), ui.text(sub, 13f, Palette.MUTED))
-        if (r == null) views += labelled("ODO", odoInput)
+        if (r == null) views += labelled("Odo", odoInput)
         views += ui.hstack(10, labelled("Litres", litresInput), labelled("Amount Paid", amountInput), weighted = true)
         views += ui.text("Either is fine. With only the amount, litres are worked out from your last refill's price.", 12f, Palette.MUTED)
         views += ui.row("Filled To The Top", "Needed for exact km/l", full).apply { setOnClickListener { full.toggle() } }
@@ -396,7 +396,7 @@ class RefillSheet(private val host: MainActivity, private val refill: Refill?) {
         }
 
     private fun labelled(label: String, input: EditText): LinearLayout =
-        ui.vstack(6, ui.text(label.uppercase(Locale.US), 11f, Palette.MUTED, Ui.Weight.BOLD).apply { letterSpacing = 0.12f }, input)
+        ui.vstack(6, ui.caption(label), input)
 }
 
 /** Small bar chart of km/l per tank, oldest on the left. */

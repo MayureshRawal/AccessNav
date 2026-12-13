@@ -100,13 +100,13 @@ object SetupChecklist {
             optional.removeAllViews()
             val all = items(host, onWake)
             val testToFix = all.count { it.test && !it.ok }
-            testCount.text = if (testToFix == 0) "ALL DONE" else "$testToFix TO FIX"
+            testCount.text = if (testToFix == 0) "All Done" else "$testToFix To Fix"
             testCount.setTextColor(if (testToFix == 0) Palette.OK else Palette.WARN)
             val toFix = all.count { it.needed && !it.test && !it.ok }
-            neededCount.text = if (toFix == 0) "ALL DONE" else "$toFix TO FIX"
+            neededCount.text = if (toFix == 0) "All Done" else "$toFix To Fix"
             neededCount.setTextColor(if (toFix == 0) Palette.OK else Palette.WARN)
             val left = all.count { !it.needed && !it.ok }
-            optionalCount.text = if (left == 0) "ALL DONE" else "$left LEFT"
+            optionalCount.text = if (left == 0) "All Done" else "$left Left"
             optionalCount.setTextColor(if (left == 0) Palette.OK else Palette.ACCENT_SOFT)
             for (item in all) {
                 val trailing: View = if (item.ok) {
@@ -127,23 +127,23 @@ object SetupChecklist {
         fill()
         return SettingsPage(
             host, "Setup Checklist",
-            (if (testChecks != null) listOf(header(host, "TEST BUILD", testCount), test) else emptyList<View>()) + listOf(
-                header(host, "NEEDED", neededCount),
+            (if (testChecks != null) listOf(header(host, "Test Build", testCount), test) else emptyList<View>()) + listOf(
+                header(host, "Needed", neededCount),
                 needed,
-                header(host, "OPTIONAL", optionalCount),
+                header(host, "Optional", optionalCount),
                 optional,
             ),
             showHook = { fill() },
         )
     }
 
-    /** Section label with its count on the right, e.g. OPTIONAL ... 2 LEFT. */
+    /** Section label with its count on the right, e.g. Optional ... 2 Left. */
     private fun header(host: MainActivity, label: String, count: View): View {
         val ui = host.ui
         return LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(
-                ui.text(label, 11f, Palette.MUTED, Ui.Weight.BOLD).apply { letterSpacing = 0.12f },
+                ui.caption(label),
                 LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
             )
             addView(count)

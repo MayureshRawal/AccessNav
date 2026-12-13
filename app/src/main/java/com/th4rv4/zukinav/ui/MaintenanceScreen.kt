@@ -86,8 +86,7 @@ class MaintenanceScreen(host: MainActivity) : Screen(host) {
             st.soon -> Palette.WARN to Palette.WARN_BG
             else -> Palette.OK to Palette.OK_BG
         }
-        val chip = ui.text(MaintBook.chip(r, st), 10f, fg, Ui.Weight.BOLD).apply {
-            letterSpacing = 0.08f
+        val chip = ui.text(MaintBook.chip(r, st), 11f, fg, Ui.Weight.BOLD).apply {
             background = ui.rounded(bg, 8)
             setPadding(ui.dp(8), ui.dp(3), ui.dp(8), ui.dp(3))
         }
@@ -249,5 +248,5 @@ class ReminderSheet(private val host: MainActivity, private val reminder: Remind
         ui.input(value, hint, numeric = numeric) {}.apply { gravity = Gravity.START or Gravity.CENTER_VERTICAL }
 
     private fun labelled(label: String, v: View): View =
-        ui.vstack(6, ui.text(label.uppercase(Locale.US), 11f, Palette.MUTED, Ui.Weight.BOLD).apply { letterSpacing = 0.1f }, v)
+        ui.vstack(6, ui.caption(label), v)
 }

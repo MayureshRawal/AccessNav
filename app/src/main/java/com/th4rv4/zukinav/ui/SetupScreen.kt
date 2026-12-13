@@ -41,7 +41,7 @@ class SetupScreen(host: MainActivity) : Screen(host) {
             addView(progress, LinearLayout.LayoutParams(ui.dp(58), ui.dp(58)).apply { marginEnd = ui.dp(14) })
             addView(ui.vstack(
                 2,
-                ui.text("FIRST RUN", 11f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply { letterSpacing = 0.14f },
+                ui.caption("First Run", color = Palette.ACCENT_SOFT),
                 ui.title("Set Up Zuki Nav"),
             ))
         }

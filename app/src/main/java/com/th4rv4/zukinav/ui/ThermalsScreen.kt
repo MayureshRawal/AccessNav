@@ -22,7 +22,7 @@ import java.util.Locale
 class ThermalsScreen(host: MainActivity) : Screen(host) {
 
     private val gauge = ThermalGaugeView(ui.ctx)
-    private val stateChip = ui.text("", 11f, Palette.MUTED, Ui.Weight.BOLD).apply { letterSpacing = 0.08f }
+    private val stateChip = ui.text("", 12f, Palette.MUTED, Ui.Weight.MEDIUM)
     private val warmUpNote = ui.text("", 12f, Palette.MUTED).apply { gravity = Gravity.CENTER }
     private val graph = TempGraphView(ui.ctx)
     private val maxText = number()
@@ -133,7 +133,7 @@ class ThermalsScreen(host: MainActivity) : Screen(host) {
 
     private fun chip(text: String, color: Int) {
         stateChip.visibility = View.VISIBLE
-        stateChip.text = text.uppercase(Locale.US)
+        stateChip.text = text
         stateChip.setTextColor(color)
         stateChip.background = ui.rounded(Accents.withAlpha(color, 0x26), 9)
         stateChip.setPadding(ui.dp(10), ui.dp(3), ui.dp(10), ui.dp(3))
@@ -174,9 +174,6 @@ class ThermalsScreen(host: MainActivity) : Screen(host) {
     private fun stat(value: TextView, label: String): LinearLayout =
         ui.vstack(
             0, value,
-            ui.text(label.uppercase(Locale.US), 10f, Palette.MUTED, Ui.Weight.BOLD).apply {
-                letterSpacing = 0.12f
-                gravity = Gravity.CENTER
-            },
+            ui.caption(label).apply { gravity = Gravity.CENTER },
         ).apply { gravity = Gravity.CENTER_HORIZONTAL }
 }

@@ -197,7 +197,7 @@ class TripsScreen(host: MainActivity) : Screen(host) {
         gravity = Gravity.CENTER
     }
 
-    private fun cap(s: String) = ui.text(s.uppercase(Locale.US), 11f, Palette.MUTED, Ui.Weight.BOLD).apply { letterSpacing = 0.12f }
+    private fun cap(s: String) = ui.caption(s)
 
     private fun column(value: android.widget.TextView, label: String): LinearLayout =
         ui.vstack(0, value, cap(label).apply { gravity = Gravity.CENTER }).apply { gravity = Gravity.CENTER_HORIZONTAL }

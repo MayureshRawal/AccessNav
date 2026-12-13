@@ -43,7 +43,7 @@ class SpeedGaugeView(ctx: Context) : View(ctx) {
     private val arc = strokePaint(stroke)
     private val glow = strokePaint(stroke).apply { maskFilter = BlurMaskFilter(ctx.dpf(7f), BlurMaskFilter.Blur.NORMAL) }
     private val digits = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = DashFonts.numbers }
-    private val unit = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; letterSpacing = 0.2f }
+    private val unit = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val oval = RectF()
 
     private var shown = 0f
@@ -102,7 +102,7 @@ class SpeedGaugeView(ctx: Context) : View(ctx) {
         canvas.drawText(if (speed == null) "--" else shown.roundToInt().toString(), cx, cy + digits.textSize * 0.33f, digits)
         unit.color = Palette.MUTED
         unit.textSize = oval.height() * 0.085f
-        canvas.drawText("KM/H", cx, cy + digits.textSize * 0.33f + unit.textSize * 2f, unit)
+        canvas.drawText("km/h", cx, cy + digits.textSize * 0.33f + unit.textSize * 2f, unit)
     }
 }
 

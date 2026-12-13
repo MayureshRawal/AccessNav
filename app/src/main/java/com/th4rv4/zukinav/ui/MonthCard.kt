@@ -87,7 +87,7 @@ class MonthCard(private val host: MainActivity) {
     /** Reads trips and reminders again. Kept off the per-second refresh, as it reads files. */
     fun reload() {
         val today = LocalDate.now()
-        monthName.text = today.month.getDisplayName(TextStyle.FULL, Locale.US).uppercase(Locale.US)
+        monthName.text = today.month.getDisplayName(TextStyle.FULL, Locale.US)
         val all = TripStore.all(host)
         val (dist, n) = TripFormat.monthTotals(all)
         km.text = if (dist < 10) String.format(Locale.US, "%.1f", dist) else dist.toInt().toString()
@@ -122,7 +122,7 @@ class MonthCard(private val host: MainActivity) {
         gravity = Gravity.CENTER
     }
 
-    private fun cap(s: String) = ui.text(s.uppercase(Locale.US), 11f, Palette.MUTED, Ui.Weight.BOLD).apply { letterSpacing = 0.12f }
+    private fun cap(s: String) = ui.caption(s)
 
     private fun column(value: TextView, label: String): LinearLayout =
         ui.vstack(0, value, cap(label).apply { gravity = Gravity.CENTER }).apply { gravity = Gravity.CENTER_HORIZONTAL }

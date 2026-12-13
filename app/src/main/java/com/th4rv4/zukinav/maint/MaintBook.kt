@@ -135,20 +135,20 @@ object MaintBook {
 
     fun km(v: Int): String = String.format(Locale.US, "%,d", v)
 
-    /** Short state for the chip: "DUE IN 54 KM", "486 KM OVER", "DUE IN 5 DAYS", "2,514 KM". */
+    /** Short state for the chip: "Due In 54 km", "486 km Over", "Due In 5 Days", "2,514 km". */
     fun chip(r: Reminder, st: Status): String = when {
-        !r.active -> "SET INTERVAL"
-        !r.enabled -> "OFF"
-        st.leftKm != null && st.leftKm <= 0 -> if (st.leftKm == 0) "DUE NOW" else "${km(-st.leftKm)} KM OVER"
-        st.due -> "OVERDUE"
-        st.soonByKm -> "DUE IN ${km(st.leftKm!!)} KM"
-        st.soon -> "DUE IN ${days(st.leftDays!!)}"
-        st.leftKm != null -> "${km(st.leftKm)} KM"
-        st.leftDays != null -> "IN ${days(st.leftDays)}"
-        else -> "WAITING FOR ODO"
+        !r.active -> "Set Interval"
+        !r.enabled -> "Off"
+        st.leftKm != null && st.leftKm <= 0 -> if (st.leftKm == 0) "Due Now" else "${km(-st.leftKm)} km Over"
+        st.due -> "Overdue"
+        st.soonByKm -> "Due In ${km(st.leftKm!!)} km"
+        st.soon -> "Due In ${days(st.leftDays!!)}"
+        st.leftKm != null -> "${km(st.leftKm)} km"
+        st.leftDays != null -> "In ${days(st.leftDays)}"
+        else -> "Waiting For Odo"
     }
 
-    private fun days(d: Int): String = if (d == 1) "1 DAY" else "$d DAYS"
+    private fun days(d: Int): String = if (d == 1) "1 Day" else "$d Days"
 
     /** Notification title. */
     fun headline(a: Alert, st: Status): String {

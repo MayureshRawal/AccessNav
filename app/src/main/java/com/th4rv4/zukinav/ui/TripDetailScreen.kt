@@ -125,7 +125,7 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
             LinearLayout(ui.ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                addView(cap("ODO"), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(cap("Odo"), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 addView(odo)
             },
             padDp = 14,
@@ -324,7 +324,7 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
         gravity = Gravity.CENTER
     }
 
-    private fun cap(s: String) = ui.text(s.uppercase(java.util.Locale.US), 11f, Palette.MUTED, Ui.Weight.BOLD).apply { letterSpacing = 0.12f }
+    private fun cap(s: String) = ui.caption(s)
 
     /** Coloured by the rider's engine limits, if set. */
     private fun engineColor(c: Int): Int = when (EngineState.of(c, prefs.engineWarmC, prefs.engineHotC)) {

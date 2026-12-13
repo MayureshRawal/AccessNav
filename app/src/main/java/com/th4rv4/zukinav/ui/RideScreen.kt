@@ -29,7 +29,7 @@ class RideScreen(host: MainActivity) : Screen(host) {
 
     private val panel = DashPanel(host)
     private val statusSlot = FrameLayout(host.ui.ctx)
-    private val dateLine = ui.text("", 11f, Palette.MUTED, Ui.Weight.BOLD).apply { letterSpacing = 0.1f }
+    private val dateLine = ui.caption("")
 
     private val rideValue = ui.text("", 16f, Palette.TEXT, Ui.Weight.MEDIUM)
     private val rideTop = ui.text("", 13f, Palette.MUTED)
@@ -133,7 +133,7 @@ class RideScreen(host: MainActivity) : Screen(host) {
         }
         rideMain = ui.vstack(
             6,
-            ui.text("CURRENT RIDE", 11f, Palette.MUTED, Ui.Weight.BOLD).apply { letterSpacing = 0.08f },
+            ui.caption("Current Ride"),
             LinearLayout(ui.ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -208,7 +208,7 @@ class RideScreen(host: MainActivity) : Screen(host) {
 
         avatar.show(prefs.avatar, prefs.riderName)
         val nav = NavRepository.current
-        dateLine.text = LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE", Locale.US)).uppercase(Locale.US) +
+        dateLine.text = LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE", Locale.US)) +
             " · " + formatTime(LocalTime.now())
         val live = DashService.liveBike
         val data = live ?: prefs.lastBike

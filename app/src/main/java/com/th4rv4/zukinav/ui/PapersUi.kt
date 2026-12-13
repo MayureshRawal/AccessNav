@@ -280,7 +280,7 @@ class PaperSheet(private val host: MainActivity, private val paper: Paper?) {
     }
 
     private fun labelled(label: String, v: View): View =
-        ui.vstack(6, ui.text(label.uppercase(Locale.US), 11f, Palette.MUTED, Ui.Weight.BOLD).apply { letterSpacing = 0.1f }, v)
+        ui.vstack(6, ui.caption(label), v)
 }
 
 /**

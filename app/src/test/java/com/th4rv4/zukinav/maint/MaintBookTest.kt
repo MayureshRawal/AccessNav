@@ -58,7 +58,7 @@ class MaintBookTest {
         s = MaintBook.onOdo(r.first, 12_600, t0)
         assertTrue(MaintBook.check(s, t0, 50).second.isEmpty())
         val st = MaintBook.status(chain(s), 12_600, t0, 50)
-        assertEquals("100 KM OVER", MaintBook.chip(chain(s), st))
+        assertEquals("100 km Over", MaintBook.chip(chain(s), st))
     }
 
     @Test fun jumpPastDueSendsOnlyDue() {
@@ -85,7 +85,7 @@ class MaintBookTest {
         assertEquals(0, d.stage)
         val st = MaintBook.status(d, 12_520, t0, 50)
         assertEquals(500, st.leftKm)
-        assertEquals("500 KM", MaintBook.chip(d, st))
+        assertEquals("500 km", MaintBook.chip(d, st))
     }
 
     @Test fun serviceWithoutIntervalNeverAlerts() {
@@ -100,7 +100,7 @@ class MaintBookTest {
         s = s.copy(reminders = s.reminders.map { MaintBook.setEnabled(it, false, 12_000, t0) })
         s = MaintBook.onOdo(s, 12_800, t0)
         assertTrue(MaintBook.check(s, t0, 50).second.isEmpty())
-        assertEquals("OFF", MaintBook.chip(chain(s), MaintBook.status(chain(s), 12_800, t0, 50)))
+        assertEquals("Off", MaintBook.chip(chain(s), MaintBook.status(chain(s), 12_800, t0, 50)))
     }
 
     @Test fun monthsAloneComeDue() {
@@ -111,6 +111,6 @@ class MaintBookTest {
         assertEquals(listOf(Kind.SOON), soon.second.map { it.kind })
         val due = MaintBook.check(soon.first, t0 + 190 * day, 50)
         assertEquals(listOf(Kind.DUE), due.second.map { it.kind })
-        assertEquals("OVERDUE", MaintBook.chip(r, MaintBook.status(r, 12_100, t0 + 190 * day, 50)))
+        assertEquals("Overdue", MaintBook.chip(r, MaintBook.status(r, 12_100, t0 + 190 * day, 50)))
     }
 }

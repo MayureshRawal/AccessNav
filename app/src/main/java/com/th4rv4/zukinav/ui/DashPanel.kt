@@ -40,7 +40,7 @@ class DashPanel(private val host: MainActivity) {
     private val fuelIcon = ImageView(ui.ctx)
     private val fuel = FuelCellsView(ui.ctx)
     private val rangeText = numberText(17f, Palette.TEXT)
-    private val rangeUnit = label("KM")
+    private val rangeUnit = label("km")
     private val fuelRow: LinearLayout
     private val reserveBanner = ui.text("", 13f, Palette.TEXT).apply {
         gravity = Gravity.CENTER_VERTICAL
@@ -56,7 +56,7 @@ class DashPanel(private val host: MainActivity) {
     private val engineIcon = ImageView(ui.ctx).apply { setImageResource(R.drawable.ic_engine_temp) }
     private val engineBar = EngineHeatView(ui.ctx)
     private val engineText = numberText(17f, Palette.TEXT)
-    private val engineState = ui.text("", 10f, Palette.MUTED, Ui.Weight.BOLD).apply { letterSpacing = 0.08f }
+    private val engineState = ui.text("", 11f, Palette.MUTED, Ui.Weight.MEDIUM)
     private val engineBlock: LinearLayout
 
     private val eta = numberText(17f, Palette.TEXT)
@@ -141,7 +141,7 @@ class DashPanel(private val host: MainActivity) {
             addView(label("ETA"), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = ui.dp(8) })
             addView(eta, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(remaining, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = ui.dp(6) })
-            addView(label("LEFT"))
+            addView(label("left"))
         }
         content.addView(etaRow)
 
@@ -150,7 +150,7 @@ class DashPanel(private val host: MainActivity) {
 
         chips = ui.vstack(
             10,
-            ui.hstack(8, chip("ODO", odo), chip("TRIP A", tripA), chip("TRIP B", tripB), weighted = true),
+            ui.hstack(8, chip("Odo", odo), chip("Trip A", tripA), chip("Trip B", tripB), weighted = true),
             sync,
         )
     }
@@ -275,7 +275,7 @@ class DashPanel(private val host: MainActivity) {
             engineText.setTextColor(Palette.MUTED)
             engineIcon.setColorFilter(Palette.MUTED)
             engineState.visibility = View.VISIBLE
-            engineState.text = "BIKE NOT CONNECTED"
+            engineState.text = "Bike Not Connected"
             engineState.setTextColor(Palette.MUTED)
             engineState.background = ui.rounded(Accents.withAlpha(Palette.MUTED, 0x26), 8)
             engineState.setPadding(ui.dp(8), ui.dp(2), ui.dp(8), ui.dp(2))
@@ -295,7 +295,7 @@ class DashPanel(private val host: MainActivity) {
         engineText.setTextColor(color)
         engineIcon.setColorFilter(if (state == null) Palette.MUTED else color)
         engineState.visibility = if (state == null) View.GONE else View.VISIBLE
-        engineState.text = state?.label?.uppercase(Locale.US).orEmpty()
+        engineState.text = state?.label.orEmpty()
         engineState.setTextColor(color)
         engineState.background = ui.rounded(Accents.withAlpha(color, 0x24), 8)
         engineState.setPadding(ui.dp(8), ui.dp(2), ui.dp(8), ui.dp(2))
@@ -308,7 +308,7 @@ class DashPanel(private val host: MainActivity) {
         setTextColor(color)
     }
 
-    private fun label(s: String) = ui.text(s, 10f, Palette.MUTED, Ui.Weight.BOLD).apply { letterSpacing = 0.14f }
+    private fun label(s: String) = ui.caption(s)
 
     /** A centred label and number on a small card. */
     private fun chip(title: String, value: TextView): LinearLayout {
