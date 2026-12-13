@@ -36,7 +36,7 @@ a{color:inherit;text-decoration:none}
 .wrap{max-width:1120px;margin:0 auto;padding:0 22px}
 .grad{background:linear-gradient(90deg,var(--a2),var(--a3));-webkit-background-clip:text;background-clip:text;color:transparent}
 .card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
-.cap{font-size:12px;letter-spacing:.16em;text-transform:uppercase;color:var(--muted);font-weight:600}
+.cap{font-size:14px;color:var(--muted);font-weight:500}
 .btn{display:inline-flex;align-items:center;gap:10px;padding:13px 22px;border-radius:16px;font-weight:600;font-size:15px;transition:transform .15s ease,box-shadow .2s ease;border:1px solid transparent;cursor:pointer;font-family:inherit}
 .btn:hover{transform:translateY(-2px)}
 .btn-p{background:linear-gradient(90deg,var(--a1),var(--btn2));color:var(--on);box-shadow:0 10px 30px color-mix(in srgb,var(--a1) 40%,transparent)}
@@ -114,7 +114,7 @@ section{padding:72px 0}
 .compare{overflow:hidden}
 .compare table{width:100%;border-collapse:collapse;font-size:15px}
 .compare th,.compare td{padding:16px 20px;text-align:left;vertical-align:top;border-top:1px solid var(--border)}
-.compare thead th{border-top:none;font-size:13px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);font-weight:600}
+.compare thead th{border-top:none;font-size:14px;color:var(--muted);font-weight:500}
 .compare thead th.us{color:var(--a2)}
 .compare td:first-child{color:var(--muted);width:24%}
 .compare td.us{color:var(--text);font-weight:500}
@@ -232,7 +232,7 @@ footer .row{flex-wrap:wrap;gap:12px}
 
     <div class="duo">
       <figure class="ph ph-back shot-open" data-src="screens/hero-parked.webp" data-cap="Bike parked: the last readings, range left and where you parked, with directions back.">
-        <img src="screens/hero-parked.webp" alt="Zuki Nav Ride tab with the bike parked: Parked spot, about 267 km of range, ODO 3,352 km and this month's 33 km over 3 rides" width="720" height="1600">
+        <img src="screens/hero-parked.webp" alt="Zuki Nav Ride tab with the bike parked: Parked spot, about 264 km of range, ODO 3,578 km and this month's 126 km over 24 rides" width="720" height="1601">
         <figcaption><span class="dot"></span>Parked</figcaption>
       </figure>
       <figure class="ph ph-front shot-open" data-src="screens/hero-riding.webp" data-cap="Riding: the next Google Maps turn, speed, fuel, engine temperature, ETA and the ride so far.">
@@ -337,14 +337,6 @@ footer .row{flex-wrap:wrap;gap:12px}
       <div class="sh"><span class="cap">Screenshots</span><h2>Real rides, real screens.</h2>
         <p>Straight from a phone connected to a Gixxer SF 250. Every number here came from the bike's own dash. Tap a screen to see all of it.</p></div>
       <div class="shots">
-        <button class="shot" type="button" data-src="screens/ride.webp" data-cap="Ride: A live copy of the dash, range left and where you parked.">
-          <div class="frame"><img src="screens/ride.webp" alt="Zuki Nav Ride screen" loading="lazy" width="720"></div>
-          <b>Ride</b><span class="d">A live copy of the dash, range left and where you parked.</span>
-        </button>
-        <button class="shot" type="button" data-src="screens/trips.webp" data-cap="Trips: Every ride saved from ignition on to off, with this month at the top.">
-          <div class="frame"><img src="screens/trips.webp" alt="Zuki Nav Trips screen" loading="lazy" width="720"><span class="more">Tap to see it all</span></div>
-          <b>Trips</b><span class="d">Every ride saved from ignition on to off, with this month at the top.</span>
-        </button>
         <button class="shot" type="button" data-src="screens/trip.webp" data-cap="A Trip: The route coloured by speed or engine temperature, plus all the numbers.">
           <div class="frame"><img src="screens/trip.webp" alt="Zuki Nav A Trip screen" loading="lazy" width="720"><span class="more">Tap to see it all</span></div>
           <b>A Trip</b><span class="d">The route coloured by speed or engine temperature, plus all the numbers.</span>
@@ -357,37 +349,33 @@ footer .row{flex-wrap:wrap;gap:12px}
           <div class="frame"><img src="screens/fuel.webp" alt="Zuki Nav Fuel screen" loading="lazy" width="720"><span class="more">Tap to see it all</span></div>
           <b>Fuel</b><span class="d">Range that learns your bike, bar by bar, with mileage and cost per km.</span>
         </button>
-        <button class="shot" type="button" data-src="screens/thermals.webp" data-cap="Thermals: Engine temperature from the dash, the last 30 minutes and each ride's peak.">
-          <div class="frame"><img src="screens/thermals.webp" alt="Zuki Nav Thermals screen" loading="lazy" width="720"><span class="more">Tap to see it all</span></div>
-          <b>Thermals</b><span class="d">Engine temperature from the dash, the last 30 minutes and each ride's peak.</span>
+        <button class="shot" type="button" data-src="screens/trips.webp" data-cap="Trips: Every ride saved from ignition on to off, with this month at the top.">
+          <div class="frame"><img src="screens/trips.webp" alt="Zuki Nav Trips screen" loading="lazy" width="720"><span class="more">Tap to see it all</span></div>
+          <b>Trips</b><span class="d">Every ride saved from ignition on to off, with this month at the top.</span>
         </button>
         <button class="shot" type="button" data-src="screens/service.webp" data-cap="Service: Chain and service reminders from the ODO, and your papers with expiry dates.">
           <div class="frame"><img src="screens/service.webp" alt="Zuki Nav Service screen" loading="lazy" width="720"><span class="more">Tap to see it all</span></div>
           <b>Service</b><span class="d">Chain and service reminders from the ODO, and your papers with expiry dates.</span>
         </button>
-        <button class="shot" type="button" data-src="screens/dash.webp" data-cap="Dash: Speed alert, startup animation and your own greeting on the dash.">
-          <div class="frame"><img src="screens/dash.webp" alt="Zuki Nav Dash screen" loading="lazy" width="720"></div>
-          <b>Dash</b><span class="d">Speed alert, startup animation and your own greeting on the dash.</span>
-        </button>
-        <button class="shot" type="button" data-src="screens/calls.webp" data-cap="Calls: Call alerts on the dash, and unknown callers declined if you want.">
-          <div class="frame"><img src="screens/calls.webp" alt="Zuki Nav Calls screen" loading="lazy" width="720"></div>
-          <b>Calls</b><span class="d">Call alerts on the dash, and unknown callers declined if you want.</span>
+        <button class="shot" type="button" data-src="screens/thermals.webp" data-cap="Thermals: Engine temperature from the dash, the last 30 minutes and each ride's peak.">
+          <div class="frame"><img src="screens/thermals.webp" alt="Zuki Nav Thermals screen" loading="lazy" width="720"><span class="more">Tap to see it all</span></div>
+          <b>Thermals</b><span class="d">Engine temperature from the dash, the last 30 minutes and each ride's peak.</span>
         </button>
         <button class="shot" type="button" data-src="screens/messages.webp" data-cap="Messages: WhatsApp and SMS on the dash, without the bank and OTP noise.">
           <div class="frame"><img src="screens/messages.webp" alt="Zuki Nav Messages screen" loading="lazy" width="720"></div>
           <b>Messages</b><span class="d">WhatsApp and SMS on the dash, without the bank and OTP noise.</span>
         </button>
+        <button class="shot" type="button" data-src="screens/calls.webp" data-cap="Calls: Call alerts on the dash, and unknown callers declined if you want.">
+          <div class="frame"><img src="screens/calls.webp" alt="Zuki Nav Calls screen" loading="lazy" width="720"></div>
+          <b>Calls</b><span class="d">Call alerts on the dash, and unknown callers declined if you want.</span>
+        </button>
         <button class="shot" type="button" data-src="screens/appearance.webp" data-cap="Appearance: System, Light, Dark or AMOLED, with nine accents.">
           <div class="frame"><img src="screens/appearance.webp" alt="Zuki Nav Appearance screen" loading="lazy" width="720"></div>
           <b>Appearance</b><span class="d">System, Light, Dark or AMOLED, with nine accents.</span>
         </button>
-        <button class="shot" type="button" data-src="screens/backup.webp" data-cap="Backup: A fresh backup after every ride, to Google Drive or your phone.">
-          <div class="frame"><img src="screens/backup.webp" alt="Zuki Nav Backup screen" loading="lazy" width="720"></div>
-          <b>Backup</b><span class="d">A fresh backup after every ride, to Google Drive or your phone.</span>
-        </button>
-        <button class="shot" type="button" data-src="screens/updates.webp" data-cap="Updates: New versions found and installed from inside the app.">
-          <div class="frame"><img src="screens/updates.webp" alt="Zuki Nav Updates screen" loading="lazy" width="720"></div>
-          <b>Updates</b><span class="d">New versions found and installed from inside the app.</span>
+        <button class="shot" type="button" data-src="screens/dash.webp" data-cap="Dash: Speed alert, startup animation and your own greeting on the dash.">
+          <div class="frame"><img src="screens/dash.webp" alt="Zuki Nav Dash screen" loading="lazy" width="720"></div>
+          <b>Dash</b><span class="d">Speed alert, startup animation and your own greeting on the dash.</span>
         </button>
       </div>
     </div>
