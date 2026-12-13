@@ -116,7 +116,10 @@ class AlertTracker(
     private val groupNotices = HashMap<String, String>()
 
     fun posted(n: Notice, now: Long): List<Alert> {
-        if (n.groupSummary) return emptyList()
+        // WhatsApp posts a ringing call as the summary of its call group, so
+        // that one summary is the call itself; other summaries only repeat
+        // the notifications they group.
+        if (n.groupSummary && !(isWhatsApp(n.pkg) && n.category == CATEGORY_CALL)) return emptyList()
         val out = ArrayList<Alert>()
         when {
             isMissedCallNotice(n) -> onMissedNotice(n, now, out)

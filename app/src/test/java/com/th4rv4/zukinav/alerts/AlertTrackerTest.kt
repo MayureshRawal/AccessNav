@@ -242,4 +242,19 @@ class AlertTrackerTest {
         val n = call("c", 1, "माँ").copy(number = "+919876543210")
         assertEquals(listOf(Alert.Ringing("98765 43210", false)), t.posted(n, 0))
     }
+
+    @Test fun whatsAppRingingPostedAsGroupSummary() {
+        // WhatsApp's ringing call notification is the summary of its call group.
+        val t = AlertTracker()
+        val ring = Notice("w", "com.whatsapp", "call", 1, "Raj", "Raj", "Incoming voice call", ongoing = true, groupSummary = true)
+        assertEquals(listOf(Alert.Ringing("Raj", true)), t.posted(ring, 0))
+    }
+
+    @Test fun otherGroupSummariesStillIgnored() {
+        val t = AlertTracker()
+        val summary = Notice("s", "com.whatsapp", "msg", 0, null, "Raj", "2 new messages", ongoing = false, groupSummary = true)
+        assertEquals(emptyList<Alert>(), t.posted(summary, 0))
+        val phone = Notice("p", "com.google.android.dialer", "call", 1, "Mom", "Mom", null, ongoing = true, groupSummary = true)
+        assertEquals(emptyList<Alert>(), t.posted(phone, 0))
+    }
 }

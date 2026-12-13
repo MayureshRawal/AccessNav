@@ -97,6 +97,16 @@ class MapsNavListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (isMapsGuidance(sbn)) handle(sbn) else if (sbn.packageName != packageName) {
             val n = notice(sbn)
+            if (AlertTracker.isWhatsApp(n.pkg) && n.category == AlertTracker.CATEGORY_CALL) {
+                val group = sbn.notification.extras.getBoolean(EXTRA_WA_GROUP_CALL)
+                AppLog.d(
+                    "Calls",
+                    "WhatsApp call notification: type ${n.callType}, group call $group, " +
+                        "ongoing ${n.ongoing}, summary ${n.groupSummary}, \"${n.text}\"",
+                )
+            } else if (AlertTracker.isWhatsApp(n.pkg) && n.category == AlertTracker.CATEGORY_MISSED_CALL) {
+                AppLog.d("Calls", "WhatsApp missed-call notification: summary ${n.groupSummary}, \"${n.title}\", \"${n.text}\"")
+            }
             if (declineIfUnknown(sbn, n)) return
             autoReply.onNotification(sbn, DashService.linkState == ClusterLink.State.READY)
             deliver(alerts.posted(n, Clock.now()))
@@ -532,6 +542,9 @@ class MapsNavListener : NotificationListenerService() {
 
         /** Notification.Builder.setShortCriticalText (Android 16). */
         const val EXTRA_SHORT_CRITICAL_TEXT = "android.shortCriticalText"
+
+        /** WhatsApp's own extra on its call notifications: a group call. */
+        const val EXTRA_WA_GROUP_CALL = "isGroupCall"
 
         /** Notification.ProgressStyle points (Android 16). */
         const val EXTRA_PROGRESS_POINTS = "android.progressPoints"
