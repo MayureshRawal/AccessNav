@@ -154,6 +154,21 @@ object YtMusicBrowseLogic {
     fun buildYtMusicSearchUrl(query: String): String =
         "https://music.youtube.com/search?q=${enc(query.trim())}"
 
+    fun shouldDismissSheetDrag(
+        dragDyPx: Float,
+        sheetHeightPx: Int,
+        velocityYPx: Float,
+        minDragPx: Float,
+    ): Boolean {
+        if (dragDyPx <= 0f) return false
+        val distThreshold = if (sheetHeightPx > 0) {
+            minOf(sheetHeightPx * 0.24f, minDragPx)
+        } else {
+            minDragPx
+        }
+        return dragDyPx >= distThreshold || (dragDyPx >= minDragPx * 0.2f && velocityYPx >= 950f)
+    }
+
     fun filterLocalMatches(
         query: String,
         queueItems: List<TrackEntry>,

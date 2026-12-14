@@ -133,4 +133,11 @@ class MediaBrowseLogicTest {
         assertEquals("Forever", matches[1].title)
         assertTrue(YtMusicBrowseLogic.filterLocalMatches("c", q, h).isEmpty())
     }
+
+    @Test fun evaluatesSheetDragDismissThresholds() {
+        assertFalse(YtMusicBrowseLogic.shouldDismissSheetDrag(-30f, 800, 0f, 240f))
+        assertFalse(YtMusicBrowseLogic.shouldDismissSheetDrag(60f, 800, 100f, 240f))
+        assertTrue(YtMusicBrowseLogic.shouldDismissSheetDrag(200f, 800, 50f, 240f))
+        assertTrue(YtMusicBrowseLogic.shouldDismissSheetDrag(65f, 800, 1100f, 240f))
+    }
 }

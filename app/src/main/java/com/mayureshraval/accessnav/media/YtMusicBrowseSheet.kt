@@ -13,11 +13,15 @@ import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.Window
 import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -62,7 +66,16 @@ class YtMusicBrowseSheet(
         dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
         dialog = dlg
 
-        val grab = View(context).apply { background = ui.rounded(Palette.BORDER, 3) }
+        val grab = View(context).apply { background = ui.rounded(Palette.MUTED, 3).apply { alpha = 150 } }
+        val handleHitArea = FrameLayout(context).apply {
+            contentDescription = "Minimize browse drawer"
+            isClickable = true
+            isFocusable = true
+            addView(
+                grab,
+                FrameLayout.LayoutParams(ui.dp(42), ui.dp(4), Gravity.CENTER),
+            )
+        }
 
         val ytBtn = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -180,27 +193,52 @@ class YtMusicBrowseSheet(
             addView(gridHost, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
 
+        lateinit var sheetRef: LinearLayout
+        var dismissing = false
+        fun dismissAnimated() {
+            if (dismissing) return
+            dismissing = true
+            hideKeyboard()
+            val dropY = (sheetRef.height.takeIf { it > 0 } ?: ui.dp(420)).toFloat()
+            sheetRef.animate()
+                .translationY(dropY)
+                .alpha(0.35f)
+                .setDuration(170L)
+                .setInterpolator(DecelerateInterpolator())
+                .withEndAction {
+                    runCatching { if (dlg.isShowing) dlg.dismiss() }
+                }
+                .start()
+        }
+
+        handleHitArea.setOnClickListener { dismissAnimated() }
+
         val closeBtn = CloseCircleView(context, ui::dp).apply {
             contentDescription = "Close browse sheet"
             isClickable = true
             isFocusable = true
-            setOnClickListener { dlg.dismiss() }
+            setOnClickListener { dismissAnimated() }
         }
         val closeWrap = FrameLayout(context).apply {
             addView(closeBtn, FrameLayout.LayoutParams(ui.dp(44), ui.dp(44), Gravity.CENTER))
         }
 
-        val sheet = LinearLayout(context).apply {
+        val sheet = DragDismissSheetLayout(
+            context = context,
+            canScrollUp = { gridScroll.scrollY > 0 },
+            headerBottomPx = { gridScroll.top },
+            minDragPx = ui.dp(120).toFloat(),
+            onDismiss = { dismissAnimated() },
+        ).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(ui.dp(18), ui.dp(10), ui.dp(18), ui.dp(14))
+            setPadding(ui.dp(18), ui.dp(6), ui.dp(18), ui.dp(14))
             background = android.graphics.drawable.GradientDrawable().apply {
                 setColor(Palette.SHEET)
                 val r = ui.dp(26).toFloat()
                 cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
             }
-            addView(grab, LinearLayout.LayoutParams(ui.dp(38), ui.dp(4)).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = ui.dp(12)
+            addView(handleHitArea, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(24)).apply {
+                bottomMargin = ui.dp(6)
             })
             addView(topBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = ui.dp(10)
@@ -219,12 +257,13 @@ class YtMusicBrowseSheet(
             })
             addView(closeWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
+        sheetRef = sheet
 
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             val topScrim = View(context).apply {
                 isClickable = true
-                setOnClickListener { dlg.dismiss() }
+                setOnClickListener { dismissAnimated() }
             }
             val topScrimHeight = (context.resources.displayMetrics.heightPixels * 0.14f).toInt()
             addView(topScrim, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, topScrimHeight).apply {
@@ -810,6 +849,95 @@ class YtMusicBrowseSheet(
             val arm = radius * 0.34f
             canvas.drawLine(cx - arm, cy - arm, cx + arm, cy + arm, xPaint)
             canvas.drawLine(cx - arm, cy + arm, cx + arm, cy - arm, xPaint)
+        }
+    }
+
+    /** LinearLayout that tracks downward drags from the header or top-of-scroll to minimize cleanly. */
+    private class DragDismissSheetLayout(
+        context: Context,
+        private val canScrollUp: () -> Boolean,
+        private val headerBottomPx: () -> Int,
+        private val minDragPx: Float,
+        private val onDismiss: () -> Unit,
+    ) : LinearLayout(context) {
+        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+        private var downRawX = 0f
+        private var downRawY = 0f
+        private var downInHeader = false
+        private var dragging = false
+        private var velocityTracker: VelocityTracker? = null
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    animate().cancel()
+                    downRawX = ev.rawX
+                    downRawY = ev.rawY
+                    downInHeader = ev.y <= headerBottomPx()
+                    dragging = false
+                    velocityTracker?.recycle()
+                    velocityTracker = VelocityTracker.obtain().apply { addMovement(ev) }
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    velocityTracker?.addMovement(ev)
+                    val dy = ev.rawY - downRawY
+                    val dx = kotlin.math.abs(ev.rawX - downRawX)
+                    if (dy > touchSlop && dy > dx * 1.15f && (downInHeader || !canScrollUp())) {
+                        dragging = true
+                        return true
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    dragging = false
+                    velocityTracker?.recycle()
+                    velocityTracker = null
+                }
+            }
+            return super.onInterceptTouchEvent(ev)
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            velocityTracker?.addMovement(event)
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    downInHeader = event.y <= headerBottomPx()
+                    if (velocityTracker == null) velocityTracker = VelocityTracker.obtain()
+                    velocityTracker?.addMovement(event)
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dy = event.rawY - downRawY
+                    if (!dragging && dy > touchSlop && (downInHeader || !canScrollUp())) {
+                        dragging = true
+                    }
+                    if (dragging) {
+                        translationY = dy.coerceAtLeast(0f)
+                        return true
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (dragging) {
+                        velocityTracker?.computeCurrentVelocity(1000)
+                        val vy = velocityTracker?.yVelocity ?: 0f
+                        val shouldDismiss = event.actionMasked == MotionEvent.ACTION_UP &&
+                            YtMusicBrowseLogic.shouldDismissSheetDrag(translationY, height, vy, minDragPx)
+                        dragging = false
+                        velocityTracker?.recycle()
+                        velocityTracker = null
+                        if (shouldDismiss) {
+                            onDismiss()
+                        } else {
+                            animate().translationY(0f).setDuration(160L).setInterpolator(DecelerateInterpolator()).start()
+                        }
+                        return true
+                    }
+                    velocityTracker?.recycle()
+                    velocityTracker = null
+                }
+            }
+            return super.onTouchEvent(event)
         }
     }
 }
