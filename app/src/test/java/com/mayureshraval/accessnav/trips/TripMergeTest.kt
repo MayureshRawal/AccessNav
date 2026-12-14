@@ -53,6 +53,21 @@ class TripMergeTest {
         assertEquals(b, TripMerge.next(a, listOf(b, a)))
         assertNull(TripMerge.next(b, listOf(b, a)))
     }
+
+    @Test fun unmergesBackToIndividualRides() {
+        val m = TripMerge.merge(a, b)
+        assertTrue(TripMerge.canUnmerge(m))
+        val split = TripMerge.unmerge(m)
+        assertEquals(2, split.size)
+        assertEquals(a.start, split[0].start)
+        assertEquals(a.end, split[0].end)
+        assertEquals(a.distanceKm, split[0].distanceKm, 0.01)
+        assertEquals(a.movingSeconds, split[0].movingSeconds)
+        assertEquals(b.start, split[1].start)
+        assertEquals(b.end, split[1].end)
+        assertEquals(b.distanceKm, split[1].distanceKm, 0.01)
+        assertEquals(b.topSpeedKmh, split[1].topSpeedKmh)
+    }
 }
 
 class TripStopsTest {
@@ -74,21 +89,6 @@ class TripStopsTest {
         assertEquals("Matyari", m.stopList[1].place)
         assertEquals("Sutrehr Round Trip", TripFormat.title(m))
         assertEquals(92, m.legs[1].topSpeedKmh)
-    }
-
-    @Test fun unmergesBackToIndividualRides() {
-        val m = TripMerge.merge(a, b)
-        assertTrue(TripMerge.canUnmerge(m))
-        val split = TripMerge.unmerge(m)
-        assertEquals(2, split.size)
-        assertEquals(a.start, split[0].start)
-        assertEquals(a.end, split[0].end)
-        assertEquals(a.distanceKm, split[0].distanceKm, 0.01)
-        assertEquals(a.movingSeconds, split[0].movingSeconds)
-        assertEquals(b.start, split[1].start)
-        assertEquals(b.end, split[1].end)
-        assertEquals(b.distanceKm, split[1].distanceKm, 0.01)
-        assertEquals(b.topSpeedKmh, split[1].topSpeedKmh)
     }
 
     @Test fun olderMergeWithoutDetailsStaysEmpty() {
