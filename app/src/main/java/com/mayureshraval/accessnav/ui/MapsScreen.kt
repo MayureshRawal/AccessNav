@@ -720,7 +720,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             webChromeClient = object : WebChromeClient() {
                 override fun onConsoleMessage(msg: ConsoleMessage?): Boolean {
                     val text = msg?.message().orEmpty()
-                    if (text.contains("Google Maps", ignoreCase = true) ||
+                    val isError = msg?.messageLevel() == ConsoleMessage.MessageLevel.ERROR
+                    if ((isError && text.contains("Google Maps", ignoreCase = true)) ||
                         text.contains("MapError", ignoreCase = false)
                     ) {
                         val friendly = parseGoogleMapsConsoleError(text)
@@ -1850,7 +1851,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   if (innerLine) { innerLine.setMap(null); innerLine = null; }
                 };
               </script>
-              <script async src="https://maps.googleapis.com/maps/api/js?key=$safeKey&v=weekly&libraries=maps,core&callback=initMap"></script>
+              <script async src="https://maps.googleapis.com/maps/api/js?key=$safeKey&v=weekly&loading=async&libraries=maps,core&callback=initMap"></script>
             </body>
             </html>
         """.trimIndent()
