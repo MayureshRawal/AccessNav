@@ -47,6 +47,12 @@ object NavRepository {
         main.postDelayed(endRunnable, holdMs)
     }
 
+    fun clear() {
+        main.removeCallbacks(endRunnable)
+        current = null
+        main.post { listeners.forEach { it(null) } }
+    }
+
     fun addListener(l: (NavSnapshot?) -> Unit) { listeners.add(l) }
     fun removeListener(l: (NavSnapshot?) -> Unit) { listeners.remove(l) }
 }

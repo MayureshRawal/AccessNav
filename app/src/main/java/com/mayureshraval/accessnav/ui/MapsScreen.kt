@@ -10,8 +10,11 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.net.Uri
+import android.os.Handler
 import android.os.Looper
+import android.text.Editable
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.text.format.DateFormat
 import android.view.Gravity
 import android.view.View
@@ -31,6 +34,8 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.mayureshraval.accessnav.nav.NavRepository
 import com.mayureshraval.accessnav.nav.NavSnapshot
+import com.mayureshraval.accessnav.nav.RouteNavigator
+import com.mayureshraval.accessnav.protocol.ClusterIcon
 import com.mayureshraval.accessnav.protocol.SuzukiFrames
 import com.mayureshraval.accessnav.service.DashService
 import com.mayureshraval.accessnav.trips.Parking
@@ -62,7 +67,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     enum class Mode { MINIMAL, API_3D }
 
-    data class GeoPoint(val latitude: Double, val longitude: Double)
+    data class GeoPoint(val latitude: Double, val longitude: Double) {
+        fun toNav(): RouteNavigator.LatLngPoint = RouteNavigator.LatLngPoint(latitude, longitude)
+    }
+
+    private data class SearchSuggestion(
+        val title: String,
+        val subtitle: String,
+        val placeId: String?,
+        val point: GeoPoint?,
+    )
 
     private val apiKey: String get() = prefs.mapsApiKey.trim()
     private val hasApiKey: Boolean get() = apiKey.isNotEmpty()
@@ -83,13 +97,23 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var routeDurationSec: Int? = null
     private var routeStatusNote: String? = null
     private var activeRoutePoints: List<GeoPoint> = emptyList()
+    private var routeSteps: List<RouteNavigator.RouteStep> = emptyList()
+
+    private var navActive = false
+    private var currentStepIdx = 0
+    private var lastGuidance: RouteNavigator.GuidanceState? = null
+    private var lastRerouteAtMs = 0L
 
     private var followScooter = true
     private var is3dTilt = true
     private var trafficOn = false
     private var listening = false
     private var searchGen = 0
+    private var suggestGen = 0
+    private var suppressSearchWatch = false
     private var mapAuthError = false
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private var suggestRunnable: Runnable? = null
 
     private val locationListener = LocationListener { loc -> onGpsLocation(loc) }
     private val navListener: (NavSnapshot?) -> Unit = { refreshMinimal() }
@@ -137,8 +161,17 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val minSwitch3dBtn: TextView
 
     // 3D API Map HUD widgets
+    private val navBannerCard: LinearLayout
+    private val navTurnRing = TurnRingView(ui.ctx)
+    private val navStatusBadge: TextView
+    private val navDistText: TextView
+    private val navInstrText: TextView
+    private val navThenText: TextView
+    private val searchBar: LinearLayout
     private val searchInput: EditText
+    private val searchClearBtn: TextView
     private val goBtn: TextView
+    private val suggestionsCard: LinearLayout
     private val permissionBanner: LinearLayout
     private val minimalToggleBtn: TextView
     private val tiltBtn: TextView
@@ -151,6 +184,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val speedChip: TextView
     private val fixKeyBtn: TextView
     private val clearBtn: TextView
+    private val externalMapsBtn: TextView
     private val dashNavBtn: TextView
 
     override val view: View
@@ -238,6 +272,38 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         )
 
         // ---- Prepare 3D Vector Map HUD widgets (WebView created lazily on API_3D!) ----
+        navStatusBadge = ui.text("NAVIGATING · 2-WHEELER", 10f, 0xFFB8F5DB.toInt(), Ui.Weight.BOLD).apply {
+            background = ui.rounded(0x33FFFFFF, 8)
+            setPadding(ui.dp(8), ui.dp(2), ui.dp(8), ui.dp(2))
+        }
+        navDistText = TextView(ui.ctx).apply {
+            typeface = DashFonts.numbers
+            textSize = 26f
+            setTextColor(0xFFFFFFFF.toInt())
+        }
+        navInstrText = ui.text("", 15f, 0xFFFFFFFF.toInt(), Ui.Weight.BOLD).apply {
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        navThenText = ui.text("", 12f, 0xFFD2F5E6.toInt()).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            visibility = View.GONE
+        }
+        navBannerCard = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = ui.rounded(0xF50B5D42.toInt(), 20, 0xFF34D399.toInt())
+            elevation = ui.dp(6).toFloat()
+            setPadding(ui.dp(12), ui.dp(12), ui.dp(14), ui.dp(12))
+            visibility = View.GONE
+            addView(navTurnRing, LinearLayout.LayoutParams(ui.dp(66), ui.dp(66)).apply { marginEnd = ui.dp(12) })
+            addView(
+                ui.vstack(3, navStatusBadge, navDistText, navInstrText, navThenText),
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+            )
+        }
+
         searchInput = EditText(ui.ctx).apply {
             hint = "Search destination or long-press map"
             setHintTextColor(Palette.MUTED)
@@ -246,7 +312,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             isSingleLine = true
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             background = null
-            setPadding(ui.dp(12), ui.dp(8), ui.dp(6), ui.dp(8))
+            setPadding(ui.dp(12), ui.dp(8), ui.dp(4), ui.dp(8))
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_GO) {
                     triggerSearch()
@@ -254,6 +320,29 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 } else {
                     false
                 }
+            }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    val q = s?.toString().orEmpty()
+                    searchClearBtn.visibility = if (q.isNotEmpty()) View.VISIBLE else View.GONE
+                    if (suppressSearchWatch) return
+                    scheduleSuggestions(q.trim())
+                }
+            })
+        }
+        searchClearBtn = ui.text("✕", 13f, Palette.MUTED, Ui.Weight.BOLD).apply {
+            setPadding(ui.dp(8), ui.dp(6), ui.dp(8), ui.dp(6))
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            setOnClickListener {
+                suppressSearchWatch = true
+                searchInput.setText("")
+                suppressSearchWatch = false
+                searchClearBtn.visibility = View.GONE
+                hideSuggestions()
             }
         }
         goBtn = ui.text("Go", 12f, Palette.ON_ACCENT, Ui.Weight.BOLD).apply {
@@ -263,14 +352,21 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             isFocusable = true
             setOnClickListener { triggerSearch() }
         }
-        val searchBar = LinearLayout(ui.ctx).apply {
+        searchBar = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = ui.rounded(withAlpha(Palette.SHEET, 0xF0), 18, Palette.BORDER)
             elevation = ui.dp(4).toFloat()
             setPadding(ui.dp(4), ui.dp(4), ui.dp(6), ui.dp(4))
             addView(searchInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(searchClearBtn)
             addView(goBtn)
+        }
+        suggestionsCard = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ui.rounded(withAlpha(Palette.SHEET, 0xF6), 16, Palette.BORDER)
+            elevation = ui.dp(5).toFloat()
+            visibility = View.GONE
         }
 
         val grantLocBtn = ui.text("Allow Location", 12f, Palette.ON_ACCENT, Ui.Weight.BOLD).apply {
@@ -349,12 +445,20 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             visibility = View.GONE
             setOnClickListener { clearRoute() }
         }
-        dashNavBtn = ui.text("Dash Nav", 12f, Palette.ON_ACCENT, Ui.Weight.BOLD).apply {
+        externalMapsBtn = ui.text("GMaps 2W", 12f, Palette.TEXT, Ui.Weight.MEDIUM).apply {
+            setPadding(ui.dp(10), ui.dp(9), ui.dp(10), ui.dp(9))
+            background = ui.pressable(Palette.INSET, 12, Palette.BORDER)
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            setOnClickListener { openExternalTurnByTurn() }
+        }
+        dashNavBtn = ui.text("Start Nav", 12f, Palette.ON_ACCENT, Ui.Weight.BOLD).apply {
             setPadding(ui.dp(14), ui.dp(9), ui.dp(14), ui.dp(9))
             background = ui.accentPressable(12)
             isClickable = true
             isFocusable = true
-            setOnClickListener { openExternalTurnByTurn() }
+            setOnClickListener { toggleInAppNavigation() }
         }
 
         val riderCard = LinearLayout(ui.ctx).apply {
@@ -384,6 +488,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 addView(clearBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     marginEnd = ui.dp(8)
                 })
+                addView(externalMapsBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = ui.dp(8)
+                })
                 addView(dashNavBtn)
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = ui.dp(10)
@@ -393,7 +500,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val topStack = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(ui.dp(12), ui.dp(12), ui.dp(12), 0)
+            addView(navBannerCard)
             addView(searchBar)
+            addView(suggestionsCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ui.dp(6)
+            })
             addView(permissionBanner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = ui.dp(8)
             })
@@ -439,6 +550,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     fun onDestroyMap() {
+        suggestRunnable?.let { uiHandler.removeCallbacks(it) }
+        if (navActive) NavRepository.clear()
+        navActive = false
         stopLocationUpdates()
         quotaDialog?.dismiss()
         webView?.destroy()
@@ -682,17 +796,23 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun updateScooterOnMap(animate: Boolean) {
         val pos = currentPos ?: return
         val lock = if (animate && followScooter) "true" else "false"
-        val tiltDeg = if (is3dTilt) 48 else 0
-        jsEval("updateScooter(${pos.latitude}, ${pos.longitude}, $currentBearing, $lock, $tiltDeg);")
+        val tiltDeg = when {
+            !is3dTilt -> 0
+            navActive -> 56
+            else -> 48
+        }
+        val navFlag = if (navActive) "true" else "false"
+        jsEval("updateScooter(${pos.latitude}, ${pos.longitude}, $currentBearing, $lock, $tiltDeg, $navFlag);")
     }
 
-    private fun pushRouteToJs(points: List<GeoPoint>, dest: GeoPoint, label: String) {
+    private fun pushRouteToJs(points: List<GeoPoint>, dest: GeoPoint, label: String, fitCamera: Boolean = !navActive) {
         val arr = JSONArray()
         for (p in points) {
             arr.put(JSONObject().put("lat", p.latitude).put("lng", p.longitude))
         }
         val escaped = JSONObject.quote(label)
-        jsEval("setRoute(${arr}, ${dest.latitude}, ${dest.longitude}, $escaped);")
+        val fitFlag = if (fitCamera) "true" else "false"
+        jsEval("setRoute(${arr}, ${dest.latitude}, ${dest.longitude}, $escaped, $fitFlag);")
     }
 
     private fun resume3dMap() {
@@ -714,7 +834,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun pause3dMap() {
-        stopLocationUpdates()
+        if (!navActive) stopLocationUpdates()
         webView?.onPause()
     }
 
@@ -817,6 +937,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         currentPos = GeoPoint(loc.latitude, loc.longitude)
         if (loc.hasBearing() && loc.bearing != 0f) currentBearing = loc.bearing
         currentSpeedKmh = if (loc.hasSpeed()) (loc.speed * 3.6f).toInt() else 0
+        if (navActive) {
+            updateInAppGuidance()
+        }
         if (mode == Mode.API_3D) {
             updateScooterOnMap(animate = followScooter)
             refresh3dHud()
@@ -825,7 +948,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun toggle3d() {
         is3dTilt = !is3dTilt
-        jsEval("setTilt(${if (is3dTilt) 48 else 0});")
+        jsEval("setTilt(${if (is3dTilt) (if (navActive) 56 else 48) else 0});")
         updateControlPills()
     }
 
@@ -862,12 +985,222 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         style(followBtn, followScooter)
     }
 
+    // ---- Live Search Recommendations + Geocoding --------------------------
+
+    private fun hideSuggestions() {
+        suggestGen++
+        suggestRunnable?.let { uiHandler.removeCallbacks(it) }
+        suggestionsCard.visibility = View.GONE
+        suggestionsCard.removeAllViews()
+    }
+
+    private fun scheduleSuggestions(query: String) {
+        suggestRunnable?.let { uiHandler.removeCallbacks(it) }
+        if (query.length < 3 || navActive) {
+            hideSuggestions()
+            return
+        }
+        val r = Runnable { fetchSuggestions(query) }
+        suggestRunnable = r
+        uiHandler.postDelayed(r, 480L)
+    }
+
+    private fun fetchSuggestions(query: String) {
+        val gen = ++suggestGen
+        val k = apiKey
+        val origin = currentPos
+        Thread {
+            var items = if (k.isNotEmpty()) fetchPlacesAutocomplete(query, origin, k) else emptyList()
+            if (items.isEmpty()) {
+                items = fetchGeocoderSuggestions(query, origin)
+            }
+            host.runOnUiThread {
+                if (gen != suggestGen || navActive) return@runOnUiThread
+                renderSuggestions(items)
+            }
+        }.start()
+    }
+
+    private fun renderSuggestions(items: List<SearchSuggestion>) {
+        suggestionsCard.removeAllViews()
+        if (items.isEmpty()) {
+            suggestionsCard.visibility = View.GONE
+            return
+        }
+        items.take(5).forEachIndexed { idx, item ->
+            if (idx > 0) {
+                suggestionsCard.addView(View(ui.ctx).apply {
+                    setBackgroundColor(Palette.BORDER)
+                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
+            }
+            val row = LinearLayout(ui.ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10))
+                isClickable = true
+                isFocusable = true
+                background = ui.pressable(0x00000000, 12, 0x00000000)
+                addView(ui.text(item.title, 14f, Palette.TEXT, Ui.Weight.MEDIUM).apply {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                if (item.subtitle.isNotBlank()) {
+                    addView(ui.text(item.subtitle, 11f, Palette.MUTED).apply {
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    })
+                }
+                setOnClickListener { pickSuggestion(item) }
+            }
+            suggestionsCard.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        suggestionsCard.visibility = View.VISIBLE
+    }
+
+    private fun pickSuggestion(item: SearchSuggestion) {
+        suppressSearchWatch = true
+        searchInput.setText(item.title)
+        searchInput.setSelection(item.title.length)
+        suppressSearchWatch = false
+        hideSuggestions()
+        hideKeyboard()
+        val label = if (item.subtitle.isNotBlank()) "${item.title}, ${item.subtitle}" else item.title
+        if (item.point != null) {
+            setDestination(item.point, item.title)
+            return
+        }
+        val pid = item.placeId ?: return
+        val gen = ++searchGen
+        routeStatusNote = "Loading \"${item.title}\"…"
+        refresh3dHud()
+        Thread {
+            val resolved = resolvePlaceDetails(pid) ?: geocodeDestination(label)
+            host.runOnUiThread {
+                if (gen != searchGen) return@runOnUiThread
+                if (resolved == null) {
+                    routeStatusNote = null
+                    refresh3dHud()
+                    host.toast("Couldn't resolve \"${item.title}\".")
+                } else {
+                    setDestination(resolved.first, item.title)
+                }
+            }
+        }.start()
+    }
+
+    private fun fetchPlacesAutocomplete(query: String, origin: GeoPoint?, key: String): List<SearchSuggestion> {
+        return try {
+            val body = JSONObject().apply {
+                put("input", query)
+                if (origin != null) {
+                    put(
+                        "locationBias",
+                        JSONObject().put(
+                            "circle",
+                            JSONObject()
+                                .put("center", JSONObject().put("latitude", origin.latitude).put("longitude", origin.longitude))
+                                .put("radius", 50_000.0),
+                        ),
+                    )
+                    put("origin", JSONObject().put("latitude", origin.latitude).put("longitude", origin.longitude))
+                }
+            }
+            val url = URL("https://places.googleapis.com/v1/places:autocomplete")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 4_500
+                readTimeout = 4_500
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("X-Goog-Api-Key", key)
+                setRequestProperty(
+                    "X-Goog-FieldMask",
+                    "suggestions.placePrediction.placeId,suggestions.placePrediction.structuredFormat,suggestions.placePrediction.text,suggestions.placePrediction.distanceMeters",
+                )
+            }
+            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            if (conn.responseCode !in 200..299) return emptyList()
+            val text = conn.inputStream.bufferedReader().use { it.readText() }
+            val arr = JSONObject(text).optJSONArray("suggestions") ?: return emptyList()
+            val out = ArrayList<SearchSuggestion>(arr.length())
+            for (i in 0 until arr.length()) {
+                val pred = arr.optJSONObject(i)?.optJSONObject("placePrediction") ?: continue
+                val pid = pred.optString("placeId").ifBlank { continue }
+                val fmt = pred.optJSONObject("structuredFormat")
+                val main = fmt?.optJSONObject("mainText")?.optString("text").orEmpty()
+                    .ifBlank { pred.optJSONObject("text")?.optString("text").orEmpty() }
+                if (main.isBlank()) continue
+                val sec = fmt?.optJSONObject("secondaryText")?.optString("text").orEmpty()
+                val distM = pred.optInt("distanceMeters", -1)
+                val distLabel = if (distM > 0) formatDist(distM.toDouble()) else ""
+                val sub = listOf(distLabel, sec).filter { it.isNotBlank() }.joinToString(" · ")
+                out += SearchSuggestion(main, sub, pid, null)
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun resolvePlaceDetails(placeId: String): Pair<GeoPoint, String>? {
+        val k = apiKey
+        if (k.isEmpty()) return null
+        return try {
+            val encodedId = URLEncoder.encode(placeId, "UTF-8")
+            val url = URL("https://places.googleapis.com/v1/places/$encodedId")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5_000
+                readTimeout = 5_000
+                setRequestProperty("X-Goog-Api-Key", k)
+                setRequestProperty("X-Goog-FieldMask", "location,displayName,formattedAddress")
+            }
+            if (conn.responseCode !in 200..299) return null
+            val obj = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            val loc = obj.optJSONObject("location") ?: return null
+            val lat = loc.optDouble("latitude", Double.NaN)
+            val lng = loc.optDouble("longitude", Double.NaN)
+            if (lat.isNaN() || lng.isNaN()) return null
+            val name = obj.optJSONObject("displayName")?.optString("text").orEmpty()
+                .ifBlank { obj.optString("formattedAddress") }
+            GeoPoint(lat, lng) to name
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun fetchGeocoderSuggestions(query: String, origin: GeoPoint?): List<SearchSuggestion> {
+        return try {
+            val g = Geocoder(host, Locale.getDefault())
+            @Suppress("DEPRECATION")
+            val list = if (origin != null) {
+                g.getFromLocationName(query, 5, origin.latitude - 0.8, origin.longitude - 0.8, origin.latitude + 0.8, origin.longitude + 0.8)
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: g.getFromLocationName(query, 5)
+            } else {
+                g.getFromLocationName(query, 5)
+            } ?: return emptyList()
+            list.mapNotNull { addr ->
+                val title = listOfNotNull(addr.featureName, addr.thoroughfare)
+                    .distinct()
+                    .joinToString(", ")
+                    .ifBlank { addr.locality ?: query }
+                val sub = listOfNotNull(addr.subLocality, addr.locality, addr.adminArea)
+                    .distinct()
+                    .joinToString(", ")
+                SearchSuggestion(title, sub, null, GeoPoint(addr.latitude, addr.longitude))
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     private fun triggerSearch() {
         val query = searchInput.text.toString().trim()
         if (query.isEmpty()) {
             host.toast("Enter a destination to route")
             return
         }
+        hideSuggestions()
         hideKeyboard()
         val gen = ++searchGen
         routeStatusNote = "Finding \"$query\"…"
@@ -931,12 +1264,21 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
     }
 
-    private fun setDestination(target: GeoPoint, label: String) {
+    private fun setDestination(target: GeoPoint, label: String, keepNavState: Boolean = false) {
         destPos = target
         destLabel = label
+        if (!keepNavState) {
+            if (navActive) {
+                navActive = false
+                NavRepository.clear()
+            }
+            currentStepIdx = 0
+            lastGuidance = null
+        }
+        routeSteps = emptyList()
         routeDistanceM = null
         routeDurationSec = null
-        routeStatusNote = "Calculating 2-wheeler route…"
+        routeStatusNote = if (keepNavState) "Rerouting 2-wheeler path…" else "Calculating 2-wheeler route…"
         val origin = currentPos
         if (origin == null) {
             routeStatusNote = "Waiting for GPS to draw route"
@@ -944,8 +1286,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             refresh3dHud()
             return
         }
-        followScooter = false
-        updateControlPills()
+        if (!keepNavState) {
+            followScooter = false
+            updateControlPills()
+        }
         refresh3dHud()
 
         val used = prefs.recordMapsApiUse()
@@ -957,7 +1301,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             routeDistanceM = meters
             routeDurationSec = ((meters / 1000.0) / 28.0 * 3600.0).toInt().coerceAtLeast(60)
             routeStatusNote = "Daily limit ($used/${prefs.mapsDailyLimit}) · Direct estimate"
-            pushRouteToJs(direct, target, label)
+            pushRouteToJs(direct, target, label, fitCamera = !keepNavState)
+            if (navActive) updateInAppGuidance()
             refresh3dHud()
             return
         }
@@ -969,28 +1314,144 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 if (gen != searchGen || destPos != target) return@runOnUiThread
                 if (route != null && route.points.size >= 2) {
                     activeRoutePoints = route.points
+                    routeSteps = route.steps
+                    currentStepIdx = 0
                     routeDistanceM = route.distanceMeters
                     routeDurationSec = route.durationSeconds
                     routeStatusNote = null
-                    pushRouteToJs(route.points, target, label)
+                    pushRouteToJs(route.points, target, label, fitCamera = !keepNavState)
                 } else {
                     val direct = listOf(origin, target)
                     activeRoutePoints = direct
+                    routeSteps = emptyList()
                     val meters = distanceMeters(origin, target).toInt()
                     routeDistanceM = meters
                     routeDurationSec = ((meters / 1000.0) / 28.0 * 3600.0).toInt().coerceAtLeast(60)
                     routeStatusNote = "Direct estimate (Demo Key limit or offline)"
-                    pushRouteToJs(direct, target, label)
+                    pushRouteToJs(direct, target, label, fitCamera = !keepNavState)
                 }
+                if (navActive) updateInAppGuidance()
                 refresh3dHud()
             }
         }.start()
     }
 
+    private fun toggleInAppNavigation() {
+        val dest = destPos
+        if (dest == null) {
+            openExternalTurnByTurn()
+            return
+        }
+        if (navActive) {
+            stopInAppNavigation(clearRouteToo = false)
+        } else {
+            startInAppNavigation()
+        }
+    }
+
+    private fun startInAppNavigation() {
+        if (destPos == null) return
+        if (!hasLocationPermission()) {
+            host.requestMapLocation()
+            host.toast("Allow Location to start live turn-by-turn navigation")
+            return
+        }
+        hideSuggestions()
+        hideKeyboard()
+        navActive = true
+        followScooter = true
+        is3dTilt = true
+        if (!trafficOn) {
+            trafficOn = true
+            jsEval("setTraffic(true);")
+        }
+        jsEval("setNavCameraMode(true);")
+        updateInAppGuidance()
+        updateScooterOnMap(animate = true)
+        updateControlPills()
+        refresh3dHud()
+        val bikeNote = if (DashService.liveBike != null) " · Syncing to Access 125 dash" else ""
+        host.toast("2-Wheeler Navigation started$bikeNote")
+    }
+
+    private fun stopInAppNavigation(clearRouteToo: Boolean) {
+        navActive = false
+        lastGuidance = null
+        NavRepository.clear()
+        jsEval("setNavCameraMode(false);")
+        if (clearRouteToo) {
+            clearRoute()
+            return
+        }
+        followScooter = true
+        updateScooterOnMap(animate = true)
+        updateControlPills()
+        refresh3dHud()
+        host.toast("Navigation ended")
+    }
+
+    private fun updateInAppGuidance() {
+        if (!navActive) return
+        val pos = currentPos ?: return
+        val dest = destPos
+        val label = destLabel ?: "Destination"
+        val guidance = RouteNavigator.evaluate(
+            steps = routeSteps,
+            currentStepIdx = currentStepIdx,
+            pos = pos.toNav(),
+            dest = dest?.toNav(),
+            destLabel = label,
+            leftHandTraffic = prefs.leftHandTraffic,
+        )
+        currentStepIdx = guidance.stepIndex
+        lastGuidance = guidance
+        routeDistanceM = guidance.remainingMeters.toInt()
+        routeDurationSec = guidance.remainingSeconds
+
+        val etaTime = LocalTime.now().plusSeconds(guidance.remainingSeconds.toLong())
+        NavRepository.update(
+            NavSnapshot(
+                icon = guidance.icon,
+                iconSource = "maps-inapp",
+                metersToTurn = guidance.metersToTurn,
+                instruction = guidance.instruction,
+                remainingMeters = guidance.remainingMeters,
+                eta = etaTime,
+                status = if (guidance.offRoute) SuzukiFrames.NavStatus.REROUTING else SuzukiFrames.NavStatus.OK,
+            ),
+        )
+
+        if (guidance.arrived) {
+            routeStatusNote = "Arrived at $label"
+            host.toast("Arrived at $label")
+            navActive = false
+            NavRepository.scheduleEnd(6_000L)
+            jsEval("setNavCameraMode(false);")
+            refresh3dHud()
+            return
+        }
+
+        if (guidance.offRoute) {
+            val nowMs = System.currentTimeMillis()
+            if (nowMs - lastRerouteAtMs >= 15_000L && dest != null && prefs.mapsApiUsedToday() < prefs.mapsDailyLimit) {
+                lastRerouteAtMs = nowMs
+                setDestination(dest, label, keepNavState = true)
+            }
+        }
+    }
+
     private fun clearRoute() {
         searchGen++
+        if (navActive) {
+            navActive = false
+            NavRepository.clear()
+            jsEval("setNavCameraMode(false);")
+        }
         destPos = null
         destLabel = null
+        routeSteps = emptyList()
+        currentStepIdx = 0
+        lastGuidance = null
         routeDistanceM = null
         routeDurationSec = null
         routeStatusNote = null
@@ -1008,7 +1469,37 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val dest = destPos
         val note = routeStatusNote
         fixKeyBtn.visibility = if (mapAuthError) View.VISIBLE else View.GONE
-        clearBtn.visibility = if (dest != null) View.VISIBLE else View.GONE
+        clearBtn.visibility = if (dest != null && !navActive) View.VISIBLE else View.GONE
+        externalMapsBtn.visibility = if (dest != null) View.VISIBLE else View.GONE
+
+        if (navActive && dest != null) {
+            searchBar.visibility = View.GONE
+            suggestionsCard.visibility = View.GONE
+            navBannerCard.visibility = View.VISIBLE
+            val g = lastGuidance
+            if (g != null) {
+                navTurnRing.set(TurnArt.of(g.icon), g.metersToTurn)
+                navDistText.text = formatDist(g.metersToTurn)
+                navInstrText.text = g.instruction
+                if (g.offRoute) {
+                    navStatusBadge.text = "REROUTING · 2-WHEELER"
+                    navStatusBadge.setTextColor(0xFFFFE08A.toInt())
+                } else {
+                    navStatusBadge.text = if (DashService.liveBike != null) "NAVIGATING · DASH LIVE" else "NAVIGATING · 2-WHEELER"
+                    navStatusBadge.setTextColor(0xFFB8F5DB.toInt())
+                }
+                if (!g.nextInstruction.isNullOrBlank()) {
+                    navThenText.text = "Then: ${g.nextInstruction}"
+                    navThenText.visibility = View.VISIBLE
+                } else {
+                    navThenText.visibility = View.GONE
+                }
+            }
+        } else {
+            navBannerCard.visibility = View.GONE
+            searchBar.visibility = View.VISIBLE
+        }
+
         val used = prefs.mapsApiUsedToday()
         val limit = prefs.mapsDailyLimit
         if (dest == null) {
@@ -1021,10 +1512,17 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     "GPS ${String.format(Locale.US, "%.4f, %.4f", it.latitude, it.longitude)} · Long-press map or search destination"
                 } ?: "Waiting for GPS fix · Long-press map or search destination"
             }
-            dashNavBtn.text = "Dash Nav"
+            dashNavBtn.text = "Open GMaps"
+            dashNavBtn.background = ui.accentPressable(12)
+            dashNavBtn.setTextColor(Palette.ON_ACCENT)
             return
         }
-        badgeText.text = if (note == null) "2-WHEELER ($used/$limit)" else "ROUTE ($used/$limit)"
+        badgeText.text = when {
+            navActive && lastGuidance?.offRoute == true -> "REROUTING · 2W"
+            navActive -> "LIVE NAV · 2-WHEELER"
+            note == null -> "2-WHEELER ($used/$limit)"
+            else -> "ROUTE ($used/$limit)"
+        }
         val secs = routeDurationSec
         val dist = routeDistanceM
         if (note != null && secs == null) {
@@ -1039,20 +1537,35 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             metaText.text = listOfNotNull(destLabel, note).joinToString(" · ")
         } else {
             etaTitle.text = destLabel ?: "Destination"
-            metaText.text = "Tap Dash Nav to push turn-by-turn arrows to console"
+            metaText.text = "Tap Start Nav for turn-by-turn inside app & on dash"
         }
-        dashNavBtn.text = "Start Dash Nav"
+        if (navActive) {
+            dashNavBtn.text = "End Nav"
+            dashNavBtn.background = ui.pressable(Palette.DANGER_BG, 12, Palette.DANGER)
+            dashNavBtn.setTextColor(Palette.DANGER)
+        } else {
+            dashNavBtn.text = "Start Nav"
+            dashNavBtn.background = ui.accentPressable(12)
+            dashNavBtn.setTextColor(Palette.ON_ACCENT)
+        }
     }
 
     private fun openExternalTurnByTurn() {
         val dest = destPos
         val uri = if (dest != null) {
-            Uri.parse("google.navigation:q=${dest.latitude},${dest.longitude}&mode=l")
-        } else null
+            Uri.parse("https://www.google.com/maps/dir/?api=1&destination=${dest.latitude},${dest.longitude}&travelmode=two_wheeler&dir_action=navigate")
+        } else {
+            Uri.parse("https://www.google.com/maps/dir/?api=1&travelmode=two_wheeler")
+        }
         host.launchExternalGoogleMaps(uri)
     }
 
-    private data class ComputedRoute(val distanceMeters: Int, val durationSeconds: Int, val points: List<GeoPoint>)
+    private data class ComputedRoute(
+        val distanceMeters: Int,
+        val durationSeconds: Int,
+        val points: List<GeoPoint>,
+        val steps: List<RouteNavigator.RouteStep>,
+    )
 
     private fun fetchRoutesApi(origin: GeoPoint, dest: GeoPoint): ComputedRoute? {
         return fetchRoutesWithMode(origin, dest, "TWO_WHEELER")
@@ -1078,7 +1591,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 setRequestProperty("X-Goog-Api-Key", k)
-                setRequestProperty("X-Goog-FieldMask", "routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline")
+                setRequestProperty(
+                    "X-Goog-FieldMask",
+                    "routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline," +
+                        "routes.legs.steps.distanceMeters,routes.legs.steps.staticDuration," +
+                        "routes.legs.steps.navigationInstruction,routes.legs.steps.startLocation," +
+                        "routes.legs.steps.endLocation,routes.legs.steps.polyline.encodedPolyline",
+                )
             }
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             if (conn.responseCode !in 200..299) return null
@@ -1091,7 +1610,41 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             val durSec = durStr.trimEnd('s').toDoubleOrNull()?.toInt() ?: return null
             val enc = r.optJSONObject("polyline")?.optString("encodedPolyline").orEmpty()
             val pts = decodePolyline(enc)
-            if (pts.size < 2) null else ComputedRoute(dist, durSec, pts)
+            if (pts.size < 2) return null
+
+            val parsedSteps = ArrayList<RouteNavigator.RouteStep>()
+            val legs = r.optJSONArray("legs")
+            val stepsJson = legs?.optJSONObject(0)?.optJSONArray("steps")
+            if (stepsJson != null) {
+                for (i in 0 until stepsJson.length()) {
+                    val s = stepsJson.optJSONObject(i) ?: continue
+                    val navInst = s.optJSONObject("navigationInstruction")
+                    val maneuver = navInst?.optString("maneuver").orEmpty()
+                    val instr = navInst?.optString("instructions").orEmpty().replace(Regex("""\s+"""), " ").trim()
+                    val sDist = s.optInt("distanceMeters", 0)
+                    val sDur = s.optString("staticDuration", "").trimEnd('s').toDoubleOrNull()?.toInt() ?: 0
+                    val sLoc = s.optJSONObject("startLocation")?.optJSONObject("latLng")
+                    val eLoc = s.optJSONObject("endLocation")?.optJSONObject("latLng")
+                    val stepPts = decodePolyline(s.optJSONObject("polyline")?.optString("encodedPolyline").orEmpty())
+                        .map { it.toNav() }
+                    val startPt = if (sLoc != null) {
+                        RouteNavigator.LatLngPoint(sLoc.optDouble("latitude"), sLoc.optDouble("longitude"))
+                    } else stepPts.firstOrNull() ?: pts.first().toNav()
+                    val endPt = if (eLoc != null) {
+                        RouteNavigator.LatLngPoint(eLoc.optDouble("latitude"), eLoc.optDouble("longitude"))
+                    } else stepPts.lastOrNull() ?: pts.last().toNav()
+                    parsedSteps += RouteNavigator.RouteStep(
+                        maneuver = maneuver,
+                        instruction = instr,
+                        distanceMeters = sDist,
+                        durationSeconds = sDur,
+                        start = startPt,
+                        end = endPt,
+                        points = stepPts,
+                    )
+                }
+            }
+            ComputedRoute(dist, durSec, pts, parsedSteps)
         } catch (_: Exception) {
             null
         }
@@ -1158,11 +1711,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
                 function scooterSvg(deg) {
                   return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(
-                    '<svg xmlns="http://www.w3.org/2000/svg" width="52" height="52" viewBox="0 0 52 52">' +
-                    '<circle cx="26" cy="26" r="22" fill="#4f7cff" fill-opacity="0.28"/>' +
-                    '<circle cx="26" cy="26" r="13" fill="#4f7cff" stroke="#ffffff" stroke-width="3"/>' +
-                    '<g transform="rotate(' + deg + ' 26 26)">' +
-                    '<polygon points="26,15 32,31 26,27 20,31" fill="#ffffff"/>' +
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="56" height="56" viewBox="0 0 56 56">' +
+                    '<circle cx="28" cy="28" r="24" fill="#4f7cff" fill-opacity="0.22"/>' +
+                    '<circle cx="28" cy="28" r="16" fill="#4f7cff" stroke="#ffffff" stroke-width="2.5"/>' +
+                    '<g transform="rotate(' + deg + ' 28 28)">' +
+                    '<polygon points="28,4 22,15 34,15" fill="#93c5fd" fill-opacity="0.85"/>' +
+                    '<rect x="19" y="19" width="18" height="3.2" rx="1.6" fill="#ffffff"/>' +
+                    '<circle cx="18.5" cy="20.6" r="1.8" fill="#dbeafe"/>' +
+                    '<circle cx="37.5" cy="20.6" r="1.8" fill="#dbeafe"/>' +
+                    '<rect x="24.5" y="16.5" width="7" height="19" rx="3.5" fill="#ffffff"/>' +
+                    '<circle cx="28" cy="24" r="3.4" fill="#1e3a8a"/>' +
                     '</g></svg>'
                   );
                 }
@@ -1192,8 +1750,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       title: 'Access 125 ABS',
                       icon: {
                         url: scooterSvg(0),
-                        scaledSize: new google.maps.Size(44, 44),
-                        anchor: new google.maps.Point(22, 22)
+                        scaledSize: new google.maps.Size(48, 48),
+                        anchor: new google.maps.Point(24, 24)
                       },
                       zIndex: 999
                     });
@@ -1221,21 +1779,32 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   }
                 }
 
-                window.updateScooter = function(lat, lng, heading, recenter, tiltDeg) {
+                window.setNavCameraMode = function(on) {
+                  if (!map) return;
+                  map.setOptions({
+                    padding: on ? { top: 200, bottom: 190, left: 0, right: 0 } : { top: 70, bottom: 150, left: 0, right: 0 }
+                  });
+                };
+
+                window.updateScooter = function(lat, lng, heading, recenter, tiltDeg, navMode) {
                   if (!map || !scooterMarker) return;
                   const pos = { lat: lat, lng: lng };
                   scooterMarker.setPosition(pos);
+                  const targetHeading = (recenter && (navMode || outerLine)) ? (heading || 0) : (map.getHeading() || 0);
+                  const relDeg = ((heading || 0) - targetHeading + 360) % 360;
                   scooterMarker.setIcon({
-                    url: scooterSvg(heading || 0),
-                    scaledSize: new google.maps.Size(44, 44),
-                    anchor: new google.maps.Point(22, 22)
+                    url: scooterSvg(relDeg),
+                    scaledSize: new google.maps.Size(48, 48),
+                    anchor: new google.maps.Point(24, 24)
                   });
                   if (recenter) {
-                    map.moveCamera({
+                    const cam = {
                       center: pos,
                       tilt: tiltDeg,
-                      heading: outerLine ? (heading || 0) : map.getHeading()
-                    });
+                      heading: targetHeading
+                    };
+                    if (navMode) cam.zoom = 18.2;
+                    map.moveCamera(cam);
                   }
                 };
 
@@ -1255,7 +1824,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   map.panTo(dest);
                 };
 
-                window.setRoute = function(points, dLat, dLng, label) {
+                window.setRoute = function(points, dLat, dLng, label, fitCamera) {
                   if (!map) return;
                   clearRoute();
                   const dest = { lat: dLat, lng: dLng };
@@ -1266,10 +1835,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   innerLine = new google.maps.Polyline({
                     path: points, geodesic: true, strokeColor: '#4F7CFF', strokeOpacity: 1.0, strokeWeight: 6, map: map, zIndex: 11
                   });
-                  const bounds = new google.maps.LatLngBounds();
-                  points.forEach(p => bounds.extend(p));
-                  bounds.extend(dest);
-                  map.fitBounds(bounds, { top: 90, bottom: 170, left: 40, right: 60 });
+                  if (fitCamera !== false) {
+                    const bounds = new google.maps.LatLngBounds();
+                    points.forEach(p => bounds.extend(p));
+                    bounds.extend(dest);
+                    map.fitBounds(bounds, { top: 90, bottom: 170, left: 40, right: 60 });
+                  }
                 };
 
                 window.clearRoute = function() {

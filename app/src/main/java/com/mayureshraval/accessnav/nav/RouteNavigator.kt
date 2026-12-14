@@ -1,0 +1,248 @@
+package com.mayureshraval.accessnav.nav
+
+import com.mayureshraval.accessnav.protocol.ClusterIcon
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * Pure JVM route progression and turn-by-turn engine for in-app 3D Maps
+ * navigation. Takes parsed Google Routes API v2 steps and live GPS fixes to
+ * produce countdown distance, upcoming turn [ClusterIcon], remaining ETA,
+ * off-route state, and arrival state — both for the in-app banner and for the
+ * Suzuki Access 125 cluster via [NavRepository].
+ */
+object RouteNavigator {
+
+    data class LatLngPoint(val latitude: Double, val longitude: Double)
+
+    data class RouteStep(
+        val maneuver: String,
+        val instruction: String,
+        val distanceMeters: Int,
+        val durationSeconds: Int,
+        val start: LatLngPoint,
+        val end: LatLngPoint,
+        val points: List<LatLngPoint>,
+    )
+
+    data class GuidanceState(
+        val stepIndex: Int,
+        val icon: ClusterIcon,
+        val metersToTurn: Double,
+        val instruction: String,
+        val nextInstruction: String?,
+        val nextIcon: ClusterIcon?,
+        val remainingMeters: Double,
+        val remainingSeconds: Int,
+        val offRoute: Boolean,
+        val arrived: Boolean,
+    )
+
+    private const val EARTH_RADIUS_M = 6_371_000.0
+    private const val STEP_ADVANCE_M = 28.0
+    private const val OFF_ROUTE_M = 60.0
+    private const val ARRIVAL_M = 30.0
+
+    fun evaluate(
+        steps: List<RouteStep>,
+        currentStepIdx: Int,
+        pos: LatLngPoint,
+        dest: LatLngPoint?,
+        destLabel: String,
+        leftHandTraffic: Boolean = true,
+    ): GuidanceState {
+        if (steps.isEmpty()) {
+            val dist = dest?.let { haversineMeters(pos, it) } ?: 0.0
+            val arrived = dest != null && dist <= ARRIVAL_M
+            return GuidanceState(
+                stepIndex = 0,
+                icon = if (arrived) ClusterIcon.DESTINATION else ClusterIcon.STRAIGHT,
+                metersToTurn = dist,
+                instruction = if (arrived) "Arrived at $destLabel" else "Proceed toward $destLabel",
+                nextInstruction = null,
+                nextIcon = null,
+                remainingMeters = dist,
+                remainingSeconds = ((dist / 1000.0) / 28.0 * 3600.0).toInt().coerceAtLeast(if (arrived) 0 else 60),
+                offRoute = false,
+                arrived = arrived,
+            )
+        }
+
+        val finalDest = dest ?: steps.last().end
+        val distToFinal = haversineMeters(pos, finalDest)
+        val startIdx = currentStepIdx.coerceIn(0, steps.lastIndex)
+
+        if (distToFinal <= ARRIVAL_M && startIdx >= (steps.lastIndex - 1).coerceAtLeast(0)) {
+            return GuidanceState(
+                stepIndex = steps.lastIndex,
+                icon = ClusterIcon.DESTINATION,
+                metersToTurn = distToFinal,
+                instruction = "Arrived at $destLabel",
+                nextInstruction = null,
+                nextIcon = null,
+                remainingMeters = distToFinal,
+                remainingSeconds = 0,
+                offRoute = false,
+                arrived = true,
+            )
+        }
+
+        // Look ahead up to 4 steps so fast riding / skipped corners advance naturally.
+        var bestIdx = startIdx
+        var bestDist = Double.MAX_VALUE
+        val endIdx = minOf(steps.lastIndex, startIdx + 4)
+        for (i in startIdx..endIdx) {
+            val d = distanceToStepMeters(pos, steps[i])
+            if (d < bestDist - 8.0 || (i > bestIdx && d <= bestDist + 10.0 && d <= 22.0)) {
+                bestDist = d
+                bestIdx = i
+            }
+        }
+
+        // If already within 28 m of the end of the chosen step, move on to the next turn.
+        while (bestIdx < steps.lastIndex && haversineMeters(pos, steps[bestIdx].end) <= STEP_ADVANCE_M) {
+            bestIdx++
+            bestDist = distanceToStepMeters(pos, steps[bestIdx])
+        }
+
+        val currentStep = steps[bestIdx]
+        val distLeftInStep = remainingInStepMeters(pos, currentStep)
+
+        var totalRemM = distLeftInStep
+        var totalRemSec = if (currentStep.distanceMeters > 0) {
+            (currentStep.durationSeconds * (distLeftInStep / currentStep.distanceMeters).coerceIn(0.0, 1.2)).toInt()
+        } else {
+            0
+        }
+        for (i in (bestIdx + 1)..steps.lastIndex) {
+            totalRemM += steps[i].distanceMeters.toDouble()
+            totalRemSec += steps[i].durationSeconds
+        }
+
+        val upcoming = steps.getOrNull(bestIdx + 1)
+        val thenStep = steps.getOrNull(bestIdx + 2)
+
+        val bannerIcon: ClusterIcon
+        val bannerInstruction: String
+        val nextBannerInst: String?
+        val nextBannerIcon: ClusterIcon?
+
+        if (upcoming != null) {
+            bannerIcon = mapManeuverToIcon(upcoming.maneuver, upcoming.instruction, leftHandTraffic)
+            bannerInstruction = upcoming.instruction.ifBlank { bannerIcon.label }
+            nextBannerIcon = thenStep?.let { mapManeuverToIcon(it.maneuver, it.instruction, leftHandTraffic) }
+            nextBannerInst = thenStep?.instruction?.takeIf { it.isNotBlank() }
+        } else {
+            val rawLast = currentStep.instruction.ifBlank { "Arrive at $destLabel" }
+            val lastIcon = mapManeuverToIcon(currentStep.maneuver, rawLast, leftHandTraffic)
+            bannerIcon = if (lastIcon == ClusterIcon.STRAIGHT && distLeftInStep < 250.0) ClusterIcon.DESTINATION else lastIcon
+            bannerInstruction = rawLast
+            nextBannerIcon = ClusterIcon.DESTINATION
+            nextBannerInst = "Destination: $destLabel"
+        }
+
+        return GuidanceState(
+            stepIndex = bestIdx,
+            icon = bannerIcon,
+            metersToTurn = distLeftInStep,
+            instruction = bannerInstruction,
+            nextInstruction = nextBannerInst,
+            nextIcon = nextBannerIcon,
+            remainingMeters = totalRemM,
+            remainingSeconds = totalRemSec.coerceAtLeast(if (distToFinal <= ARRIVAL_M) 0 else 15),
+            offRoute = bestDist > OFF_ROUTE_M,
+            arrived = false,
+        )
+    }
+
+    fun mapManeuverToIcon(maneuver: String, instruction: String, leftHandTraffic: Boolean = true): ClusterIcon {
+        val m = maneuver.trim().uppercase()
+        return when (m) {
+            "TURN_LEFT" -> ClusterIcon.TURN_LEFT
+            "TURN_SHARP_LEFT" -> ClusterIcon.SHARP_LEFT
+            "TURN_SLIGHT_LEFT" -> ClusterIcon.SLIGHT_LEFT
+            "TURN_RIGHT" -> ClusterIcon.TURN_RIGHT
+            "TURN_SHARP_RIGHT" -> ClusterIcon.SHARP_RIGHT
+            "TURN_SLIGHT_RIGHT" -> ClusterIcon.SLIGHT_RIGHT
+            "UTURN_LEFT" -> if (leftHandTraffic) ClusterIcon.U_TURN else ClusterIcon.U_TURN_RHT
+            "UTURN_RIGHT" -> if (leftHandTraffic) ClusterIcon.U_TURN_RHT else ClusterIcon.U_TURN
+            "RAMP_LEFT" -> ClusterIcon.OFF_RAMP_LEFT
+            "RAMP_RIGHT" -> ClusterIcon.OFF_RAMP_RIGHT
+            "FORK_LEFT" -> ClusterIcon.KEEP_LEFT
+            "FORK_RIGHT" -> ClusterIcon.KEEP_RIGHT
+            "MERGE" -> NavText.maneuverFromText(instruction, leftHandTraffic) ?: ClusterIcon.CONTINUE_STRAIGHT
+            "ROUNDABOUT_LEFT", "ROUNDABOUT_RIGHT" ->
+                NavText.maneuverFromText(instruction, leftHandTraffic) ?: ClusterIcon.ENTER_ROUNDABOUT
+            "FERRY", "FERRY_TRAIN" -> ClusterIcon.FERRY
+            "STRAIGHT", "DEPART", "NAME_CHANGE", "MANEUVER_UNSPECIFIED", "" ->
+                NavText.maneuverFromText(instruction, leftHandTraffic) ?: ClusterIcon.STRAIGHT
+            else -> NavText.maneuverFromText(instruction, leftHandTraffic) ?: ClusterIcon.STRAIGHT
+        }
+    }
+
+    private fun stepPolyline(step: RouteStep): List<LatLngPoint> =
+        if (step.points.size >= 2) step.points else listOf(step.start, step.end)
+
+    private fun distanceToStepMeters(pos: LatLngPoint, step: RouteStep): Double {
+        val pts = stepPolyline(step)
+        var minD = Double.MAX_VALUE
+        for (i in 0 until pts.lastIndex) {
+            val d = distanceToSegmentMeters(pos, pts[i], pts[i + 1])
+            if (d < minD) minD = d
+        }
+        return minD
+    }
+
+    private fun remainingInStepMeters(pos: LatLngPoint, step: RouteStep): Double {
+        val pts = stepPolyline(step)
+        var bestSeg = 0
+        var bestProj = pts[0]
+        var bestDist = Double.MAX_VALUE
+        for (i in 0 until pts.lastIndex) {
+            val (d, proj) = projectOnSegment(pos, pts[i], pts[i + 1])
+            if (d < bestDist) {
+                bestDist = d
+                bestSeg = i
+                bestProj = proj
+            }
+        }
+        var sum = haversineMeters(bestProj, pts[bestSeg + 1])
+        for (i in (bestSeg + 1) until pts.lastIndex) {
+            sum += haversineMeters(pts[i], pts[i + 1])
+        }
+        return sum.coerceAtLeast(0.0)
+    }
+
+    private fun projectOnSegment(p: LatLngPoint, a: LatLngPoint, b: LatLngPoint): Pair<Double, LatLngPoint> {
+        val latScale = 111_320.0
+        val lonScale = 111_320.0 * cos((a.latitude + b.latitude) * 0.5 * PI / 180.0)
+        val ax = (a.longitude - p.longitude) * lonScale
+        val ay = (a.latitude - p.latitude) * latScale
+        val bx = (b.longitude - p.longitude) * lonScale
+        val by = (b.latitude - p.latitude) * latScale
+        val dx = bx - ax
+        val dy = by - ay
+        val lenSq = dx * dx + dy * dy
+        val t = if (lenSq <= 1e-6) 0.0 else (-(ax * dx + ay * dy) / lenSq).coerceIn(0.0, 1.0)
+        val proj = LatLngPoint(
+            a.latitude + (b.latitude - a.latitude) * t,
+            a.longitude + (b.longitude - a.longitude) * t,
+        )
+        return haversineMeters(p, proj) to proj
+    }
+
+    fun distanceToSegmentMeters(p: LatLngPoint, a: LatLngPoint, b: LatLngPoint): Double =
+        projectOnSegment(p, a, b).first
+
+    fun haversineMeters(a: LatLngPoint, b: LatLngPoint): Double {
+        val dLat = (b.latitude - a.latitude) * PI / 180.0
+        val dLon = (b.longitude - a.longitude) * PI / 180.0
+        val lat1 = a.latitude * PI / 180.0
+        val lat2 = b.latitude * PI / 180.0
+        val h = sin(dLat / 2) * sin(dLat / 2) + cos(lat1) * cos(lat2) * sin(dLon / 2) * sin(dLon / 2)
+        return 2.0 * EARTH_RADIUS_M * atan2(sqrt(h), sqrt((1.0 - h).coerceAtLeast(0.0)))
+    }
+}
