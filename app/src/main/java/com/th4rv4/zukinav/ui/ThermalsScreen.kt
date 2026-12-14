@@ -110,11 +110,15 @@ class ThermalsScreen(host: MainActivity) : Screen(host) {
         val known = live ?: prefs.lastBike?.engineTempC
         noReading.visibility = if (known == null && s.lastTempC == null) View.VISIBLE else View.GONE
 
-        val state = live?.let { EngineState.of(it, prefs.engineWarmC, prefs.engineHotC) }
+        val state = if (live != null) {
+            if (prefs.engineBarMode) EngineState.ofBars(EngineState.chBars(live))
+            else EngineState.of(live, prefs.engineWarmC, prefs.engineHotC)
+        } else null
         val color = colorFor(state)
         gauge.set(live, color)
         when {
             live == null -> chip("Bike Not Connected", Palette.MUTED)
+            prefs.engineBarMode -> chip("${EngineState.chBars(live)}/6 C–H · ${state?.label ?: ""}".trimEnd(' ', '·'), color)
             state != null -> chip(state.label, color)
             else -> stateChip.visibility = View.GONE
         }
@@ -153,6 +157,14 @@ class ThermalsScreen(host: MainActivity) : Screen(host) {
                 render()
             }
         return ui.listCard(
+            ui.switchRow(
+                "C–H Bars Mode (Access LCD)",
+                "Shows 6-bar C to H level instead of raw °C (recommended for Access 125 ABS)",
+                prefs.engineBarMode,
+            ) {
+                prefs.engineBarMode = it
+                render()
+            },
             ui.row("Engine Warm-Up Temp", "°C. Below this: Warming Up. Empty to turn off",
                 limitInput(prefs.engineWarmC) { prefs.engineWarmC = it }),
             ui.row("Engine Heat Warning", "°C. At or above this: Hot, with a warning on the Ride tab. Empty to turn off",

@@ -32,6 +32,7 @@ class FuelBookTest {
         assertEquals(12.0, sf250.tankLitres, 0.0)
         assertEquals(2.4, FuelBook.specFor("V-Strom SX")!!.reserveLitres, 0.0)
         assertEquals(5.5, FuelBook.specFor("Burgman Street")!!.tankLitres, 0.0)
+        assertEquals(5.3, FuelBook.specFor("Access")!!.tankLitres, 0.0)
         assertNull(FuelBook.specFor("e-ACCESS"))
     }
 

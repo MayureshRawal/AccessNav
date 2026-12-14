@@ -56,6 +56,9 @@ class ClusterModelTest {
         }
         assertEquals(ClusterIcon.OFF_RAMP_LEFT.id, m("SBM21ABCDEFG").adjustIcon(ClusterIcon.OFF_RAMP_LEFT.id))
         assertEquals(ClusterIcon.TURN_LEFT.id, m("SCE01ABCDEFG").adjustIcon(ClusterIcon.TURN_LEFT.id))
+        assertEquals(5, m("SBS41ABCDEFG").maxFuelBars)
+        assertEquals(5, m("SAS01ABCDEFG").maxFuelBars)
+        assertEquals(6, m("SBM21ABCDEFG").maxFuelBars)
     }
 
     @Test fun unknownCodesFallBackByFamily() {

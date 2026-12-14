@@ -91,9 +91,11 @@ class RangeWidget : AppWidgetProvider() {
                 v.setTextColor(R.id.widget_unit, colors.muted)
                 v.setTextViewText(R.id.widget_odo, odo)
                 v.setTextColor(R.id.widget_odo, colors.muted)
+                val maxBars = FuelStore.maxBars(ctx)
                 // Battery models have no bars; the percentage says it all.
                 v.setViewVisibility(R.id.widget_bars, if (battery != null) android.view.View.GONE else android.view.View.VISIBLE)
                 BARS.forEachIndexed { i, id ->
+                    v.setViewVisibility(id, if (i < maxBars) android.view.View.VISIBLE else android.view.View.GONE)
                     v.setInt(id, "setColorFilter", if (bars != null && i < bars) fill else colors.track)
                 }
                 val label = when {

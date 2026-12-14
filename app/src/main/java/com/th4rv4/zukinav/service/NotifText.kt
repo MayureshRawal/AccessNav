@@ -22,15 +22,20 @@ object NotifText {
         val eta: LocalTime? = null,
         /** Fuel range in km, if known; shown only while connected. */
         val rangeKm: Int? = null,
+        /** Show C-H 6-bar gauge level instead of raw °C. */
+        val tempAsBars: Boolean = false,
     )
 
     data class Shown(val title: String, val text: String, val hot: Boolean)
 
     fun compose(i: Input): Shown {
-        val hot = i.link == Link.CONNECTED && i.engineC != null && i.engineC >= i.hotC
+        val bars = i.engineC?.let { com.th4rv4.zukinav.protocol.EngineState.chBars(it) }
+        val hot = i.link == Link.CONNECTED && i.engineC != null && (
+            (i.hotC > 0 && i.engineC >= i.hotC) || (i.tempAsBars && bars != null && bars >= 5)
+            )
         val title = when {
             i.link == Link.BLUETOOTH_OFF -> "Bluetooth Is Off"
-            hot -> "Engine Hot · ${i.engineC}°C"
+            hot -> if (i.tempAsBars && bars != null) "Engine Hot · $bars/6 C–H" else "Engine Hot · ${i.engineC}°C"
             i.link == Link.CONNECTED -> "Connected"
             i.link == Link.BIKE_OFF -> "Bike Off"
             i.link == Link.DASH_LOST -> "Dash Not Answering"
@@ -43,7 +48,9 @@ object NotifText {
         } else if (i.rangeKm != null && i.link == Link.CONNECTED) {
             parts += "≈ ${i.rangeKm} km range"
         }
-        if (i.link == Link.CONNECTED && i.engineC != null && !hot) parts += "Engine ${i.engineC}°C"
+        if (i.link == Link.CONNECTED && i.engineC != null && !hot) {
+            parts += if (i.tempAsBars && bars != null) "Temp $bars/6 C–H" else "Engine ${i.engineC}°C"
+        }
         return Shown(title, parts.joinToString(" · "), hot)
     }
 

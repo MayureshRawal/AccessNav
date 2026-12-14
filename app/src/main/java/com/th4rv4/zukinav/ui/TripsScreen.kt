@@ -77,8 +77,17 @@ class TripsScreen(host: MainActivity) : Screen(host) {
             ui.hstack(0, column(monthKm, "km"), column(monthRides, "Rides"), column(monthTime, "Riding"), weighted = true),
             gapDp = 10,
         )
+        val header = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(ui.dp(4), 0, 0, 0)
+            addView(ui.title("Trips"), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(ui.button("+ Log Ride", Ui.Btn.SECONDARY, heightDp = 38) {
+                LogRideSheet.show(host) { render() }
+            })
+        }
         view = host.page(
-            ui.title("Trips").apply { setPadding(ui.dp(4), 0, 0, 0) },
+            header,
             recapCard,
             monthCard,
             ui.segmented(listOf("All", "Starred"), 0, fill = true) { starredOnly = it == 1; render() },
@@ -186,7 +195,7 @@ class TripsScreen(host: MainActivity) : Screen(host) {
         empty.text = when {
             starredOnly && all.isNotEmpty() -> "No starred trips. Star a trip to keep it; older trips are removed after 300 rides."
             !prefs.recordTrips -> "Trip recording is off. Turn on Record Trips in Settings."
-            else -> "No trips yet. Rides are saved when the dash is connected, from ignition on to ignition off."
+            else -> "No trips yet. Rides save automatically when connected, or tap + Log Ride above."
         }
     }
 
@@ -255,4 +264,51 @@ class TripsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun small(s: String) = stat().apply { text = s; textSize = 19f }
+}
+
+/** Dialog to manually log a completed ride into TripStore. */
+object LogRideSheet {
+    fun show(host: MainActivity, onSaved: () -> Unit) {
+        val ui = host.ui
+        val titleIn = android.widget.EditText(ui.ctx).apply { hint = "Ride name (e.g. Office commute)" }
+        val distIn = android.widget.EditText(ui.ctx).apply {
+            hint = "Distance (km)"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+        }
+        val minsIn = android.widget.EditText(ui.ctx).apply {
+            hint = "Duration (minutes)"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        }
+        val topIn = android.widget.EditText(ui.ctx).apply {
+            hint = "Top speed km/h (optional)"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        }
+        val odoDefault = (com.th4rv4.zukinav.service.DashService.liveBike ?: host.prefs.lastBike)?.odoKm ?: 0
+        val odoIn = android.widget.EditText(ui.ctx).apply {
+            hint = "Start ODO km"
+            if (odoDefault > 0) setText(odoDefault.toString())
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+        }
+        val box = ui.vstack(8, titleIn, distIn, minsIn, topIn, odoIn).apply {
+            setPadding(ui.dp(18), ui.dp(8), ui.dp(18), 0)
+        }
+        android.app.AlertDialog.Builder(host, host.dialogTheme)
+            .setTitle("Log A Ride")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val km = distIn.text.toString().replace(',', '.').toDoubleOrNull()
+                val mins = minsIn.text.toString().toLongOrNull()
+                if (km == null || km <= 0.0 || mins == null || mins <= 0L) {
+                    host.toast("Enter valid distance and duration")
+                    return@setPositiveButton
+                }
+                val top = topIn.text.toString().toIntOrNull() ?: ((km * 60.0 / mins).toInt())
+                val odo = odoIn.text.toString().toIntOrNull() ?: odoDefault
+                TripLog.logManualTrip(host, titleIn.text.toString(), km, mins, top, odo)
+                host.toast("Ride logged")
+                onSaved()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
 }

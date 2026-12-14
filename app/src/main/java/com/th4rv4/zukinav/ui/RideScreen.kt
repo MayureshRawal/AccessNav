@@ -38,6 +38,7 @@ class RideScreen(host: MainActivity) : Screen(host) {
     private val endRideButton: Button = ui.button("End Ride", Ui.Btn.SECONDARY, heightDp = 40) { endRide() }
     private val rideOffRow: LinearLayout
     private val rideMain: LinearLayout
+    private val startRideRow: LinearLayout
     private val savedText = ui.text("", 14f, Palette.TEXT, Ui.Weight.MEDIUM)
     private val undoButton: Button = ui.button("Undo", Ui.Btn.SECONDARY, heightDp = 40) { undoEnd() }
     private val savedRow: LinearLayout
@@ -149,7 +150,25 @@ class RideScreen(host: MainActivity) : Screen(host) {
             addView(savedText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = ui.dp(10) })
             addView(undoButton)
         }
-        rideCard = ui.card(rideMain, savedRow, gapDp = 0).apply {
+        startRideRow = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(
+                ui.vstack(2, ui.text("No Active Ride", 14f, Palette.TEXT, Ui.Weight.MEDIUM), ui.text("Start tracking or log a past ride", 12f, Palette.MUTED)),
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = ui.dp(10) },
+            )
+            addView(ui.button("Start Ride", Ui.Btn.SECONDARY, heightDp = 40) {
+                TripLog.startManualRide(host)
+                refresh()
+            }.apply { setPadding(ui.dp(12), 0, ui.dp(12), 0) })
+            addView(ui.button("Log", Ui.Btn.SECONDARY, heightDp = 40) {
+                LogRideSheet.show(host) { refresh() }
+            }.apply {
+                setPadding(ui.dp(12), 0, ui.dp(12), 0)
+                (layoutParams as? LinearLayout.LayoutParams)?.marginStart = ui.dp(6)
+            })
+        }
+        rideCard = ui.card(rideMain, savedRow, startRideRow, gapDp = 0).apply {
             isClickable = true
             isFocusable = true
             setOnClickListener { host.showTab(MainActivity.Tab.TRIPS) }
@@ -215,10 +234,18 @@ class RideScreen(host: MainActivity) : Screen(host) {
         val range = data?.takeIf { it.fuelBars != null }?.let { FuelStore.range(host, it.odoKm) }
         // Only from a live reading: an old one from a parked bike is no reason to warn.
         val engine = live?.engineTempC
-        val hot = engine != null && EngineState.of(engine, prefs.engineWarmC, prefs.engineHotC) == EngineState.HOT
+        val hot = engine != null && if (prefs.engineBarMode) {
+            EngineState.chBars(engine) >= 5
+        } else {
+            EngineState.of(engine, prefs.engineWarmC, prefs.engineHotC) == EngineState.HOT
+        }
         engineHotCard.visibility = if (hot) View.VISIBLE else View.GONE
         bondedCard.visibility = if (DashService.isBikeBonded(host)) View.VISIBLE else View.GONE
-        engineHotTitle.text = "Engine Hot · ${engine ?: 0} °C"
+        engineHotTitle.text = if (prefs.engineBarMode && engine != null) {
+            "Engine Hot · ${EngineState.chBars(engine)}/6 C–H"
+        } else {
+            "Engine Hot · ${engine ?: 0} °C"
+        }
         val low = prefs.lowRangeKm
         lowRangeCard.visibility = if (range != null && low > 0 && range.km < low) View.VISIBLE else View.GONE
         lowRangeTitle.text = "Low Range · ≈ ${range?.km ?: 0} km"
@@ -245,9 +272,10 @@ class RideScreen(host: MainActivity) : Screen(host) {
 
         val ride = if (prefs.recordTrips) TripLog.active(host) else null
         val justEnded = ended
-        rideCard.visibility = if (ride == null && justEnded == null) View.GONE else View.VISIBLE
+        rideCard.visibility = View.VISIBLE
         rideMain.visibility = if (ride != null) View.VISIBLE else View.GONE
         savedRow.visibility = if (ride == null && justEnded != null) View.VISIBLE else View.GONE
+        startRideRow.visibility = if (ride == null && justEnded == null) View.VISIBLE else View.GONE
         if (justEnded != null) savedText.text = "Ride Saved · " + TripFormat.distance(justEnded.trip.distanceKm)
         if (ride != null) {
             val trip = ride.toTrip()
@@ -258,12 +286,13 @@ class RideScreen(host: MainActivity) : Screen(host) {
                 (if (still >= 60) " · Stationary ${TripFormat.duration(still)}" else "") +
                 (if (trip.stops > 0) " · ${trip.stops} " + (if (trip.stops == 1) "stop" else "stops") else "")
             val endsAt = TripLog.endsAt(host)
-            rideOffRow.visibility = if (endsAt != null) View.VISIBLE else View.GONE
-            if (endsAt != null) {
-                val left = ((endsAt - Clock.now() + 59_999) / 60_000).coerceAtLeast(1)
-                rideHint.text = when {
-                    com.th4rv4.zukinav.nav.RouteWatch.isOpen(host) -> "Route open · ride continues"
-                    else -> "Ends by itself in $left min"
+            rideOffRow.visibility = View.VISIBLE
+            rideHint.text = when {
+                endsAt == null -> "Active ride · tap Trips to view history"
+                com.th4rv4.zukinav.nav.RouteWatch.isOpen(host) -> "Route open · ride continues"
+                else -> {
+                    val left = ((endsAt - Clock.now() + 59_999) / 60_000).coerceAtLeast(1)
+                    "Ends by itself in $left min"
                 }
             }
         }

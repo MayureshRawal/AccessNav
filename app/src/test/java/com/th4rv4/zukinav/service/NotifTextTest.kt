@@ -50,4 +50,16 @@ class NotifTextTest {
         assertEquals("Dash Not Answering", s.title)
         assertEquals("", s.text)
     }
+
+    @Test fun zeroLimitNeverTriggersEngineHot() {
+        val s = NotifText.compose(Input(Link.CONNECTED, engineC = 0, hotC = 0, rangeKm = 133))
+        assertEquals("Connected", s.title)
+        assertTrue(!s.hot)
+    }
+
+    @Test fun cToHBarsNotificationFormat() {
+        val s = NotifText.compose(Input(Link.CONNECTED, engineC = 2, hotC = 0, rangeKm = 133, tempAsBars = true))
+        assertEquals("Connected", s.title)
+        assertEquals("≈ 133 km range · Temp 2/6 C–H", s.text)
+    }
 }

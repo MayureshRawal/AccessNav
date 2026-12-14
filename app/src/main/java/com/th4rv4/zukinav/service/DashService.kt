@@ -79,7 +79,10 @@ class DashService : Service(), ClusterLink.Listener {
     private var splashLeft = 0
     private var greetingPending = false
 
-    // The text on the dash's call screen right now (greeting or alert), if any.
+    private var testWeather = SuzukiFrames.Weather.NONE
+    private var testWeatherUntil = 0L
+
+    /** The text on the dash's call screen right now (greeting or alert), if any. */
     private var retries = 0
     /** When the bike was last lost (or the search began); 0 while connected. */
     private var lostAt = 0L
@@ -501,6 +504,9 @@ class DashService : Service(), ClusterLink.Listener {
             SimHooks.onSimFrame?.invoke(value)
             return
         }
+        if (value.size == SuzukiFrames.FRAME_SIZE && value[1] == '7'.code.toByte()) {
+            lastFrame7Hex = SuzukiFrames.hex(value)
+        }
         val data = BikeData.parse(value) ?: return
         main.post { onBikeData(data) }
     }
@@ -529,9 +535,10 @@ class DashService : Service(), ClusterLink.Listener {
         prefs.lastBikeAt = System.currentTimeMillis()
         if (changed) {
             prefs.lastBike = data
+            val maxBars = FuelStore.maxBars(this)
             AppLog.d("Bike", "ODO ${data.odoKm} km, Trip A ${data.tripAKm}, Trip B ${data.tripBKm}, " +
-                (data.fuelBars?.let { "fuel $it/${BikeData.MAX_FUEL_BARS}" } ?: "battery ${data.batteryPercent}%") +
-                (data.engineTempC?.let { ", engine $it°C" } ?: ""))
+                (data.fuelBars?.let { "fuel $it/$maxBars" } ?: "battery ${data.batteryPercent}%") +
+                (data.engineTempC?.let { ", engine $it" + if (prefs.engineBarMode) " (${EngineState.chBars(it)}/6 C-H)" else "°C" } ?: ""))
             notifyState()
             RangeWidget.refresh(this)
         } else if (speedChanged) {
@@ -618,9 +625,11 @@ class DashService : Service(), ClusterLink.Listener {
             statusAt = nowMs
             statusMinute = LocalTime.now().minute
             statusSpeedAlert = prefs.speedAlertKmh
+            val w = testWeather.takeIf { nowMs < testWeatherUntil } ?: SuzukiFrames.Weather.NONE
             val status = SuzukiFrames.status(
                 LocalTime.now(), speedAlertKmh = prefs.speedAlertKmh,
                 clearSms = clearSmsLeft > 0, clearMissedCall = clearMissedLeft > 0,
+                weather = w,
                 mode = mode, layout = model.statusLayout,
             )
             if (clearSmsLeft > 0) clearSmsLeft--
@@ -945,7 +954,8 @@ class DashService : Service(), ClusterLink.Listener {
         val live = bike?.engineTempC?.takeIf { link.state == ClusterLink.State.READY } ?: return null.also { shownEngineC = null }
         val hot = prefs.engineHotC
         val shown = shownEngineC
-        if (shown == null || now - shownEngineAt >= ENGINE_REFRESH_MS || (live >= hot) != (shown >= hot)) {
+        val hotFlipped = hot > 0 && (live >= hot) != (shown != null && shown >= hot)
+        if (shown == null || now - shownEngineAt >= ENGINE_REFRESH_MS || hotFlipped) {
             shownEngineC = live
             shownEngineAt = now
         }
@@ -978,6 +988,7 @@ class DashService : Service(), ClusterLink.Listener {
                 routeKmLeft = nav?.remainingMeters?.let { it / 1000.0 },
                 eta = nav?.eta,
                 rangeKm = range,
+                tempAsBars = prefs.engineBarMode,
             ),
         )
         val title: CharSequence = if (shown.hot) {
@@ -1072,6 +1083,24 @@ class DashService : Service(), ClusterLink.Listener {
         /** Live readings from the dash, or null when not connected or none yet. */
         val liveBike: BikeData?
             get() = instance?.bike
+
+        /** Latest raw 30-byte "'7'" telemetry frame hex from the dash, for diagnostics. */
+        @Volatile var lastFrame7Hex: String? = null
+            private set
+
+        /** Sends a status-frame weather code (byte 21) for 15 s (Family B clusters only). */
+        fun testWeather(w: SuzukiFrames.Weather): Boolean {
+            val s = instance ?: return false
+            if (s.link.state != ClusterLink.State.READY) return false
+            s.main.post {
+                s.testWeather = w
+                s.testWeatherUntil = System.currentTimeMillis() + 15_000L
+                s.statusAt = 0L
+                s.wake()
+                AppLog.d("Dash", "Testing weather code ${w.code} (${w.name})")
+            }
+            return true
+        }
 
         fun hasConnectPermission(ctx: Context): Boolean =
             Build.VERSION.SDK_INT < 31 ||

@@ -63,6 +63,7 @@ class FuelScreen(host: MainActivity) : Screen(host) {
     private val barCells = List(FuelBook.MAX_BARS) { number(16f) }
     // Piece 1 is the E bar, as on the dash: steady while it is just the last bar, in reserve when it blinks.
     private val segCells = List(FuelBook.MAX_BARS) { GaugeCellView(ui.ctx, isE = it == 0) }
+    private val barCols = ArrayList<LinearLayout>()
     private val refillList = ui.vstack(0)
     private val refillCard: LinearLayout
     private val empty = ui.text(
@@ -111,6 +112,7 @@ class FuelScreen(host: MainActivity) : Screen(host) {
                 segCells[i],
                 barCells[i].apply { gravity = Gravity.CENTER },
             )
+            barCols += column
             barsRow.addView(column, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }
         val barsCard = ui.card(
@@ -156,18 +158,19 @@ class FuelScreen(host: MainActivity) : Screen(host) {
         petrolViews.forEach { it.visibility = if (spec == null) View.GONE else View.VISIBLE }
 
         val state = FuelStore.state(host)
+        val maxBars = FuelStore.maxBars(host)
         val mileage = FuelBook.mileage(state.refills)
         val odo = DashService.liveBike?.odoKm ?: prefs.lastBike?.odoKm ?: state.lastOdoKm ?: 0
         val range = FuelStore.range(host, odo)
         rangeText.text = FuelFormat.range(range)
         rangeText.post { gradientText(rangeText) }
         val bars = state.gaugeBars
-        val learnedBars = (1..FuelBook.MAX_BARS).count { state.bars[it].samples > 0 }
+        val learnedBars = (1..maxBars).count { state.bars[it].samples > 0 }
         rangeNote.text = when {
             bars == null -> "Turn the ignition on with the app connected to read the fuel gauge"
-            bars == 0 -> "0 of ${FuelBook.MAX_BARS} bars"
-            range?.estimate == true -> "$bars of ${FuelBook.MAX_BARS} bars · Estimate, still learning"
-            else -> "$bars of ${FuelBook.MAX_BARS} bars · learned from $learnedBars bars"
+            bars == 0 -> "0 of $maxBars bars"
+            range?.estimate == true -> "$bars of $maxBars bars · Estimate, still learning"
+            else -> "$bars of $maxBars bars · learned from $learnedBars bars"
         }
 
         average.text = FuelFormat.kmpl(mileage.average)
@@ -181,6 +184,7 @@ class FuelScreen(host: MainActivity) : Screen(host) {
         reserveBanner.visibility = if (FuelBook.reserveLit(bars)) View.VISIBLE else View.GONE
         reserveBanner.text = "Bike On Reserve • Refuel Soon" + (range?.let { " about ${it.km} km left" } ?: "")
         for (i in 0 until FuelBook.MAX_BARS) {
+            barCols[i].visibility = if (i < maxBars) View.VISIBLE else View.GONE
             val bar = i + 1
             segCells[i].lit = FuelBook.segmentLit(bars, bar)
             val avg = state.bars[bar].average

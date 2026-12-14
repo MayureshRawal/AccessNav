@@ -44,10 +44,12 @@ object FuelStore {
 
     fun mileage(ctx: Context): Mileage = FuelBook.mileage(refills(ctx))
 
+    fun maxBars(ctx: Context): Int = ClusterModels.fromBleName(Prefs(ctx).clusterName).maxFuelBars
+
     fun range(ctx: Context, odoKm: Int): Range? {
         val spec = spec(ctx) ?: return null
         val s = state(ctx)
-        return FuelBook.range(s, odoKm, spec, FuelBook.mileage(s.refills))
+        return FuelBook.range(s, odoKm, spec, FuelBook.mileage(s.refills), maxBars(ctx))
     }
 
     /** One reading from the dash. Returns a refill when the bars went up enough to be one. */
@@ -55,9 +57,10 @@ object FuelStore {
         val before: FuelState
         val after: FuelState
         val found: Refill?
+        val maxBars = maxBars(ctx)
         synchronized(lock) {
             before = load(ctx)
-            val (next, r) = FuelBook.onReading(before, odoKm, bars, System.currentTimeMillis())
+            val (next, r) = FuelBook.onReading(before, odoKm, bars, System.currentTimeMillis(), maxBars)
             after = next
             found = r
             cache = next

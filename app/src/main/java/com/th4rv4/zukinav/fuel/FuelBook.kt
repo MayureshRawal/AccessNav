@@ -104,7 +104,7 @@ object FuelBook {
             n.contains("gixxer") -> FuelSpec(12.0, 2.4, 45.0)
             n.contains("burgman") -> FuelSpec(5.5, 1.0, 50.0)
             n.contains("avenis") -> FuelSpec(5.2, 1.0, 50.0)
-            n.contains("access") -> FuelSpec(5.0, 1.0, 50.0)
+            n.contains("access") -> FuelSpec(5.3, 1.0, 50.0)
             else -> FuelSpec(12.0, 2.0, 40.0)
         }
     }
@@ -113,7 +113,7 @@ object FuelBook {
      * Feeds one reading from the dash. Returns the new state and, when the
      * bars went up enough to be a refill, that refill (already added).
      */
-    fun onReading(s: FuelState, odoKm: Int, bars: Int, now: Long): Pair<FuelState, Refill?> {
+    fun onReading(s: FuelState, odoKm: Int, bars: Int, now: Long, maxBars: Int = MAX_BARS): Pair<FuelState, Refill?> {
         val shown = s.gaugeBars
         val lastOdo = s.lastOdoKm
         if (shown == null || lastOdo == null) {
@@ -134,7 +134,7 @@ object FuelBook {
         val base = s.copy(lastOdoKm = odoKm, pendingBars = null, pendingCount = 0)
 
         if (bars > shown) {
-            val refill = bars - shown >= 2 || bars == MAX_BARS
+            val refill = bars - shown >= 2 || bars >= maxBars
             if (!refill) return base to null // A single bar up: gauge noise.
             val r = Refill(at = now, odoKm = odoKm, barsBefore = shown, barsAfter = bars)
             return base.copy(
@@ -226,10 +226,10 @@ object FuelBook {
      * litres left then are the model's Reserve. It never runs out while the
      * app is watching, so it is never learned. Bars 1..6 share the rest.
      */
-    fun kmForBar(s: FuelState, b: Int, spec: FuelSpec, kmpl: Double): Double {
-        val learned = if (b in 1..MAX_BARS) s.bars[b].average else null
+    fun kmForBar(s: FuelState, b: Int, spec: FuelSpec, kmpl: Double, maxBars: Int = MAX_BARS): Double {
+        val learned = if (b in 1..maxBars) s.bars[b].average else null
         if (learned != null) return learned
-        val litres = if (b <= 0) spec.reserveLitres else (spec.tankLitres - spec.reserveLitres) / MAX_BARS
+        val litres = if (b <= 0) spec.reserveLitres else (spec.tankLitres - spec.reserveLitres) / maxBars
         return litres * kmpl
     }
 
@@ -237,13 +237,13 @@ object FuelBook {
      * Km left before the tank is empty. [estimate] is true while it still
      * leans on the tank size instead of what the bike has shown.
      */
-    fun range(s: FuelState, odoKm: Int, spec: FuelSpec, mileage: Mileage): Range? {
+    fun range(s: FuelState, odoKm: Int, spec: FuelSpec, mileage: Mileage, maxBars: Int = MAX_BARS): Range? {
         val bars = s.gaugeBars ?: return null
         val kmpl = mileage.average ?: spec.defaultKmpl
-        val current = kmForBar(s, bars, spec, kmpl)
+        val current = kmForBar(s, bars, spec, kmpl, maxBars)
         val used = if (s.segClean && s.segBar == bars) (odoKm - s.segStartKm).toDouble() else current / 2
         var km = max(current - used, current * 0.1)
-        for (b in 0 until bars) km += kmForBar(s, b, spec, kmpl)
+        for (b in 0 until bars) km += kmForBar(s, b, spec, kmpl, maxBars)
         // The reserve (bar 0) is always an estimate, so only the bars above it count here.
         val estimate = bars == 0 || mileage.average == null || (1..bars).any { s.bars[it].samples == 0 }
         return Range(km.toInt(), estimate)

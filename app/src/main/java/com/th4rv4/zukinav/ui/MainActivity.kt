@@ -207,6 +207,16 @@ class MainActivity : Activity() {
         }
     }
 
+    fun openGoogleMaps() {
+        val launch = packageManager.getLaunchIntentForPackage("com.google.android.apps.maps")
+        val fallback = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("geo:0,0?q="))
+        try {
+            if (launch != null) startActivity(launch) else startActivity(fallback)
+        } catch (_: Exception) {
+            toast("Google Maps is not installed")
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         resumed = true
@@ -324,6 +334,24 @@ class MainActivity : Activity() {
             addView(tabBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         for (tab in Tab.entries) {
+            if (tab == Tab.BIKE) {
+                val mapsBtn = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    setPadding(ui.dp(4), ui.dp(5), ui.dp(4), ui.dp(5))
+                    isClickable = true
+                    isFocusable = true
+                    contentDescription = "Open Google Maps"
+                    background = ui.rounded(Accents.withAlpha(Palette.ACCENT, 0x26), 16, Accents.withAlpha(Palette.ACCENT_MID, 0x70))
+                    addView(ui.icon(R.drawable.ic_turn_right, 22, Palette.ACCENT_SOFT), LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)))
+                    addView(ui.text("Maps", 11f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply { gravity = Gravity.CENTER })
+                    setOnClickListener { openGoogleMaps() }
+                }
+                tabBar.addView(mapsBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    setMargins(ui.dp(3), 0, ui.dp(3), 0)
+                })
+            }
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER

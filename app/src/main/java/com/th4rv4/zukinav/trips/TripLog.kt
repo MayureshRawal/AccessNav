@@ -142,6 +142,54 @@ object TripLog {
         changed()
     }
 
+    /** Starts a manual ride immediately (even before the dash connects). */
+    fun startManualRide(ctx: Context): Boolean {
+        val prefs = Prefs(ctx)
+        restore(ctx)
+        if (recorder.active != null) return false
+        prefs.recordTrips = true
+        val seed = prefs.lastBike ?: BikeData(0, 0, 0.0, 0.0, null, null, null)
+        val now = Clock.now()
+        val routeOpen = RouteWatch.isOpen(ctx, now)
+        recorder.onReading(seed, now, routeOpen, null, gapWasRiding = false, maxStepMs = TripRecorder.MAX_STEP_MS)
+        val id = recorder.active?.start
+        if (prefs.tripPlaces) Places.locate(ctx) { lat, lng -> main.post { recorder.setStartPlace(lat, lng); persist(ctx) } }
+        if (prefs.recordRoute && id != null) RouteRecorder.update(ctx, id, 0, keyOn = true, routeOpen = routeOpen)
+        persist(ctx)
+        AppLog.d("Trips", "Manual ride started")
+        changed()
+        return true
+    }
+
+    /** Logs a completed ride entered manually by the rider. */
+    fun logManualTrip(
+        ctx: Context,
+        title: String?,
+        distanceKm: Double,
+        durationMinutes: Long,
+        topSpeedKmh: Int,
+        startOdo: Int,
+    ): Trip {
+        val end = Clock.now()
+        val mins = durationMinutes.coerceAtLeast(1L)
+        val start = end - mins * 60_000L
+        val dist = Math.round(distanceKm.coerceAtLeast(0.0) * 10) / 10.0
+        val trip = Trip(
+            start = start,
+            end = end,
+            distanceKm = dist,
+            movingSeconds = mins * 60L,
+            topSpeedKmh = topSpeedKmh.coerceAtLeast(0),
+            startOdo = startOdo.coerceAtLeast(0),
+            endOdo = (startOdo + dist.toInt()).coerceAtLeast(0),
+            name = title?.trim()?.takeIf { it.isNotEmpty() },
+        )
+        TripStore.add(ctx.applicationContext, trip)
+        AppLog.d("Trips", "Manual ride logged: ${trip.distanceKm} km")
+        changed()
+        return trip
+    }
+
     /** Recording was turned off: keep what was ridden so far, then stop. */
     fun stopRecording(ctx: Context) {
         restore(ctx)

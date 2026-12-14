@@ -99,6 +99,16 @@ class Prefs(context: Context) {
         get() = sp.getInt(K_THEME, THEME_SYSTEM)
         set(v) = sp.edit().putInt(K_THEME, v).apply()
 
+    /** Show engine temperature as 6 C-to-H bars (matching Access LCD) instead of raw °C. */
+    var engineBarMode: Boolean
+        get() = sp.getBoolean(K_ENGINE_BAR_MODE, true)
+        set(v) = sp.edit().putBoolean(K_ENGINE_BAR_MODE, v).apply()
+
+    /** Saved scooter 12V battery voltage (entered from dash V screen), or 0f if unset. */
+    var scooterBatteryVolts: Float
+        get() = sp.getFloat(K_SCOOTER_VOLTS, 0f)
+        set(v) = sp.edit().putFloat(K_SCOOTER_VOLTS, v).apply()
+
     /** Below this engine temperature (°C) the Ride tab says Warming Up; 0 for never. */
     var engineWarmC: Int
         get() = sp.getInt(K_ENGINE_WARM, 0)
@@ -431,6 +441,8 @@ class Prefs(context: Context) {
         private const val K_FUEL_TANK = "fuel_tank"
         private const val K_ENGINE_WARM = "engine_warm_c"
         private const val K_ENGINE_HOT = "engine_hot_c"
+        private const val K_ENGINE_BAR_MODE = "engine_bar_mode"
+        private const val K_SCOOTER_VOLTS = "scooter_battery_volts"
         private const val K_ALERT_WARM = "alert_warmed_up_dash"
         private const val K_ALERT_HOT = "alert_overheat_dash"
         private const val K_GREETING_SECS = "greeting_seconds"

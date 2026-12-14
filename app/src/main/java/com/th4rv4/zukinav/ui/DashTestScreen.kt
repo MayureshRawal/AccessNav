@@ -9,6 +9,7 @@ import android.widget.TextView
 import com.th4rv4.zukinav.ble.ClusterLink
 import com.th4rv4.zukinav.protocol.ClusterIcon
 import com.th4rv4.zukinav.protocol.ClusterModels
+import com.th4rv4.zukinav.protocol.SuzukiFrames
 import com.th4rv4.zukinav.service.DashService
 import com.th4rv4.zukinav.util.CodeMarks
 import com.th4rv4.zukinav.util.IconMarks
@@ -44,6 +45,9 @@ class DashTestScreen(host: MainActivity) : Screen(host) {
     private val textTurn = textInput("HI", 4)
     private val textEta = textInput("RIDER", 6)
     private val textLeft = textInput("ABC1", 4)
+    private val rawIconInput = ui.input("65", "0-255", numeric = true).apply { gravity = Gravity.CENTER }
+    private var weatherPick = 3 // RAIN
+    private val rawFrame7Text = ui.text("", 11f, Palette.MUTED).apply { typeface = android.graphics.Typeface.MONOSPACE }
 
     override val view: View
 
@@ -192,6 +196,9 @@ class DashTestScreen(host: MainActivity) : Screen(host) {
                 renderCodes()
             },
             ui.button("Send Message", Ui.Btn.PRIMARY, 48) { sendMessage() },
+            ui.text("Weather Code (Family B)", 13f, Palette.TEXT, Ui.Weight.MEDIUM),
+            ui.segmented(WEATHER_LABELS, weatherPick, padDp = 6, fill = true) { weatherPick = it },
+            ui.button("Send Weather", Ui.Btn.SECONDARY, 46) { sendWeather() },
             codeMarkText,
             ui.hstack(
                 8,
@@ -199,6 +206,25 @@ class DashTestScreen(host: MainActivity) : Screen(host) {
                 ui.button("Shows Nothing", Ui.Btn.SECONDARY, 48) { markCode(false) }.apply { setTextColor(Palette.DANGER) },
                 weighted = true,
             ),
+            gapDp = 10,
+            radiusDp = 22,
+        )
+
+        val probeCard = ui.card(
+            ui.text("Custom Icon Probe & Raw Frame '7'", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
+            ui.text(
+                "Note: Your Access LCD reads turn icons from its internal ROM via a 1-byte ID (0–255); " +
+                    "BLE cannot upload custom pixel bitmaps into empty ROM slots. Probe IDs 65–255 here to find any hidden firmware icons, or use Text Test above for custom text.",
+                12f, Palette.MUTED,
+            ),
+            ui.hstack(
+                8,
+                rawIconInput,
+                ui.button("Send ID (0–255)", Ui.Btn.PRIMARY, 46) { sendRawIcon() },
+                weighted = true,
+            ),
+            ui.text("Latest Raw Telemetry ('7' Frame)", 13f, Palette.TEXT, Ui.Weight.MEDIUM),
+            rawFrame7Text,
             gapDp = 10,
             radiusDp = 22,
         )
@@ -225,6 +251,7 @@ class DashTestScreen(host: MainActivity) : Screen(host) {
             textCard,
             alertCard,
             protocolCard,
+            probeCard,
             ui.text(ICON_WARNING, 12f, Palette.WARN),
             ui.hstack(8, cycleButton, ui.button("Share Results", Ui.Btn.SECONDARY) { share() }, weighted = true),
         )
@@ -233,6 +260,26 @@ class DashTestScreen(host: MainActivity) : Screen(host) {
     override fun onShow() {
         select(current, send = false)
         renderCodes()
+        rawFrame7Text.text = DashService.lastFrame7Hex ?: "No '7' frame received yet. Connect to your scooter first."
+    }
+
+    private fun sendRawIcon() {
+        val id = rawIconInput.text.toString().trim().toIntOrNull()
+        if (id == null || id !in 0..255) {
+            host.toast("Enter an icon ID between 0 and 255")
+            return
+        }
+        if (DashService.linkState != ClusterLink.State.READY) {
+            host.toast("Connect to the bike first")
+            return
+        }
+        if (!DashService.testIcon(id)) host.toast(NAVIGATING) else host.toast("Sent raw icon ID $id")
+    }
+
+    private fun sendWeather() {
+        val w = WEATHER_VALUES[weatherPick]
+        if (!DashService.testWeather(w)) host.toast("Connect to the bike first")
+        else host.toast("Sent weather ${w.name} (${w.code}) for 15 s")
     }
 
     private fun sendStatus() {
@@ -443,6 +490,15 @@ class DashTestScreen(host: MainActivity) : Screen(host) {
         )
         private val APP_LABELS = listOf("SMS (N)", "WhatsApp (W)", "Other (X)")
         private val APP_CODES = listOf('N', 'W', 'X')
+        private val WEATHER_VALUES = listOf(
+            SuzukiFrames.Weather.CLEAR,
+            SuzukiFrames.Weather.CLOUDY,
+            SuzukiFrames.Weather.FOG,
+            SuzukiFrames.Weather.RAIN,
+            SuzukiFrames.Weather.THUNDER,
+            SuzukiFrames.Weather.HOT,
+        )
+        private val WEATHER_LABELS = listOf("Clear", "Cloudy", "Fog", "Rain", "Storm", "Hot")
         const val NAVIGATING = "A route is active. Dash Test works when Google Maps isn't navigating."
 
 

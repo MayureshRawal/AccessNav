@@ -1,13 +1,19 @@
 package com.th4rv4.zukinav.ui
 
+import android.app.AlertDialog
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.th4rv4.zukinav.R
+import com.th4rv4.zukinav.fuel.FuelStore
 import com.th4rv4.zukinav.fuel.Range
 import com.th4rv4.zukinav.nav.NavSnapshot
 import com.th4rv4.zukinav.protocol.BikeData
@@ -56,8 +62,16 @@ class DashPanel(private val host: MainActivity) {
     private val engineIcon = ImageView(ui.ctx).apply { setImageResource(R.drawable.ic_engine_temp) }
     private val engineBar = EngineHeatView(ui.ctx)
     private val engineText = numberText(17f, Palette.TEXT)
+    private val engineUnit = label("°C")
     private val engineState = ui.text("", 11f, Palette.MUTED, Ui.Weight.MEDIUM)
     private val engineBlock: LinearLayout
+
+    private val battIcon = ImageView(ui.ctx).apply { setImageResource(R.drawable.ic_battery) }
+    private val battBar = FuelCellsView(ui.ctx).apply { showE = false }
+    private val battPct = numberText(16f, Palette.TEXT)
+    private val battHealthBadge = ui.text("", 11f, Palette.OK, Ui.Weight.MEDIUM)
+    private val scooterVoltsText = ui.text("", 11f, Palette.MUTED)
+    private val batteryBlock: LinearLayout
 
     private val eta = numberText(17f, Palette.TEXT)
     private val remaining = numberText(17f, Palette.TEXT)
@@ -123,7 +137,7 @@ class DashPanel(private val host: MainActivity) {
             addView(engineIcon, LinearLayout.LayoutParams(ui.dp(20), ui.dp(20)).apply { marginEnd = ui.dp(10) })
             addView(engineBar, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(engineText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(12) })
-            addView(label("°C"), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(4) })
+            addView(engineUnit, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(4) })
         }
         engineBlock = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -134,6 +148,35 @@ class DashPanel(private val host: MainActivity) {
             })
         }
         content.addView(engineBlock)
+
+        val battTop = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(battIcon, LinearLayout.LayoutParams(ui.dp(20), ui.dp(20)).apply { marginEnd = ui.dp(10) })
+            addView(battBar, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(battPct, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(12) })
+            addView(label("%"), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(2) })
+        }
+        val battMeta = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(scooterVoltsText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(battHealthBadge)
+        }
+        batteryBlock = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            isClickable = true
+            isFocusable = true
+            background = android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(Palette.RIPPLE), null, ui.rounded(android.graphics.Color.WHITE, 10),
+            )
+            setOnClickListener { askScooterVoltage() }
+            addView(battTop)
+            addView(battMeta, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ui.dp(4)
+            })
+        }
+        content.addView(batteryBlock)
 
         etaRow = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -179,7 +222,8 @@ class DashPanel(private val host: MainActivity) {
             else -> nav.icon?.label ?: "Follow the route"
         }
         instruction.text = text
-        instruction.setTextColor(Palette.MUTED)
+        instruction.setTextColor(if (nav == null) Palette.ACCENT_SOFT else Palette.MUTED)
+        topRow.tag = if (nav == null) "idle" else "nav"
         renderParked(if (nav == null) parked else null)
 
         speed.setSpeed(if (live) data?.speedKmh else null)
@@ -190,13 +234,14 @@ class DashPanel(private val host: MainActivity) {
         } else {
             fuelRow.visibility = View.VISIBLE
             val battery = data.batteryPercent
-            val filled = if (battery != null) (battery * BikeData.MAX_FUEL_BARS + 50) / 100 else data.fuelBars ?: 0
+            val maxBars = FuelStore.maxBars(host)
+            val filled = if (battery != null) (battery * maxBars + 50) / 100 else (data.fuelBars ?: 0).coerceAtMost(maxBars)
             fuel.showE = battery == null
-            fuel.set(filled, BikeData.MAX_FUEL_BARS)
+            fuel.set(filled, maxBars)
             fuelIcon.setImageResource(if (battery != null) R.drawable.ic_battery else R.drawable.ic_fuel)
             fuelIcon.setColorFilter(fuel.levelColor)
             fuelRow.contentDescription = if (battery != null) "Battery $battery%" else
-                "Fuel $filled of ${BikeData.MAX_FUEL_BARS} bars" + (range?.let { ", about ${it.km} km left. Opens Fuel." } ?: "")
+                "Fuel $filled of $maxBars bars" + (range?.let { ", about ${it.km} km left. Opens Fuel." } ?: "")
             val showRange = battery == null && range != null
             rangeText.visibility = if (showRange) View.VISIBLE else View.GONE
             rangeUnit.visibility = rangeText.visibility
@@ -209,6 +254,7 @@ class DashPanel(private val host: MainActivity) {
         }
 
         renderEngine(data?.engineTempC, live)
+        renderBattery()
 
         etaRow.visibility = if (nav == null) View.GONE else View.VISIBLE
         eta.text = etaText ?: "--"
@@ -231,9 +277,18 @@ class DashPanel(private val host: MainActivity) {
         distance.maxLines = 1
         distance.ellipsize = TextUtils.TruncateAt.END
         if (p == null) {
-            topRow.isClickable = false
-            topRow.background = null
-            topRow.contentDescription = null
+            if (topRow.tag == "idle") {
+                topRow.isClickable = true
+                topRow.background = android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(Palette.RIPPLE), null, ui.rounded(android.graphics.Color.WHITE, 12),
+                )
+                topRow.contentDescription = "Open Google Maps"
+                topRow.setOnClickListener { host.openGoogleMaps() }
+            } else {
+                topRow.isClickable = false
+                topRow.background = null
+                topRow.contentDescription = null
+            }
             return
         }
         distance.text = "Parked" + (p.place?.let { " · $it" } ?: "")
@@ -267,10 +322,12 @@ class DashPanel(private val host: MainActivity) {
      * instead of showing an old reading. Labels follow the rider's limits.
      */
     private fun renderEngine(reading: Int?, live: Boolean) {
+        val barMode = prefs.engineBarMode
+        engineUnit.text = if (barMode) "C–H" else "°C"
         engineBlock.visibility = if (reading == null) View.GONE else View.VISIBLE
         if (reading == null) return
         if (!live) {
-            engineBar.set(null)
+            if (barMode) engineBar.setBars(null) else engineBar.set(null)
             engineText.text = "--"
             engineText.setTextColor(Palette.MUTED)
             engineIcon.setColorFilter(Palette.MUTED)
@@ -283,9 +340,15 @@ class DashPanel(private val host: MainActivity) {
             return
         }
         val c = reading
-        val state = EngineState.of(c, prefs.engineWarmC, prefs.engineHotC)
-        engineBar.set(c)
-        engineText.text = c.toString()
+        val bars = EngineState.chBars(c)
+        val state = if (barMode) EngineState.ofBars(bars) else EngineState.of(c, prefs.engineWarmC, prefs.engineHotC)
+        if (barMode) {
+            engineBar.setBars(bars)
+            engineText.text = "$bars/6"
+        } else {
+            engineBar.set(c)
+            engineText.text = c.toString()
+        }
         val color = when (state) {
             EngineState.WARMING_UP -> EngineHeatView.COLD
             EngineState.NORMAL -> Palette.OK
@@ -299,7 +362,68 @@ class DashPanel(private val host: MainActivity) {
         engineState.setTextColor(color)
         engineState.background = ui.rounded(Accents.withAlpha(color, 0x24), 8)
         engineState.setPadding(ui.dp(8), ui.dp(2), ui.dp(8), ui.dp(2))
-        engineBlock.contentDescription = "Engine $c degrees Celsius" + (state?.let { ", ${it.label}" } ?: "")
+        engineBlock.contentDescription = if (barMode) "Engine temp $bars of 6 C to H" else "Engine $c degrees Celsius"
+    }
+
+    private fun renderBattery() {
+        val intent = host.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100)?.takeIf { it > 0 } ?: 100
+        val pct = if (level >= 0) (level * 100 / scale).coerceIn(0, 100) else 0
+        val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+        val healthCode = intent?.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_GOOD)
+            ?: BatteryManager.BATTERY_HEALTH_GOOD
+        val healthLabel = when (healthCode) {
+            BatteryManager.BATTERY_HEALTH_GOOD -> "Health: Good"
+            BatteryManager.BATTERY_HEALTH_OVERHEAT -> "Health: Overheat"
+            BatteryManager.BATTERY_HEALTH_COLD -> "Health: Cold"
+            BatteryManager.BATTERY_HEALTH_DEAD -> "Health: Dead"
+            BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE -> "Health: Over-Volt"
+            else -> "Health: Check"
+        }
+        val healthColor = if (healthCode == BatteryManager.BATTERY_HEALTH_GOOD) Palette.OK else Palette.WARN
+        val bars = ((pct * 6 + 50) / 100).coerceIn(0, 6)
+        battBar.set(bars, 6)
+        battPct.text = pct.toString()
+        battIcon.setColorFilter(battBar.levelColor)
+        battHealthBadge.text = (if (charging) "Charging · " else "") + healthLabel
+        battHealthBadge.setTextColor(healthColor)
+        battHealthBadge.background = ui.rounded(Accents.withAlpha(healthColor, 0x24), 8)
+        battHealthBadge.setPadding(ui.dp(8), ui.dp(2), ui.dp(8), ui.dp(2))
+
+        val v = prefs.scooterBatteryVolts
+        scooterVoltsText.text = if (v > 0f) {
+            val state = when {
+                v >= 12.9f -> "Charging"
+                v >= 12.4f -> "Healthy"
+                v >= 11.9f -> "Low"
+                else -> "Weak"
+            }
+            String.format(Locale.US, "Scooter 12V: %.1fV (%s)", v, state)
+        } else {
+            "Scooter 12V: Tap to log V from dash"
+        }
+    }
+
+    private fun askScooterVoltage() {
+        val input = EditText(ui.ctx).apply {
+            hint = "e.g. 12.6"
+            if (prefs.scooterBatteryVolts > 0f) setText(String.format(Locale.US, "%.1f", prefs.scooterBatteryVolts))
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12))
+        }
+        AlertDialog.Builder(host, host.dialogTheme)
+            .setTitle("Scooter 12V Battery")
+            .setMessage("Enter the battery voltage (V) shown on your Access dash (MODE button). Clear to reset.")
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                val v = input.text.toString().replace(',', '.').toFloatOrNull()
+                prefs.scooterBatteryVolts = v?.coerceIn(8f, 16f) ?: 0f
+                renderBattery()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun numberText(sizeSp: Float, color: Int) = TextView(ui.ctx).apply {

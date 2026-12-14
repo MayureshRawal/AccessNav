@@ -23,6 +23,8 @@ data class ClusterModel(
     val family: Family,
     /** Uses the Access artwork for left off-ramps and the first CCW roundabout exit. */
     val accessIcons: Boolean = false,
+    /** Number of fuel gauge bars on the physical cluster (5 on non-TFT Access, 6 on others). */
+    val maxFuelBars: Int = 6,
 ) {
     enum class Type { MOTORCYCLE, SCOOTER }
     enum class Family { A, B, C }
@@ -67,12 +69,12 @@ object ClusterModels {
         ClusterModel("CE", "e-ACCESS", S, C, accessIcons = true),
         ClusterModel("CS0", "Access TFT Edition", S, C, accessIcons = true),
         ClusterModel("CS1", "Burgman Street TFT Edition", S, C, accessIcons = true),
-        // Access (current generation)
-        ClusterModel("BS4", "Access", S, B, accessIcons = true),
-        ClusterModel("AS21", "Access", S, A, accessIcons = true),
+        // Access (current generation / non-TFT)
+        ClusterModel("BS4", "Access", S, B, accessIcons = true, maxFuelBars = 5),
+        ClusterModel("AS21", "Access", S, A, accessIcons = true, maxFuelBars = 5),
         // A-series
-        ClusterModel("AS01", "Access 125", S, A),
-        ClusterModel("AS02", "Access 125", S, A),
+        ClusterModel("AS01", "Access 125", S, A, maxFuelBars = 5),
+        ClusterModel("AS02", "Access 125", S, A, maxFuelBars = 5),
         ClusterModel("AS11", "Burgman Street", S, A),
         ClusterModel("AS12", "Burgman Street", S, A),
         // B-series scooters
@@ -107,7 +109,9 @@ object ClusterModels {
         }
         val type = if (n.getOrNull(2) == 'M') M else S
         val label = if (n.isEmpty()) "Unknown Suzuki" else "Suzuki ${n.take(5)}"
-        return ClusterModel(n.drop(1).take(4), label, type, family)
+        val code = n.drop(1).take(4)
+        val accessNonTft = code.startsWith("AS0") || code.startsWith("AS2") || code.startsWith("BS4")
+        return ClusterModel(code, label, type, family, accessIcons = accessNonTft, maxFuelBars = if (accessNonTft) 5 else 6)
     }
 
     /** True for names the Suzuki app lists as clusters. */

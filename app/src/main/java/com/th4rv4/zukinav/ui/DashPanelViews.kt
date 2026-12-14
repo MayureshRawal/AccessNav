@@ -181,15 +181,57 @@ class TurnRingView(ctx: Context) : View(ctx) {
             canvas.drawCircle(cx, cy, context.dpf(4f), dot)
             return
         }
+        val half = r * 0.62f
+        if (a.roundaboutExitDeg != null || a.roundaboutEnterOnly) {
+            drawRoundabout(canvas, cx, cy, half, a)
+            return
+        }
         val d = context.getDrawable(a.res)?.mutate() ?: return
         d.setTint(Palette.TEXT)
-        val half = (r * 0.62f).roundToInt()
-        d.setBounds((cx - half).roundToInt(), (cy - half).roundToInt(), (cx + half).roundToInt(), (cy + half).roundToInt())
+        val halfPx = half.roundToInt()
+        d.setBounds((cx - halfPx).roundToInt(), (cy - halfPx).roundToInt(), (cx + halfPx).roundToInt(), (cy + halfPx).roundToInt())
         canvas.save()
         canvas.rotate(a.rotation, cx, cy)
         if (a.mirrored) canvas.scale(-1f, 1f, cx, cy)
         d.draw(canvas)
         canvas.restore()
+    }
+
+    private fun drawRoundabout(canvas: Canvas, cx: Float, cy: Float, half: Float, a: TurnArt.Art) {
+        val ringR = half * 0.40f
+        val strokeW = maxOf(context.dpf(2.2f), half * 0.14f)
+        val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = strokeW
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            color = withAlpha(Palette.TEXT, 0.30f)
+        }
+        val activePaint = Paint(basePaint).apply { color = Palette.TEXT }
+        val circleBox = RectF(cx - ringR, cy - ringR, cx + ringR, cy + ringR)
+        canvas.drawOval(circleBox, basePaint)
+        // Entry stem from bottom (6 o'clock).
+        canvas.drawLine(cx, cy + half, cx, cy + ringR, activePaint)
+        if (a.roundaboutEnterOnly) {
+            canvas.drawArc(circleBox, 90f, 180f, false, activePaint)
+            return
+        }
+        val deg = a.roundaboutExitDeg ?: 180f
+        val sweep = if (a.roundaboutClockwise) deg else -deg
+        canvas.drawArc(circleBox, 90f, sweep, false, activePaint)
+        val exitRad = Math.toRadians((90f + sweep).toDouble())
+        val cos = Math.cos(exitRad).toFloat()
+        val sin = Math.sin(exitRad).toFloat()
+        val sx = cx + ringR * cos
+        val sy = cy + ringR * sin
+        val ex = cx + half * cos
+        val ey = cy + half * sin
+        canvas.drawLine(sx, sy, ex, ey, activePaint)
+        val headLen = half * 0.28f
+        val wing1 = exitRad + Math.toRadians(145.0)
+        val wing2 = exitRad - Math.toRadians(145.0)
+        canvas.drawLine(ex, ey, ex + headLen * Math.cos(wing1).toFloat(), ey + headLen * Math.sin(wing1).toFloat(), activePaint)
+        canvas.drawLine(ex, ey, ex + headLen * Math.cos(wing2).toFloat(), ey + headLen * Math.sin(wing2).toFloat(), activePaint)
     }
 }
 
@@ -241,6 +283,9 @@ class FuelCellsView(ctx: Context) : View(ctx) {
     /** The colour the pieces (and the pump icon) use for this level. */
     val levelColor: Int
         get() = when {
+            total <= 5 && filled <= 1 -> 0xFFFF5A4E.toInt()
+            total <= 5 && filled == 2 -> 0xFFFFB547.toInt()
+            total <= 5 -> 0xFF4ADE9A.toInt()
             filled <= 2 -> 0xFFFF5A4E.toInt()
             filled == 3 -> 0xFFFFB547.toInt()
             else -> 0xFF4ADE9A.toInt()
@@ -337,15 +382,31 @@ class EngineHeatView(ctx: Context) : View(ctx) {
         color = Color.WHITE
         maskFilter = BlurMaskFilter(ctx.dpf(5f), BlurMaskFilter.Blur.NORMAL)
     }
+    private val chPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = DashFonts.numbers
+        textSize = ctx.dpf(11f)
+        textAlign = Paint.Align.CENTER
+    }
+    private val segPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rect = RectF()
     private var tempC: Int? = null
+    private var barMode = false
+    private var barCount = 0
 
     init {
         setLayerType(View.LAYER_TYPE_SOFTWARE, null)
     }
 
     fun set(c: Int?) {
+        barMode = false
         tempC = c
+        invalidate()
+    }
+
+    fun setBars(bars: Int?) {
+        barMode = true
+        tempC = bars
+        barCount = (bars ?: 0).coerceIn(0, 6)
         invalidate()
     }
 
@@ -356,6 +417,35 @@ class EngineHeatView(ctx: Context) : View(ctx) {
     override fun onDraw(canvas: Canvas) {
         val w = width.toFloat()
         val cy = height / 2f
+        if (barMode) {
+            val edge = context.dpf(14f)
+            val gap = context.dpf(4f)
+            val segW = (w - edge * 2 - gap * 5) / 6f
+            val h = context.dpf(10f)
+            val top = cy - h / 2f
+            val baseY = cy - (chPaint.ascent() + chPaint.descent()) / 2f
+            chPaint.color = COLD
+            canvas.drawText("C", edge / 2f, baseY, chPaint)
+            chPaint.color = HOT
+            canvas.drawText("H", w - edge / 2f, baseY, chPaint)
+            for (i in 0 until 6) {
+                val left = edge + i * (segW + gap)
+                rect.set(left, top, left + segW, top + h)
+                val lit = tempC != null && i < barCount
+                segPaint.color = if (lit) {
+                    when {
+                        i <= 1 -> COLD
+                        i <= 3 -> NORMAL
+                        i == 4 -> WARM
+                        else -> HOT
+                    }
+                } else {
+                    Palette.TRACK
+                }
+                canvas.drawRoundRect(rect, context.dpf(2.5f), context.dpf(2.5f), segPaint)
+            }
+            return
+        }
         rect.set(0f, cy - barHeight / 2, w, cy + barHeight / 2)
         bar.shader = LinearGradient(
             0f, 0f, w, 0f,
