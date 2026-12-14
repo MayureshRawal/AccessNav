@@ -14,9 +14,8 @@ import com.mayureshraval.accessnav.service.DashService
 import java.util.Locale
 
 /**
- * Maintenance: chain, service and the rider's own reminders, counted
- * from the dash's ODO and/or by months, with a phone notification when one
- * is close or due.
+ * Maintenance: engine oil, service, gear oil, CVT belt/filter and the rider's
+ * own reminders, counted from the dash's ODO and/or by months.
  */
 class MaintenanceScreen(host: MainActivity) : Screen(host) {
 

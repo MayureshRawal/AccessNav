@@ -5,37 +5,56 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Scaled into the 66 dp safe zone of an adaptive icon. -->
+    <!-- Suzuki-style faceted S inside a Superman-inspired diamond crest (kept inside 66 dp safe zone). -->
     <group
         android:pivotX="54"
         android:pivotY="54"
-        android:scaleX="0.8"
-        android:scaleY="0.8"
-        android:translateY="2">
+        android:scaleX="0.94"
+        android:scaleY="0.94">
+        <!-- Outer Superman diamond pentagon shield (gold beveled border + deep navy core) -->
         <path
-            android:pathData="M28,76 A32,32 0,1 1,80,76"
-            android:strokeWidth="8"
-            android:strokeLineCap="round"
-            android:fillColor="#00000000">
+            android:pathData="M36,28 L72,28 L80,40 L54,81 L28,40 Z"
+            android:fillColor="#FF0B132B"
+            android:strokeWidth="4.2"
+            android:strokeLineJoin="round">
             <aapt:attr name="android:strokeColor">
                 <gradient
                     android:type="linear"
-                    android:startX="22"
-                    android:startY="54"
-                    android:endX="86"
-                    android:endY="54">
-                    <item android:offset="0" android:color="#FF2D6BFF" />
-                    <item android:offset="0.6" android:color="#FF7FE0FF" />
-                    <item android:offset="1" android:color="#FFFF4F8B" />
+                    android:startX="28"
+                    android:startY="28"
+                    android:endX="80"
+                    android:endY="81">
+                    <item android:offset="0" android:color="#FFFDE047" />
+                    <item android:offset="0.55" android:color="#FFF59E0B" />
+                    <item android:offset="1" android:color="#FFD97706" />
                 </gradient>
             </aapt:attr>
         </path>
+        <!-- Inner crimson crest trim -->
         <path
-            android:pathData="M54,68 L54,38 M43,49 L54,38 L65,49"
+            android:pathData="M37.5,30.5 L70.5,30.5 L76.8,40.3 L54,76.8 L31.2,40.3 Z"
+            android:fillColor="#00000000"
+            android:strokeColor="#FFDC2626"
+            android:strokeWidth="1.6"
+            android:strokeLineJoin="miter" />
+        <!-- Iconic Suzuki faceted geometric S centered inside shield (54, 51) -->
+        <path
+            android:pathData="M54,33 L39,43 L57,57 L41,60 L54,69 L69,59 L51,45 L67,42 Z"
             android:strokeColor="#FFFFFFFF"
-            android:strokeWidth="7"
-            android:strokeLineCap="round"
-            android:strokeLineJoin="round"
-            android:fillColor="#00000000" />
+            android:strokeWidth="1.4"
+            android:strokeLineJoin="miter">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="39"
+                    android:startY="33"
+                    android:endX="69"
+                    android:endY="69">
+                    <item android:offset="0" android:color="#FFFF2D55" />
+                    <item android:offset="0.55" android:color="#FFEF4444" />
+                    <item android:offset="1" android:color="#FFB91C1C" />
+                </gradient>
+            </aapt:attr>
+        </path>
     </group>
 </vector>

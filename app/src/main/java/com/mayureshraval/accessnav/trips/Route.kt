@@ -93,16 +93,32 @@ object Route {
         return sb.toString()
     }
 
-    /** True if the point is a usable new one after [last]: moved a few metres, not a GPS jump. */
-    fun worthKeeping(last: RoutePoint?, next: RoutePoint): Boolean {
+    /** True if all recorded GPS fixes stay within a parked jitter envelope with no real riding movement. */
+    fun isStationary(points: List<RoutePoint>, recordedDistanceKm: Double? = null): Boolean {
+        if (points.size < 2) return true
+        val xy = project(points)
+        val spanX = xy.maxOf { it.first } - xy.minOf { it.first }
+        val spanY = xy.maxOf { it.second } - xy.minOf { it.second }
+        val maxSpanM = maxOf(spanX, spanY)
+        val hasMovingSpeed = points.any { it.speedKmh > 2 }
+        if (recordedDistanceKm != null && recordedDistanceKm <= 0.0 && maxSpanM < 45.0 && !hasMovingSpeed) {
+            return true
+        }
+        return maxSpanM < 30.0 && !hasMovingSpeed
+    }
+
+    /** True if the point is a usable new one after [last]: moved a few metres, not a GPS jump or parked wobble. */
+    fun worthKeeping(last: RoutePoint?, next: RoutePoint, stationaryReading: Boolean = false): Boolean {
         if (last == null) return true
         val m = metres(last, next)
         val s = abs(next.at - last.at) / 1000.0
-        if (m < MIN_STEP_M) return false
+        val minStep = if (stationaryReading) PARKED_STEP_M else MIN_STEP_M
+        if (m < minStep) return false
         // Over 300 km/h between two fixes is a GPS glitch.
         return s <= 0.0 || m / s < 83.0
     }
 
     const val MAX_WAYPOINTS = 8
     const val MIN_STEP_M = 5.0
+    const val PARKED_STEP_M = 28.0
 }

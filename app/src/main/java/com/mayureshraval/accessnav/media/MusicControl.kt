@@ -120,19 +120,26 @@ object MusicControl {
     fun openYtMusicApp(context: Context) {
         val pm = context.packageManager
         val ytIntent = pm.getLaunchIntentForPackage(YT_MUSIC_PKG)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        }
+        if (ytIntent != null && runCatching { context.startActivity(ytIntent); true }.getOrDefault(false)) {
+            return
+        }
+        val ytDeep = Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com")).apply {
+            setPackage(YT_MUSIC_PKG)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        if (ytIntent != null) {
-            runCatching { context.startActivity(ytIntent); return }
+        if (runCatching { context.startActivity(ytDeep); true }.getOrDefault(false)) {
+            return
         }
         val ctrl = activeCtrl
         if (ctrl != null) {
             val sa = ctrl.sessionActivity
-            if (sa != null) {
-                if (runCatching { sa.send(); true }.getOrDefault(false)) return
+            if (sa != null && runCatching { sa.send(); true }.getOrDefault(false)) {
+                return
             }
             val pkgLaunch = pm.getLaunchIntentForPackage(ctrl.packageName)?.apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
             }
             if (pkgLaunch != null && runCatching { context.startActivity(pkgLaunch); true }.getOrDefault(false)) return
         }
@@ -255,12 +262,9 @@ object MusicControl {
             gravity = Gravity.CENTER
             isSingleLine = true
             maxLines = 1
-            minimumHeight = ui.dp(30)
-            setPadding(ui.dp(8), ui.dp(4), ui.dp(8), ui.dp(4))
-            background = ui.pressable(Palette.INSET, 10, Palette.BORDER)
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { openYtMusicApp(ui.ctx) }
+            minimumHeight = ui.dp(32)
+            setPadding(ui.dp(9), ui.dp(5), ui.dp(9), ui.dp(5))
+            background = ui.rounded(Palette.INSET, 10, Palette.BORDER)
         }
         private val prevBtn = ctrlBtn("⏮") { prev() }
         private val playBtn = ui.text("▶", 13f, Palette.ON_ACCENT, Ui.Weight.BOLD).apply {
@@ -275,6 +279,22 @@ object MusicControl {
         }
         private val nextBtn = ctrlBtn("⏭") { next() }
 
+        private val launchArea = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = ui.dp(42)
+            isClickable = true
+            isFocusable = true
+            setPadding(0, ui.dp(2), ui.dp(4), ui.dp(2))
+            setOnClickListener { openYtMusicApp(ui.ctx) }
+            addView(ytBadge, LinearLayout.LayoutParams(ui.dp(28), ui.dp(28)).apply { marginEnd = ui.dp(8) })
+            addView(
+                ui.vstack(1, titleView, artistView),
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = ui.dp(6) },
+            )
+            addView(openYtPill, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
+
         val view: LinearLayout = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -285,17 +305,8 @@ object MusicControl {
             }
             background = ui.rounded(bg, 18, Palette.BORDER)
             if (floatingOverlay) elevation = ui.dp(4).toFloat()
-            setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8))
-            addView(ytBadge, LinearLayout.LayoutParams(ui.dp(28), ui.dp(28)).apply { marginEnd = ui.dp(8) })
-            addView(
-                ui.vstack(1, titleView, artistView).apply {
-                    isClickable = true
-                    isFocusable = true
-                    setOnClickListener { openYtMusicApp(ui.ctx) }
-                },
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = ui.dp(6) },
-            )
-            addView(openYtPill, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6))
+            addView(launchArea, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = ui.dp(6)
             })
             addView(prevBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {

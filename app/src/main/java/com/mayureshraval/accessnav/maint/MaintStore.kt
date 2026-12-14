@@ -107,7 +107,12 @@ object MaintStore {
         var s = MaintState()
         try {
             val f = file(ctx)
-            if (f.exists()) s = fromJson(JSONObject(f.readText()))
+            if (f.exists()) {
+                val loaded = fromJson(JSONObject(f.readText()))
+                val migrated = migrateLegacy(loaded)
+                s = migrated
+                if (migrated != loaded) write(ctx, migrated)
+            }
         } catch (e: Exception) {
             AppLog.d("Maintenance", "Could not read maintenance data: $e")
         }
@@ -169,5 +174,22 @@ object MaintStore {
             }
         }
         return MaintState(list, if (o.has("odo")) o.getInt("odo") else null)
+    }
+
+    private fun migrateLegacy(s: MaintState): MaintState {
+        var changed = false
+        val next = s.reminders.map { r ->
+            if (r.name.contains("chain", ignoreCase = true)) {
+                changed = true
+                r.copy(
+                    name = "Engine Oil Change",
+                    everyKm = if (r.everyKm == 500 || r.everyKm == 0) 4_000 else r.everyKm,
+                    everyMonths = if (r.everyMonths == 0) 4 else r.everyMonths,
+                )
+            } else {
+                r
+            }
+        }
+        return if (changed) s.copy(reminders = next) else s
     }
 }

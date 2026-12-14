@@ -51,4 +51,20 @@ class RouteTest {
         val pts = listOf(p(1.0, 1.0, 1_000), p(1.0, 1.1, 50_000), p(1.0, 1.2, 200_000))
         assertEquals(2, Route.trim(pts, 1_000, 55_000).size)
     }
+
+    @Test fun identifiesStationaryParkedJitter() {
+        val jitter = listOf(
+            p(19.25620, 72.97040, 1_000, 0),
+            p(19.25627, 72.97046, 5_000, 0),
+            p(19.25615, 72.97035, 10_000, 0),
+        )
+        assertTrue(Route.isStationary(jitter))
+        assertFalse(Route.worthKeeping(jitter[0], jitter[1], stationaryReading = true))
+
+        val riding = listOf(
+            p(19.25620, 72.97040, 1_000, 22),
+            p(19.25710, 72.97040, 12_000, 34),
+        )
+        assertFalse(Route.isStationary(riding))
+    }
 }

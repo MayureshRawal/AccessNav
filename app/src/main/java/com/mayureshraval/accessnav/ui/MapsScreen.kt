@@ -116,6 +116,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var navActive = false
     private var externalNavSnap: NavSnapshot? = null
     private var lastAutoSyncedHint: String? = null
+    private var lastAutoSyncedWasRoadOnly = false
     private var pinDropMode = false
     private var sheetExpanded = true
     private var satelliteOn = false
@@ -134,12 +135,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var screenVisible = false
     private var searchGen = 0
     private var suggestGen = 0
+    private var minSuggestGen = 0
     private var suppressSearchWatch = false
+    private var suppressMinSearchWatch = false
     private var mapAuthError = false
     private var lastCompassPushMs = 0L
     private var lastCompassDeg = -1f
     private val uiHandler = Handler(Looper.getMainLooper())
     private var suggestRunnable: Runnable? = null
+    private var minSuggestRunnable: Runnable? = null
 
     private val voice = VoiceGuidance(host).apply { mode = prefs.voiceMode }
     private val rotMatrix = FloatArray(9)
@@ -225,6 +229,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
     private val minEndBtn: TextView
     private val minListenerBanner: LinearLayout
+    private val minSearchInput: EditText
+    private val minSearchClearBtn: TextView
+    private val minGoBtn: TextView
+    private val minSearchBar: LinearLayout
+    private val minSuggestionsCard: LinearLayout
     private val minTravelModeButtons: List<Pair<Int, TextView>>
     private val minVoiceButtons: List<Pair<Int, TextView>>
     private val minOpenMapsBtn: TextView
@@ -443,6 +452,72 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             padDp = 18,
         )
 
+        minSearchInput = EditText(ui.ctx).apply {
+            hint = "Search place (0 API · opens Maps)"
+            setHintTextColor(Palette.MUTED)
+            setTextColor(Palette.TEXT)
+            textSize = 14f
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            background = null
+            setPadding(ui.dp(12), ui.dp(10), ui.dp(4), ui.dp(10))
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_GO) {
+                    triggerMinimalSearch()
+                    true
+                } else {
+                    false
+                }
+            }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    val q = s?.toString().orEmpty()
+                    minSearchClearBtn.visibility = if (q.isNotEmpty()) View.VISIBLE else View.GONE
+                    if (suppressMinSearchWatch) return
+                    scheduleMinimalSuggestions(q.trim())
+                }
+            })
+        }
+        minSearchClearBtn = ui.text("✕", 14f, Palette.MUTED, Ui.Weight.BOLD).apply {
+            setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8))
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            setOnClickListener {
+                suppressMinSearchWatch = true
+                minSearchInput.setText("")
+                suppressMinSearchWatch = false
+                minSearchClearBtn.visibility = View.GONE
+                hideMinimalSuggestions()
+            }
+        }
+        minGoBtn = ui.text("Go", 13f, Palette.ON_ACCENT, Ui.Weight.BOLD).apply {
+            isSingleLine = true
+            maxLines = 1
+            setPadding(ui.dp(14), ui.dp(9), ui.dp(14), ui.dp(9))
+            background = ui.accentPressable(12)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { triggerMinimalSearch() }
+        }
+        minSearchBar = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = ui.dp(48)
+            background = ui.rounded(Palette.SURFACE, 16, Palette.BORDER)
+            setPadding(ui.dp(6), ui.dp(4), ui.dp(6), ui.dp(4))
+            addView(minSearchInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(minSearchClearBtn)
+            addView(minGoBtn)
+        }
+        minSuggestionsCard = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ui.rounded(Palette.SURFACE, 16, Palette.BORDER)
+            visibility = View.GONE
+        }
+
         minOpenMapsBtn = ui.button("Open Native Google Maps", Ui.Btn.PRIMARY, 48) {
             openExternalTurnByTurn()
         }
@@ -465,6 +540,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         minimalPage = host.page(
             minTopRow,
             minListenerBanner,
+            minSearchBar,
+            minSuggestionsCard,
             turnCard,
             minOpenMapsBtn,
             quotaCard,
@@ -1113,6 +1190,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     fun onDestroyMap() {
         suggestRunnable?.let { uiHandler.removeCallbacks(it) }
+        minSuggestRunnable?.let { uiHandler.removeCallbacks(it) }
         voice.shutdown()
         if (navActive) NavRepository.clearInApp()
         navActive = false
@@ -1739,6 +1817,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun dismissExternalNav(clearDrawnRoute: Boolean = false) {
         externalNavSnap = null
         lastAutoSyncedHint = null
+        lastAutoSyncedWasRoadOnly = false
         NavRepository.clear()
         sheetExpanded = true
         jsEval("setNavCameraMode(false);")
@@ -1910,6 +1989,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             refresh3dHud()
         } else if (wasActive) {
             lastAutoSyncedHint = null
+            lastAutoSyncedWasRoadOnly = false
             sheetExpanded = true
             jsEval("setNavCameraMode(false);")
             updateControlPills()
@@ -1918,33 +1998,182 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun maybeAutoDrawSyncedRoute(ext: NavSnapshot) {
-        if (destPos != null && activeRoutePoints.size >= 2) return
-        val hint = ext.destinationHint?.trim()?.takeIf { it.length >= 3 } ?: return
-        if (hint.equals(lastAutoSyncedHint, ignoreCase = true)) return
-        val origin = currentPos ?: return
-        if (prefs.mapsApiUsedToday() >= prefs.mapsDailyLimit) return
+        val exactHint = ext.destinationHint?.trim()?.takeIf { it.length >= 3 }
+        val roadFallback = ext.roadHint?.trim()?.takeIf { it.length >= 3 }
+        val hint = exactHint ?: roadFallback ?: return
+        val isRoadOnly = exactHint == null
+        val alreadyHasRoute = destPos != null && activeRoutePoints.size >= 2
+        if (alreadyHasRoute && (!lastAutoSyncedWasRoadOnly || isRoadOnly)) return
+        if (hint.equals(lastAutoSyncedHint, ignoreCase = true) && !(!isRoadOnly && lastAutoSyncedWasRoadOnly)) return
+        if (currentPos == null) seedInitialLocation()
+        val origin = currentPos ?: Parking.get(host)?.let { GeoPoint(it.lat, it.lng) } ?: return
         lastAutoSyncedHint = hint
+        lastAutoSyncedWasRoadOnly = isRoadOnly
         val gen = ++searchGen
         Thread {
-            val resolved = geocodeDestination(hint) ?: return@Thread
-            val route = fetchRoutesApi(origin, resolved.first)
+            val resolved = geocodeAndroidOnly(hint)
+                ?: if (!isRoadOnly && prefs.mapsApiUsedToday() < prefs.mapsDailyLimit) geocodeDestination(hint) else null
+            if (resolved == null) return@Thread
+            if (isRoadOnly && distanceMeters(origin, resolved.first) > 25_000.0) return@Thread
+            val route = if (prefs.mapsApiUsedToday() < prefs.mapsDailyLimit) {
+                prefs.recordMapsApiUse()
+                fetchRoutesApi(origin, resolved.first)
+            } else {
+                null
+            }
             host.runOnUiThread {
                 if (gen != searchGen || navActive || externalNavSnap == null) return@runOnUiThread
                 destPos = resolved.first
-                destLabel = hint
+                destLabel = if (isRoadOnly) "Toward $hint" else hint
                 if (route != null && route.points.size >= 2) {
                     activeRoutePoints = route.points
                     routeDistanceM = route.distanceMeters
                     routeDurationSec = route.durationSeconds
-                    pushRouteToJs(route.points, resolved.first, hint, fitCamera = false)
+                    pushRouteToJs(route.points, resolved.first, destLabel ?: hint, fitCamera = false)
                 } else {
                     val direct = listOf(origin, resolved.first)
                     activeRoutePoints = direct
-                    pushRouteToJs(direct, resolved.first, hint, fitCamera = false)
+                    pushRouteToJs(direct, resolved.first, destLabel ?: hint, fitCamera = false)
                 }
                 refresh3dHud()
+                refreshMinimal()
             }
         }.start()
+    }
+
+    // ---- Minimal HUD Zero-API Search (Android Geocoder only) ---------------
+
+    private fun hideMinimalSuggestions() {
+        minSuggestGen++
+        minSuggestRunnable?.let { uiHandler.removeCallbacks(it) }
+        minSuggestionsCard.visibility = View.GONE
+        minSuggestionsCard.removeAllViews()
+    }
+
+    private fun scheduleMinimalSuggestions(query: String) {
+        minSuggestRunnable?.let { uiHandler.removeCallbacks(it) }
+        if (query.length < 3) {
+            hideMinimalSuggestions()
+            return
+        }
+        val r = Runnable { fetchMinimalSuggestions(query) }
+        minSuggestRunnable = r
+        uiHandler.postDelayed(r, 500L)
+    }
+
+    private fun fetchMinimalSuggestions(query: String) {
+        val gen = ++minSuggestGen
+        if (currentPos == null) seedInitialLocation()
+        val origin = currentPos
+        Thread {
+            val items = fetchGeocoderSuggestions(query, origin)
+            host.runOnUiThread {
+                if (gen != minSuggestGen) return@runOnUiThread
+                renderMinimalSuggestions(items)
+            }
+        }.start()
+    }
+
+    private fun renderMinimalSuggestions(items: List<SearchSuggestion>) {
+        minSuggestionsCard.removeAllViews()
+        if (items.isEmpty()) {
+            minSuggestionsCard.visibility = View.GONE
+            return
+        }
+        items.take(5).forEachIndexed { idx, item ->
+            if (idx > 0) {
+                minSuggestionsCard.addView(View(ui.ctx).apply {
+                    setBackgroundColor(Palette.BORDER)
+                }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
+            }
+            val row = LinearLayout(ui.ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10))
+                isClickable = true
+                isFocusable = true
+                background = ui.pressable(0x00000000, 12, 0x00000000)
+                val info = LinearLayout(ui.ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(ui.text(item.title, 14f, Palette.TEXT, Ui.Weight.MEDIUM).apply {
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    })
+                    if (item.subtitle.isNotBlank()) {
+                        addView(ui.text(item.subtitle, 11f, Palette.MUTED).apply {
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                        })
+                    }
+                }
+                addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = ui.dp(8) })
+                addView(ui.text("${travelModeIcon(prefs.travelMode)} Maps ↗", 11f, Palette.ACCENT_SOFT, Ui.Weight.BOLD))
+                setOnClickListener { pickMinimalSuggestion(item) }
+            }
+            minSuggestionsCard.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        minSuggestionsCard.visibility = View.VISIBLE
+    }
+
+    private fun pickMinimalSuggestion(item: SearchSuggestion) {
+        suppressMinSearchWatch = true
+        minSearchInput.setText(item.title)
+        minSearchInput.setSelection(item.title.length)
+        suppressMinSearchWatch = false
+        hideMinimalSuggestions()
+        val imm = host.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(minSearchInput.windowToken, 0)
+        val pt = item.point ?: return
+        applyZeroApiMinimalDestination(pt, item.title)
+        openExternalTurnByTurn()
+    }
+
+    private fun triggerMinimalSearch() {
+        val query = minSearchInput.text.toString().trim()
+        if (query.isEmpty()) {
+            host.toast("Type a place or open Google Maps")
+            return
+        }
+        hideMinimalSuggestions()
+        val imm = host.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(minSearchInput.windowToken, 0)
+        if (currentPos == null) seedInitialLocation()
+        val gen = ++minSuggestGen
+        Thread {
+            val resolved = geocodeAndroidOnly(query)
+            host.runOnUiThread {
+                if (gen != minSuggestGen) return@runOnUiThread
+                if (resolved != null) {
+                    applyZeroApiMinimalDestination(resolved.first, resolved.second)
+                    openExternalTurnByTurn()
+                } else {
+                    NavRepository.markExternalHandoff(query)
+                    val q = URLEncoder.encode(query, "UTF-8")
+                    val modeParam = travelModeGmapsQueryParam(prefs.travelMode)
+                    val uri = Uri.parse("https://www.google.com/maps/dir/?api=1&destination=$q&travelmode=$modeParam&dir_action=navigate")
+                    host.launchExternalGoogleMaps(uri)
+                }
+            }
+        }.start()
+    }
+
+    private fun applyZeroApiMinimalDestination(target: GeoPoint, label: String) {
+        destPos = target
+        destLabel = label
+        lastAutoSyncedHint = label
+        lastAutoSyncedWasRoadOnly = false
+        val origin = currentPos
+        if (origin != null) {
+            val direct = listOf(origin, target)
+            activeRoutePoints = direct
+            val meters = distanceMeters(origin, target).toInt()
+            routeDistanceM = meters
+            routeDurationSec = ((meters / 1000.0) / travelModeSpeedKmh(prefs.travelMode) * 3600.0).toInt().coerceAtLeast(60)
+            routeStatusNote = "0-API direct estimate · Switch to 3D for turn-by-turn"
+            pushRouteToJs(direct, target, label, fitCamera = true)
+        }
+        refreshMinimal()
+        refresh3dHud()
     }
 
     // ---- Live Search Recommendations + Geocoding --------------------------
@@ -2198,9 +2427,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }.start()
     }
 
-    private fun geocodeDestination(query: String): Pair<GeoPoint, String>? {
-        // First try Android built-in Geocoder (0 API quota cost).
-        try {
+    private fun geocodeAndroidOnly(query: String): Pair<GeoPoint, String>? {
+        return try {
             val g = Geocoder(host, Locale.ENGLISH)
             val cur = currentPos
             @Suppress("DEPRECATION")
@@ -2211,16 +2439,19 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             } else {
                 g.getFromLocationName(query, 1)
             }
-            val addr = list?.firstOrNull()
-            if (addr != null) {
-                val name = listOfNotNull(addr.featureName, addr.subLocality ?: addr.locality)
-                    .distinct()
-                    .joinToString(", ")
-                    .ifBlank { query }
-                return GeoPoint(addr.latitude, addr.longitude) to name
-            }
+            val addr = list?.firstOrNull() ?: return null
+            val name = listOfNotNull(addr.featureName, addr.subLocality ?: addr.locality)
+                .distinct()
+                .joinToString(", ")
+                .ifBlank { query }
+            GeoPoint(addr.latitude, addr.longitude) to name
         } catch (_: Exception) {
+            null
         }
+    }
+
+    private fun geocodeDestination(query: String): Pair<GeoPoint, String>? {
+        geocodeAndroidOnly(query)?.let { return it }
         val k = apiKey
         if (k.isEmpty()) return null
         // Fallback: Google Geocoding Web API (supported by Demo Key / Google Cloud key).
@@ -2459,6 +2690,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         destPos = null
         destLabel = null
         lastAutoSyncedHint = null
+        lastAutoSyncedWasRoadOnly = false
         routeSteps = emptyList()
         currentStepIdx = 0
         lastGuidance = null
@@ -2807,6 +3039,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 let pressTimer = null;
                 let currentTravelMode = ${prefs.travelMode};
                 let lastRelDeg = 0;
+                let lastRoute = null;
 
                 window.gm_authFailure = function() {
                   AccessBridge.onMapError('Google Maps API key rejected or daily limit reached.');
@@ -2960,6 +3193,51 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   });
                 };
 
+                function routeStyle(mode) {
+                  if (mode === 1) {
+                    return { outerColor: '#701A45', innerColor: '#EC4899', dotted: false };
+                  }
+                  if (mode === 2) {
+                    return { outerColor: '#0F172A', innerColor: '#38BDF8', dotted: true };
+                  }
+                  return { outerColor: '#0D1B3E', innerColor: '#4F7CFF', dotted: false };
+                }
+
+                function drawRouteLines(points) {
+                  if (outerLine) { outerLine.setMap(null); outerLine = null; }
+                  if (innerLine) { innerLine.setMap(null); innerLine = null; }
+                  if (!map || !points || points.length < 2) return;
+                  const st = routeStyle(currentTravelMode);
+                  if (st.dotted) {
+                    innerLine = new google.maps.Polyline({
+                      path: points,
+                      geodesic: true,
+                      strokeOpacity: 0,
+                      icons: [{
+                        icon: {
+                          path: google.maps.SymbolPath.CIRCLE,
+                          fillOpacity: 1,
+                          fillColor: st.innerColor,
+                          strokeColor: st.outerColor,
+                          strokeWeight: 1.5,
+                          scale: 4.5
+                        },
+                        offset: '0',
+                        repeat: '13px'
+                      }],
+                      map: map,
+                      zIndex: 11
+                    });
+                  } else {
+                    outerLine = new google.maps.Polyline({
+                      path: points, geodesic: true, strokeColor: st.outerColor, strokeOpacity: 0.88, strokeWeight: 10, map: map, zIndex: 10
+                    });
+                    innerLine = new google.maps.Polyline({
+                      path: points, geodesic: true, strokeColor: st.innerColor, strokeOpacity: 1.0, strokeWeight: 6, map: map, zIndex: 11
+                    });
+                  }
+                }
+
                 window.setTravelMode = function(modeVal) {
                   currentTravelMode = modeVal || 0;
                   if (scooterMarker) {
@@ -2968,6 +3246,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       scaledSize: new google.maps.Size(54, 54),
                       anchor: new google.maps.Point(27, 27)
                     });
+                  }
+                  if (lastRoute && lastRoute.length >= 2) {
+                    drawRouteLines(lastRoute);
                   }
                 };
 
@@ -3028,12 +3309,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   clearRoute();
                   const dest = { lat: dLat, lng: dLng };
                   destMarker = new google.maps.Marker({ position: dest, map: map, title: label });
-                  outerLine = new google.maps.Polyline({
-                    path: points, geodesic: true, strokeColor: '#0D1B3E', strokeOpacity: 0.85, strokeWeight: 10, map: map, zIndex: 10
-                  });
-                  innerLine = new google.maps.Polyline({
-                    path: points, geodesic: true, strokeColor: '#4F7CFF', strokeOpacity: 1.0, strokeWeight: 6, map: map, zIndex: 11
-                  });
+                  lastRoute = points;
+                  drawRouteLines(points);
                   if (fitCamera !== false) {
                     const bounds = new google.maps.LatLngBounds();
                     points.forEach(p => bounds.extend(p));
@@ -3043,6 +3320,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 };
 
                 window.clearRoute = function() {
+                  lastRoute = null;
                   if (destMarker) { destMarker.setMap(null); destMarker = null; }
                   if (outerLine) { outerLine.setMap(null); outerLine = null; }
                   if (innerLine) { innerLine.setMap(null); innerLine = null; }

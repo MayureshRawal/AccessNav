@@ -38,9 +38,11 @@
     <uses-feature android:name="android.software.companion_device_setup" android:required="false" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
-    <!-- Lets the app read Google Maps' drawables to build its arrow templates. -->
+    <!-- Lets the app read Google Maps' drawables and launch YouTube Music / media players directly. -->
     <queries>
         <package android:name="com.google.android.apps.maps" />
+        <package android:name="com.google.android.apps.youtube.music" />
+        <package android:name="com.spotify.music" />
         <!-- Suzuki Ride Connect: setup checks whether it is installed, since it takes the dash away. -->
         <package android:name="suzuki.com.suzuki" />
     </queries>

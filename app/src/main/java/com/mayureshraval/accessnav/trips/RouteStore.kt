@@ -186,14 +186,20 @@ object RouteRecorder {
         val now = Clock.now()
         plan.onFix(now, if (loc.hasSpeed()) loc.speed * 3.6f else null)
         val bike = DashService.liveBike
+        val gpsSpeedKmh = if (loc.hasSpeed()) loc.speed * 3.6f else 0f
+        val stationary = bike?.speedKmh == 0 && gpsSpeedKmh < 3.5f
+        if (stationary && loc.hasAccuracy() && loc.accuracy > 22f) {
+            rough++
+            return
+        }
         val p = RoutePoint(
             lat = loc.latitude,
             lng = loc.longitude,
             at = now,
-            speedKmh = bike?.speedKmh ?: (loc.speed * 3.6f).toInt(),
+            speedKmh = bike?.speedKmh ?: gpsSpeedKmh.toInt(),
             engineC = bike?.engineTempC,
         )
-        if (!Route.worthKeeping(last, p)) return
+        if (!Route.worthKeeping(last, p, stationaryReading = stationary)) return
         last = p
         kept++
         pending += p

@@ -106,11 +106,25 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
         val hf = height.toFloat()
         canvas.drawColor(if (Palette.isLight) Color.rgb(236, 237, 242) else Color.rgb(18, 19, 24))
         if (!thumbnail) drawGrid(canvas)
-        if (xy.size < 2) {
-            if (thumbnail) {
+        if (xy.size < 2 || Route.isStationary(points)) {
+            val cx = wf / 2f
+            val cy = hf / 2f
+            if (xy.isEmpty()) {
+                if (thumbnail) {
+                    label.color = Palette.MUTED
+                    label.textSize = 10 * d
+                    canvas.drawText("No route", cx, cy + 4 * d, label)
+                }
+                return
+            }
+            dot.color = Color.argb(60, 74, 222, 128)
+            canvas.drawCircle(cx, cy, (if (thumbnail) 10 else 18) * d, dot)
+            dot.color = Palette.OK
+            canvas.drawCircle(cx, cy, (if (thumbnail) 4.5f else 7f) * d, dot)
+            if (!thumbnail) {
                 label.color = Palette.MUTED
-                label.textSize = 10 * d
-                canvas.drawText("No route", wf / 2f, hf / 2f + 4 * d, label)
+                label.textSize = 12 * d
+                canvas.drawText("Parked · Stationary", cx, cy + 28 * d, label)
             }
             return
         }

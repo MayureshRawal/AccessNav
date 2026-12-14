@@ -6,8 +6,10 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.mayureshraval.accessnav.R
 import com.mayureshraval.accessnav.ble.ClusterLink
 import com.mayureshraval.accessnav.fuel.FuelStore
 import com.mayureshraval.accessnav.maint.MaintStore
@@ -106,6 +108,16 @@ class RideScreen(host: MainActivity) : Screen(host) {
         }
     }
 
+    private val scooterSubText = ui.text("Matte Black Edition · 124 cc", 12f, Palette.MUTED).apply {
+        maxLines = 2
+        ellipsize = android.text.TextUtils.TruncateAt.END
+    }
+    private val scooterMetaChip = ui.text("Access 125 ABS RC", 10f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
+        background = ui.rounded(Palette.ACCENT_BG, 8)
+        setPadding(ui.dp(8), ui.dp(3), ui.dp(8), ui.dp(3))
+    }
+    private val scooterHeroCard: LinearLayout
+
     override val view: View
 
     init {
@@ -177,7 +189,30 @@ class RideScreen(host: MainActivity) : Screen(host) {
         }
 
 
-        view = host.page(header, bondedCard, engineHotCard, lowRangeCard, panel.view, panel.chips, musicStrip.view, rideCard, monthCard.view, linkButton)
+        val scooterImg = ImageView(ui.ctx).apply {
+            setImageResource(R.drawable.img_access_matte_black)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "Suzuki Access 125 Matte Black"
+        }
+        val scooterLeft = ui.vstack(
+            4,
+            scooterMetaChip,
+            ui.text("Suzuki Access 125", 17f, Palette.TEXT, Ui.Weight.BOLD),
+            scooterSubText,
+        )
+        scooterHeroCard = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = ui.pressable(Palette.SURFACE, 22, Palette.BORDER)
+            setPadding(ui.dp(16), ui.dp(12), ui.dp(12), ui.dp(12))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { host.showTab(MainActivity.Tab.BIKE) }
+            addView(scooterLeft, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = ui.dp(8) })
+            addView(scooterImg, LinearLayout.LayoutParams(ui.dp(146), ui.dp(98)))
+        }
+
+        view = host.page(header, bondedCard, engineHotCard, lowRangeCard, panel.view, panel.chips, scooterHeroCard, musicStrip.view, rideCard, monthCard.view, linkButton)
         // The month card only fills spare room: re-checked whenever the page is laid out.
         view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitMonthCard() }
     }
@@ -237,6 +272,12 @@ class RideScreen(host: MainActivity) : Screen(host) {
         val live = DashService.liveBike
         val data = live ?: prefs.lastBike
         val range = data?.takeIf { it.fuelBars != null }?.let { FuelStore.range(host, it.odoKm) }
+        scooterSubText.text = buildString {
+            append("Matte Black ABS · Ride Connect")
+            data?.let { append("\nODO ${TripFormat.odo(it.odoKm)} km") }
+            val v = prefs.scooterBatteryVolts
+            if (v > 0f) append(String.format(Locale.US, " · %.1f V", v))
+        }
         // Only from a live reading: an old one from a parked bike is no reason to warn.
         val engine = live?.engineTempC
         val hot = engine != null && if (prefs.engineBarMode) {
