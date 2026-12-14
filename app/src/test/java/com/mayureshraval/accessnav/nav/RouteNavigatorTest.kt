@@ -86,4 +86,11 @@ class RouteNavigatorTest {
         val state = RouteNavigator.evaluate(steps, 0, p(19.2525, 72.9711), b, "Destination")
         assertTrue(state.offRoute)
     }
+
+    @Test fun formatsShortAndHourPlusDurationsCleanly() {
+        assertEquals("27 min", RouteNavigator.formatDuration(27 * 60))
+        assertEquals("2h", RouteNavigator.formatDuration(120 * 60))
+        assertEquals("2h 48m", RouteNavigator.formatDuration(168 * 60))
+        assertEquals("2h 50m", RouteNavigator.formatDuration(170 * 60))
+    }
 }

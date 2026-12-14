@@ -410,6 +410,16 @@ class Prefs(context: Context) {
         get() = CodeMarks.decode(sp.getString(K_CODE_MARKS, null))
         set(v) = sp.edit().putString(K_CODE_MARKS, v.encode()).apply()
 
+    /** Speak turn-by-turn voice instructions during in-app 3D navigation. */
+    var navVoice: Boolean
+        get() = sp.getBoolean(K_NAV_VOICE, true)
+        set(v) = sp.edit().putBoolean(K_NAV_VOICE, v).apply()
+
+    /** Show compact music playback bar on Maps & Ride screens. */
+    var showMusicBar: Boolean
+        get() = sp.getBoolean(K_SHOW_MUSIC_BAR, true)
+        set(v) = sp.edit().putBoolean(K_SHOW_MUSIC_BAR, v).apply()
+
     /** Clusters this phone has already said hello to (decides 'F' vs 'R'). */
     fun isFirstPairing(clusterName: String): Boolean =
         !(sp.getStringSet(K_SEEN, emptySet()) ?: emptySet()).contains(clusterName)
@@ -505,5 +515,7 @@ class Prefs(context: Context) {
         private const val K_FUEL_LOW = "fuel_low_range_km"
         private const val K_UPDATE_LAST = "update_last_check"
         private const val K_MSGS = "message_alerts"
+        private const val K_NAV_VOICE = "nav_voice"
+        private const val K_SHOW_MUSIC_BAR = "show_music_bar"
     }
 }

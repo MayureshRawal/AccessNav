@@ -237,6 +237,14 @@ object RouteNavigator {
     fun distanceToSegmentMeters(p: LatLngPoint, a: LatLngPoint, b: LatLngPoint): Double =
         projectOnSegment(p, a, b).first
 
+    fun formatDuration(seconds: Int): String {
+        val totalMins = ((seconds + 59) / 60).coerceAtLeast(1)
+        if (totalMins < 60) return "$totalMins min"
+        val hrs = totalMins / 60
+        val rem = totalMins % 60
+        return if (rem == 0) "${hrs}h" else "${hrs}h ${rem}m"
+    }
+
     fun haversineMeters(a: LatLngPoint, b: LatLngPoint): Double {
         val dLat = (b.latitude - a.latitude) * PI / 180.0
         val dLon = (b.longitude - a.longitude) * PI / 180.0

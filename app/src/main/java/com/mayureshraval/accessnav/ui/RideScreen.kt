@@ -11,6 +11,7 @@ import android.widget.TextView
 import com.mayureshraval.accessnav.ble.ClusterLink
 import com.mayureshraval.accessnav.fuel.FuelStore
 import com.mayureshraval.accessnav.maint.MaintStore
+import com.mayureshraval.accessnav.media.MusicControl
 import com.mayureshraval.accessnav.nav.NavRepository
 import com.mayureshraval.accessnav.nav.NavSnapshot
 import com.mayureshraval.accessnav.protocol.EngineState
@@ -28,6 +29,7 @@ import java.util.Locale
 class RideScreen(host: MainActivity) : Screen(host) {
 
     private val panel = DashPanel(host)
+    private val musicStrip = MusicControl.Strip(ui, floatingOverlay = false)
     private val statusSlot = FrameLayout(host.ui.ctx)
     private val dateLine = ui.caption("")
 
@@ -175,7 +177,7 @@ class RideScreen(host: MainActivity) : Screen(host) {
         }
 
 
-        view = host.page(header, bondedCard, engineHotCard, lowRangeCard, panel.view, panel.chips, rideCard, monthCard.view, linkButton)
+        view = host.page(header, bondedCard, engineHotCard, lowRangeCard, panel.view, panel.chips, musicStrip.view, rideCard, monthCard.view, linkButton)
         // The month card only fills spare room: re-checked whenever the page is laid out.
         view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitMonthCard() }
     }
@@ -188,6 +190,8 @@ class RideScreen(host: MainActivity) : Screen(host) {
         com.mayureshraval.accessnav.trips.Parking.addListener(parkedListener)
         MaintStore.addListener(monthListener)
         TripLog.addListener(tripListener)
+        MusicControl.startListening(host, musicStrip.listener)
+        musicStrip.view.visibility = if (prefs.showMusicBar) View.VISIBLE else View.GONE
         reloadMonth()
         refresh()
         view.postDelayed(clockTick, 30_000)
@@ -201,6 +205,7 @@ class RideScreen(host: MainActivity) : Screen(host) {
         com.mayureshraval.accessnav.trips.Parking.removeListener(parkedListener)
         MaintStore.removeListener(monthListener)
         TripLog.removeListener(tripListener)
+        MusicControl.stopListening(musicStrip.listener)
         view.removeCallbacks(clockTick)
     }
 

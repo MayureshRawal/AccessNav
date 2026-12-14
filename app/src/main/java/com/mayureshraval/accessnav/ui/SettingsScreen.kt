@@ -468,6 +468,12 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                         ui.input(prefs.mapsDailyLimit.toString(), "25", numeric = true) {
                             it.toIntOrNull()?.let { v -> prefs.mapsDailyLimit = v }
                         }),
+                    ui.switchRow("Voice Turn Prompts", "Speak English turns in earphones while riding (ducks music automatically)", prefs.navVoice) {
+                        prefs.navVoice = it
+                    },
+                    ui.switchRow("In-App Music Controls", "Show track info and play/pause/skip bar on Maps & Ride tabs", prefs.showMusicBar) {
+                        prefs.showMusicBar = it
+                    },
                 ),
             ),
             showHook = { refreshKeyStatus() },
