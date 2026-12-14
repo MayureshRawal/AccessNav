@@ -32,7 +32,7 @@ import com.th4rv4.zukinav.trips.Parking
 class MapsScreen(host: MainActivity) : Screen(host) {
 
     private var loaded = false
-    private val progress = ProgressBar(ui.ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
+    private val loadBar = ProgressBar(ui.ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
         isIndeterminate = false
         max = 100
         visibility = View.GONE
@@ -48,8 +48,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
         webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                progress.progress = newProgress
-                progress.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
+                loadBar.progress = newProgress
+                loadBar.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
             }
 
             override fun onGeolocationPermissionsShowPrompt(
@@ -127,7 +127,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         val mapContainer = FrameLayout(ui.ctx).apply {
             addView(webView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            addView(progress, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(3), Gravity.TOP))
+            addView(loadBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(3), Gravity.TOP))
         }
         view = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL

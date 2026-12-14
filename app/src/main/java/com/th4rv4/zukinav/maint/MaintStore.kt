@@ -151,10 +151,7 @@ object MaintStore {
             val r = arr.getJSONObject(i)
             val rem = Reminder(
                 id = r.getLong("id"),
-                // v1.5.0 called the chain reminder Chain Clean & Lube.
-                name = r.optString("name", "Reminder").let {
-                    if (it == "Chain Clean & Lube" && r.optLong("id") == MaintBook.CHAIN_ID) "Chain Maintenance" else it
-                },
+                name = r.optString("name", "Reminder"),
                 everyKm = r.optInt("km", 0),
                 everyMonths = r.optInt("months", 0),
                 lastKm = if (r.has("lastKm")) r.getInt("lastKm") else null,
@@ -165,7 +162,7 @@ object MaintStore {
             )
             // v1.5.0 had no on/off switch and started the built-in reminders
             // counting from the day the app was installed: start them off instead.
-            if (!r.has("on") && (rem.id == MaintBook.CHAIN_ID || rem.id == MaintBook.SERVICE_ID)) {
+            if (!r.has("on") && (rem.id == MaintBook.OIL_ID || rem.id == MaintBook.SERVICE_ID)) {
                 MaintBook.setEnabled(rem, false, null, 0L)
             } else {
                 rem
