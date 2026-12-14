@@ -204,7 +204,7 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
                 "${TripFormat.title(t)}, ${TripFormat.time(t.start, is24)}\n" +
                     "+ ${TripFormat.title(next)}, ${TripFormat.time(next.start, is24)}\n\n" +
                     "They become one trip: distances and riding time are added up, the routes join into one map, " +
-                    "and the ${TripFormat.shortDuration(gapMin * 60)} in between counts as a stop. This can't be undone.",
+                    "and the ${TripFormat.shortDuration(gapMin * 60)} in between counts as a stop. You can undo merge later.",
             )
             .setPositiveButton("Merge") { _, _ ->
                 if (TripStore.mergeWithNext(host, t.id) != null) {
@@ -417,25 +417,6 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
             .show()
     }
 
-    private fun unmerge() {
-        val t = trip() ?: return
-        val partsCount = t.legs.size.coerceAtLeast(2)
-        android.app.AlertDialog.Builder(host, host.dialogTheme)
-            .setTitle("Undo Merge?")
-            .setMessage("Split \"${TripFormat.title(t)}\" back into $partsCount separate rides?")
-            .setPositiveButton("Split Rides") { _, _ ->
-                val restored = TripStore.unmerge(host, t.id)
-                if (restored != null) {
-                    host.toast("Split into ${restored.size} rides")
-                    host.showTab(MainActivity.Tab.TRIPS)
-                } else {
-                    host.toast("Could not split this trip")
-                }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
     private fun share() {
         val t = trip() ?: return
         host.shareText(TripFormat.title(t), TripFormat.shareText(t, DateFormat.is24HourFormat(host)))
@@ -449,25 +430,6 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
             .setPositiveButton("Delete") { _, _ ->
                 TripStore.delete(host, t.id)
                 host.showTab(MainActivity.Tab.TRIPS)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun unmerge() {
-        val t = trip() ?: return
-        val partsCount = t.legs.size.coerceAtLeast(2)
-        android.app.AlertDialog.Builder(host, host.dialogTheme)
-            .setTitle("Undo Merge?")
-            .setMessage("Split \"${TripFormat.title(t)}\" back into $partsCount separate rides?")
-            .setPositiveButton("Split Rides") { _, _ ->
-                val restored = TripStore.unmerge(host, t.id)
-                if (restored != null) {
-                    host.toast("Split into ${restored.size} rides")
-                    host.showTab(MainActivity.Tab.TRIPS)
-                } else {
-                    host.toast("Could not split this trip")
-                }
             }
             .setNegativeButton("Cancel", null)
             .show()
