@@ -66,5 +66,12 @@ class RouteTest {
             p(19.25710, 72.97040, 12_000, 34),
         )
         assertFalse(Route.isStationary(riding))
+
+        // Indoor Wi-Fi/GPS bounce >30 m on a recorded 0 m / 0 speed trip is still stationary.
+        val bouncedZero = listOf(
+            p(19.25620, 72.97040, 1_000, 0),
+            p(19.25700, 72.97040, 5_000, 0),
+        )
+        assertTrue(Route.isStationary(bouncedZero, recordedDistanceKm = 0.0, topSpeedKmh = 0, movingSeconds = 0L))
     }
 }

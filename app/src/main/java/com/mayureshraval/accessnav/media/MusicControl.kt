@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
@@ -242,42 +243,143 @@ object MusicControl {
         }
     }
 
+    /** Custom crisp geometric Canvas button for Prev / Play / Pause / Next (avoids boxy OS emojis). */
+    private class MediaGlyphView(
+        context: Context,
+        private val dp: (Int) -> Int,
+        private val glyph: Int,
+        private val primary: Boolean,
+    ) : View(context) {
+        companion object {
+            const val PREV = 0
+            const val PLAY = 1
+            const val PAUSE = 2
+            const val NEXT = 3
+        }
+
+        private var activeGlyph = glyph
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val rect = RectF()
+        private val path = Path()
+        private val sizePx = dp(if (primary) 38 else 34)
+
+        fun setGlyph(g: Int) {
+            if (activeGlyph == g) return
+            activeGlyph = g
+            invalidate()
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            setMeasuredDimension(sizePx, sizePx)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val cx = w * 0.5f
+            val cy = h * 0.5f
+            val radius = minOf(cx, cy) - dp(1)
+
+            fillPaint.color = if (primary) Palette.ACCENT else Palette.INSET
+            canvas.drawCircle(cx, cy, radius, fillPaint)
+            if (!primary) {
+                fillPaint.style = Paint.Style.STROKE
+                fillPaint.strokeWidth = dp(1).toFloat()
+                fillPaint.color = Palette.BORDER
+                canvas.drawCircle(cx, cy, radius, fillPaint)
+                fillPaint.style = Paint.Style.FILL
+            }
+
+            iconPaint.color = if (primary) Palette.ON_ACCENT else Palette.TEXT
+            iconPaint.style = Paint.Style.FILL
+
+            when (activeGlyph) {
+                PLAY -> {
+                    val s = radius * 0.44f
+                    path.reset()
+                    path.moveTo(cx - s * 0.55f, cy - s * 0.95f)
+                    path.lineTo(cx + s * 1.05f, cy)
+                    path.lineTo(cx - s * 0.55f, cy + s * 0.95f)
+                    path.close()
+                    canvas.drawPath(path, iconPaint)
+                }
+                PAUSE -> {
+                    val barW = radius * 0.24f
+                    val barH = radius * 0.84f
+                    val gap = radius * 0.18f
+                    val cr = barW * 0.45f
+                    rect.set(cx - gap - barW, cy - barH * 0.5f, cx - gap, cy + barH * 0.5f)
+                    canvas.drawRoundRect(rect, cr, cr, iconPaint)
+                    rect.set(cx + gap, cy - barH * 0.5f, cx + gap + barW, cy + barH * 0.5f)
+                    canvas.drawRoundRect(rect, cr, cr, iconPaint)
+                }
+                PREV -> {
+                    val s = radius * 0.36f
+                    val barW = dp(2).toFloat().coerceAtLeast(2.5f)
+                    rect.set(cx - s * 1.15f, cy - s * 0.9f, cx - s * 1.15f + barW, cy + s * 0.9f)
+                    canvas.drawRoundRect(rect, barW * 0.5f, barW * 0.5f, iconPaint)
+                    path.reset()
+                    path.moveTo(cx + s * 0.95f, cy - s * 0.9f)
+                    path.lineTo(cx - s * 0.65f, cy)
+                    path.lineTo(cx + s * 0.95f, cy + s * 0.9f)
+                    path.close()
+                    canvas.drawPath(path, iconPaint)
+                }
+                NEXT -> {
+                    val s = radius * 0.36f
+                    val barW = dp(2).toFloat().coerceAtLeast(2.5f)
+                    rect.set(cx + s * 1.15f - barW, cy - s * 0.9f, cx + s * 1.15f, cy + s * 0.9f)
+                    canvas.drawRoundRect(rect, barW * 0.5f, barW * 0.5f, iconPaint)
+                    path.reset()
+                    path.moveTo(cx - s * 0.95f, cy - s * 0.9f)
+                    path.lineTo(cx + s * 0.65f, cy)
+                    path.lineTo(cx - s * 0.95f, cy + s * 0.9f)
+                    path.close()
+                    canvas.drawPath(path, iconPaint)
+                }
+            }
+        }
+    }
+
     /** Creates a compact single-row player strip usable in both [MapsScreen] and [RideScreen]. */
     class Strip(private val ui: Ui, private val floatingOverlay: Boolean) {
-        private val titleView = ui.text("YouTube Music", 13f, Palette.TEXT, Ui.Weight.BOLD).apply {
+        private val titleView = ui.text("YouTube Music", 13.5f, Palette.TEXT, Ui.Weight.BOLD).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        private val artistView = ui.text("Tap badge to open · ▶ to play", 11f, Palette.MUTED).apply {
+        private val artistView = ui.text("Tap to open · ▶ to play", 11.5f, Palette.MUTED).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        private val ytBadge = YtMusicIconView(ui.ctx, ui::dp, 28).apply {
+        private val ytBadge = YtMusicIconView(ui.ctx, ui::dp, 30).apply {
             contentDescription = "Open YouTube Music"
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { openYtMusicApp(ui.ctx) }
         }
-        private val openYtPill = ui.text("YT ↗", 11f, Palette.TEXT, Ui.Weight.BOLD).apply {
+        private val openYtPill = ui.text("YT ↗", 10.5f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
             gravity = Gravity.CENTER
             isSingleLine = true
             maxLines = 1
-            minimumHeight = ui.dp(32)
-            setPadding(ui.dp(9), ui.dp(5), ui.dp(9), ui.dp(5))
-            background = ui.rounded(Palette.INSET, 10, Palette.BORDER)
+            setPadding(ui.dp(7), ui.dp(3), ui.dp(7), ui.dp(3))
+            background = ui.rounded(Palette.ACCENT_BG, 8)
         }
-        private val prevBtn = ctrlBtn("⏮") { prev() }
-        private val playBtn = ui.text("▶", 13f, Palette.ON_ACCENT, Ui.Weight.BOLD).apply {
-            gravity = Gravity.CENTER
-            minWidth = ui.dp(34)
-            minimumHeight = ui.dp(34)
-            setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6))
-            background = ui.accentPressable(12)
+        private val prevBtn = MediaGlyphView(ui.ctx, ui::dp, MediaGlyphView.PREV, primary = false).apply {
+            contentDescription = "Previous track"
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { prev() }
+        }
+        private val playBtn = MediaGlyphView(ui.ctx, ui::dp, MediaGlyphView.PLAY, primary = true).apply {
+            contentDescription = "Play or pause"
             isClickable = true
             isFocusable = true
             setOnClickListener { togglePlayPause() }
         }
-        private val nextBtn = ctrlBtn("⏭") { next() }
+        private val nextBtn = MediaGlyphView(ui.ctx, ui::dp, MediaGlyphView.NEXT, primary = false).apply {
+            contentDescription = "Next track"
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { next() }
+        }
 
         private val launchArea = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -287,7 +389,7 @@ object MusicControl {
             isFocusable = true
             setPadding(0, ui.dp(2), ui.dp(4), ui.dp(2))
             setOnClickListener { openYtMusicApp(ui.ctx) }
-            addView(ytBadge, LinearLayout.LayoutParams(ui.dp(28), ui.dp(28)).apply { marginEnd = ui.dp(8) })
+            addView(ytBadge, LinearLayout.LayoutParams(ui.dp(30), ui.dp(30)).apply { marginEnd = ui.dp(10) })
             addView(
                 ui.vstack(1, titleView, artistView),
                 LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = ui.dp(6) },
@@ -303,37 +405,22 @@ object MusicControl {
             } else {
                 Palette.SURFACE
             }
-            background = ui.rounded(bg, 18, Palette.BORDER)
+            background = ui.rounded(bg, 20, Palette.BORDER)
             if (floatingOverlay) elevation = ui.dp(4).toFloat()
-            setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6))
+            setPadding(ui.dp(12), ui.dp(8), ui.dp(10), ui.dp(8))
             addView(launchArea, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = ui.dp(6)
+                marginEnd = ui.dp(8)
             })
-            addView(prevBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = ui.dp(5)
-            })
-            addView(playBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = ui.dp(5)
-            })
-            addView(nextBtn)
+            addView(prevBtn, LinearLayout.LayoutParams(ui.dp(34), ui.dp(34)).apply { marginEnd = ui.dp(6) })
+            addView(playBtn, LinearLayout.LayoutParams(ui.dp(38), ui.dp(38)).apply { marginEnd = ui.dp(6) })
+            addView(nextBtn, LinearLayout.LayoutParams(ui.dp(34), ui.dp(34)))
         }
 
         val listener: (TrackState) -> Unit = { s ->
             titleView.text = s.title
             artistView.text = s.artist
-            playBtn.text = if (s.playing) "⏸" else "▶"
+            playBtn.setGlyph(if (s.playing) MediaGlyphView.PAUSE else MediaGlyphView.PLAY)
+            playBtn.contentDescription = if (s.playing) "Pause" else "Play"
         }
-
-        private fun ctrlBtn(glyph: String, onTap: () -> Unit): TextView =
-            ui.text(glyph, 13f, Palette.TEXT, Ui.Weight.BOLD).apply {
-                gravity = Gravity.CENTER
-                minWidth = ui.dp(32)
-                minimumHeight = ui.dp(32)
-                setPadding(ui.dp(8), ui.dp(6), ui.dp(8), ui.dp(6))
-                background = ui.pressable(Palette.INSET, 12, Palette.BORDER)
-                isClickable = true
-                isFocusable = true
-                setOnClickListener { onTap() }
-            }
     }
 }

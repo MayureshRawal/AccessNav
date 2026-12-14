@@ -47,6 +47,7 @@ object TripStore {
             val a = list.firstOrNull { it.id == firstId } ?: return@change
             val b = TripMerge.next(a, list) ?: return@change
             val m = TripMerge.merge(a, b)
+            saveUnmergeBackup(ctx, m.id, listOf(a, b))
             list.removeAll { it.id == a.id || it.id == b.id }
             list.add(m)
             list.sortByDescending { it.start }
@@ -56,9 +57,63 @@ object TripStore {
         return merged
     }
 
+    /** True when [id] is a merged trip that can be split back into individual rides. */
+    fun canUnmerge(ctx: Context, id: Long): Boolean {
+        val t = all(ctx).firstOrNull { it.id == id } ?: return false
+        return TripMerge.canUnmerge(t) || loadUnmergeBackup(ctx, id) != null
+    }
+
+    /** Splits a merged trip back into its separate pre-merge rides (or leg reconstruction). */
+    fun unmerge(ctx: Context, id: Long): List<Trip>? {
+        var split: List<Trip>? = null
+        change(ctx) { list ->
+            val t = list.firstOrNull { it.id == id } ?: return@change
+            val restored = loadUnmergeBackup(ctx, id)
+                ?: if (TripMerge.canUnmerge(t)) TripMerge.unmerge(t) else null
+            if (restored.isNullOrEmpty() || restored.size < 2) return@change
+            list.removeAll { it.id == id }
+            list.addAll(restored)
+            list.sortByDescending { it.start }
+            RouteStore.split(ctx, id, restored)
+            removeUnmergeBackup(ctx, id)
+            split = restored
+        }
+        return split
+    }
+
+    fun isZeroParkedTrip(t: Trip): Boolean =
+        t.distanceKm <= 0.0 && t.topSpeedKmh == 0 && t.movingSeconds == 0L && t.stops == 0
+
+    fun countZeroTrips(ctx: Context): Int = all(ctx).count { isZeroParkedTrip(it) }
+
+    /**
+     * Fixes old 0 m stationary parked rides: deletes noisy GPS jitter route files for all 0 m trips,
+     * and optionally deletes unstarred 0 m empty parked ghost trips. Returns (deletedTrips, clearedRoutes).
+     */
+    fun cleanZeroTrips(ctx: Context, deleteZeroTrips: Boolean): Pair<Int, Int> {
+        var deletedTrips = 0
+        var clearedRoutes = 0
+        change(ctx) { list ->
+            val zeroIds = list.filter { isZeroParkedTrip(it) }
+            zeroIds.forEach { z ->
+                if (RouteStore.has(ctx, z.id)) {
+                    RouteStore.delete(ctx, z.id)
+                    clearedRoutes++
+                }
+            }
+            if (deleteZeroTrips) {
+                val before = list.size
+                list.removeAll { isZeroParkedTrip(it) && !it.starred }
+                deletedTrips = before - list.size
+            }
+        }
+        return deletedTrips to clearedRoutes
+    }
+
     fun delete(ctx: Context, id: Long) = change(ctx) { list ->
         list.removeAll { it.id == id }
         RouteStore.delete(ctx, id)
+        removeUnmergeBackup(ctx, id)
     }
 
     private fun change(ctx: Context, block: (MutableList<Trip>) -> Unit) {
@@ -68,6 +123,47 @@ object TripStore {
             save(ctx, list)
         }
         main.post { listeners.forEach { it() } }
+    }
+
+    private fun backupFile(ctx: Context) = File(ctx.applicationContext.filesDir, "merge_history.json")
+
+    private fun saveUnmergeBackup(ctx: Context, mergedId: Long, parts: List<Trip>) {
+        try {
+            val f = backupFile(ctx)
+            val root = if (f.exists()) JSONObject(f.readText()) else JSONObject()
+            val arr = JSONArray()
+            parts.forEach { arr.put(toJson(it)) }
+            root.put(mergedId.toString(), arr)
+            f.writeText(root.toString())
+        } catch (e: Exception) {
+            AppLog.d("Trips", "Could not save unmerge backup: $e")
+        }
+    }
+
+    private fun loadUnmergeBackup(ctx: Context, mergedId: Long): List<Trip>? {
+        return try {
+            val f = backupFile(ctx)
+            if (!f.exists()) return null
+            val root = JSONObject(f.readText())
+            val arr = root.optJSONArray(mergedId.toString()) ?: return null
+            val out = (0 until arr.length()).mapNotNull { i -> fromJson(arr.getJSONObject(i))?.tidy() }
+            out.takeIf { it.size >= 2 }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun removeUnmergeBackup(ctx: Context, mergedId: Long) {
+        try {
+            val f = backupFile(ctx)
+            if (!f.exists()) return
+            val root = JSONObject(f.readText())
+            if (root.has(mergedId.toString())) {
+                root.remove(mergedId.toString())
+                f.writeText(root.toString())
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun file(ctx: Context) = File(ctx.applicationContext.filesDir, "trips.json")

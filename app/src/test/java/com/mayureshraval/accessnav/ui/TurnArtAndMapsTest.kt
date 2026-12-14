@@ -6,6 +6,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalTime
 
 class TurnArtAndMapsTest {
 
@@ -78,5 +79,15 @@ class TurnArtAndMapsTest {
         assertEquals("Car", MapsScreen.travelModeShortLabel(Prefs.TRAVEL_CAR))
         assertEquals("Walk", MapsScreen.travelModeShortLabel(Prefs.TRAVEL_WALK))
         assertEquals(5.0, MapsScreen.travelModeSpeedKmh(Prefs.TRAVEL_WALK), 0.01)
+
+        val etaText = MapsScreen.formatRecommendationEta(
+            distanceMeters = 8_800,
+            travelMode = Prefs.TRAVEL_BIKE,
+            is24Hour = false,
+            now = LocalTime.of(12, 0),
+        )!!
+        assertTrue(etaText.contains("8.8 km"))
+        assertTrue(etaText.contains("ETA 12:"))
+        assertNull(MapsScreen.formatRecommendationEta(null, Prefs.TRAVEL_BIKE, false))
     }
 }

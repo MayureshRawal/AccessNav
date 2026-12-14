@@ -152,6 +152,55 @@ object TripMerge {
 
     /** The ride right after [t] in [all], if any. */
     fun next(t: Trip, all: List<Trip>): Trip? = all.filter { it.start > t.start }.minByOrNull { it.start }
+
+    fun canUnmerge(t: Trip): Boolean = t.stops > 0 && t.legs.size >= 2
+
+    /** Splits a merged [t] back into individual rides using its recorded [Leg]s and [Stop]s. */
+    fun unmerge(t: Trip): List<Trip> {
+        if (!canUnmerge(t)) return listOf(t)
+        val totalKm = t.legs.sumOf { it.distanceKm.coerceAtLeast(0.0) }
+        val totalOdoDelta = (t.endOdo - t.startOdo).coerceAtLeast(0)
+        var cumKm = 0.0
+        var prevOdo = t.startOdo
+        val lastIdx = t.legs.lastIndex
+        return t.legs.mapIndexed { idx, leg ->
+            cumKm += leg.distanceKm.coerceAtLeast(0.0)
+            val nextOdo = if (idx == lastIdx) {
+                t.endOdo
+            } else if (totalKm > 0.0) {
+                t.startOdo + Math.round(totalOdoDelta * (cumKm / totalKm)).toInt()
+            } else {
+                prevOdo
+            }
+            val startStop = t.stopList.getOrNull(idx - 1)
+            val endStop = t.stopList.getOrNull(idx)
+            val piece = Trip(
+                start = if (idx == 0) t.start else leg.start,
+                end = leg.end.coerceAtLeast(if (idx == 0) t.start else leg.start),
+                distanceKm = leg.distanceKm,
+                movingSeconds = leg.movingSeconds,
+                topSpeedKmh = leg.topSpeedKmh,
+                startOdo = prevOdo,
+                endOdo = nextOdo,
+                name = if (idx == 0) t.name else null,
+                starred = t.starred,
+                startLat = if (idx == 0) t.startLat else startStop?.lat,
+                startLng = if (idx == 0) t.startLng else startStop?.lng,
+                endLat = if (idx == lastIdx) t.endLat else endStop?.lat,
+                endLng = if (idx == lastIdx) t.endLng else endStop?.lng,
+                startPlace = if (idx == 0) t.startPlace else startStop?.place,
+                endPlace = if (idx == lastIdx) t.endPlace else endStop?.place,
+                maxEngineC = t.maxEngineC,
+                avgEngineC = t.avgEngineC,
+                movedAt = if (idx == 0) t.movedAt else leg.start,
+                warmUp = if (idx == 0) t.warmUp else false,
+                warmFromC = if (idx == 0) t.warmFromC else null,
+                warmToC = if (idx == 0) t.warmToC else null,
+            )
+            prevOdo = nextOdo
+            piece
+        }
+    }
 }
 
 /** A leg with no riding in it: the bike didn't move at all between two stops. */

@@ -76,6 +76,21 @@ class TripStopsTest {
         assertEquals(92, m.legs[1].topSpeedKmh)
     }
 
+    @Test fun unmergesBackToIndividualRides() {
+        val m = TripMerge.merge(a, b)
+        assertTrue(TripMerge.canUnmerge(m))
+        val split = TripMerge.unmerge(m)
+        assertEquals(2, split.size)
+        assertEquals(a.start, split[0].start)
+        assertEquals(a.end, split[0].end)
+        assertEquals(a.distanceKm, split[0].distanceKm, 0.01)
+        assertEquals(a.movingSeconds, split[0].movingSeconds)
+        assertEquals(b.start, split[1].start)
+        assertEquals(b.end, split[1].end)
+        assertEquals(b.distanceKm, split[1].distanceKm, 0.01)
+        assertEquals(b.topSpeedKmh, split[1].topSpeedKmh)
+    }
+
     @Test fun olderMergeWithoutDetailsStaysEmpty() {
         val old = Trip(start = 0, end = 10 * min, distanceKm = 3.0, movingSeconds = 400, topSpeedKmh = 50, startOdo = 1, endOdo = 4, stops = 1, stopSeconds = 120)
         val next = Trip(start = 20 * min, end = 25 * min, distanceKm = 1.0, movingSeconds = 300, topSpeedKmh = 40, startOdo = 4, endOdo = 5)

@@ -29,6 +29,7 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
     private var mode = Prefs.ROUTE_SPEED
     private var warmC = 0
     private var hotC = 0
+    private var stationary = false
 
     private val grid = Paint().apply { strokeWidth = 1f * d }
     private val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -76,13 +77,14 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
         }
     })
 
-    fun set(points: List<RoutePoint>, mode: Int, warmC: Int, hotC: Int) {
+    fun set(points: List<RoutePoint>, mode: Int, warmC: Int, hotC: Int, stationaryHint: Boolean = false) {
         this.points = points
+        this.stationary = stationaryHint
         this.xy = Route.project(points)
         this.mode = mode
         this.warmC = warmC
         this.hotC = hotC
-        contentDescription = if (points.size < 2) "No route recorded" else "Route of this ride"
+        contentDescription = if (points.size < 2 || stationaryHint) "No route recorded" else "Route of this ride"
         invalidate()
     }
 
@@ -106,7 +108,7 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
         val hf = height.toFloat()
         canvas.drawColor(if (Palette.isLight) Color.rgb(236, 237, 242) else Color.rgb(18, 19, 24))
         if (!thumbnail) drawGrid(canvas)
-        if (xy.size < 2 || Route.isStationary(points)) {
+        if (xy.size < 2 || stationary || Route.isStationary(points)) {
             val cx = wf / 2f
             val cy = hf / 2f
             if (xy.isEmpty()) {

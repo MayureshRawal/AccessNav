@@ -62,6 +62,26 @@ object RouteStore {
         synchronized(thumbs) { thumbs.remove(firstId); thumbs.remove(secondId) }
     }
 
+    /** Splits [mergedId]'s route file back across unmerged [pieces] by timestamp. */
+    fun split(ctx: Context, mergedId: Long, pieces: List<Trip>) {
+        val f = file(ctx, mergedId)
+        if (!f.exists()) return
+        try {
+            val allPts = f.readLines().mapNotNull { Route.decode(it) }
+            val perTrip = pieces.map { t -> t.id to Route.trim(allPts, t.start, t.end) }
+            f.delete()
+            synchronized(thumbs) { thumbs.remove(mergedId) }
+            perTrip.forEach { (id, pts) ->
+                if (pts.isNotEmpty()) {
+                    file(ctx, id).writeText(pts.joinToString("") { Route.encode(it) + "\n" })
+                }
+                synchronized(thumbs) { thumbs.remove(id) }
+            }
+        } catch (e: Exception) {
+            AppLog.d("Route", "Could not split merged route: $e")
+        }
+    }
+
     fun delete(ctx: Context, id: Long) {
         file(ctx, id).delete()
         synchronized(thumbs) { thumbs.remove(id) }

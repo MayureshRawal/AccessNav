@@ -90,6 +90,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val subtitle: String,
         val placeId: String?,
         val point: GeoPoint?,
+        val distanceMeters: Int? = null,
+        val isYourLocationAction: Boolean = false,
     )
 
     private val apiKey: String get() = prefs.mapsApiKey.trim()
@@ -229,6 +231,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
     private val minEndBtn: TextView
     private val minListenerBanner: LinearLayout
+    private val minOriginLabel: TextView
     private val minSearchInput: EditText
     private val minSearchClearBtn: TextView
     private val minGoBtn: TextView
@@ -452,8 +455,17 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             padDp = 18,
         )
 
+        minOriginLabel = ui.text("🔵 Your location · Tap to update GPS", 12f, Palette.ACCENT_SOFT, Ui.Weight.MEDIUM).apply {
+            isSingleLine = true
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(4))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { refreshOriginGps(showToast = true) }
+        }
         minSearchInput = EditText(ui.ctx).apply {
-            hint = "Search place (0 API · opens Maps)"
+            hint = if (hasApiKey) "Search destination (Places + ETA)" else "Search place (0 API · Geocoder)"
             setHintTextColor(Palette.MUTED)
             setTextColor(Palette.TEXT)
             textSize = 14f
@@ -461,6 +473,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             background = null
             setPadding(ui.dp(12), ui.dp(10), ui.dp(4), ui.dp(10))
+            setOnFocusChangeListener { _, hasFocus ->
+                if (hasFocus && text.toString().trim().length < 3) {
+                    renderMinimalSuggestions(quickLocationSuggestions())
+                }
+            }
+            setOnClickListener {
+                if (text.toString().trim().length < 3) {
+                    renderMinimalSuggestions(quickLocationSuggestions())
+                }
+            }
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_GO) {
                     triggerMinimalSearch()
@@ -503,14 +525,20 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             setOnClickListener { triggerMinimalSearch() }
         }
         minSearchBar = LinearLayout(ui.ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = ui.dp(48)
+            orientation = LinearLayout.VERTICAL
             background = ui.rounded(Palette.SURFACE, 16, Palette.BORDER)
-            setPadding(ui.dp(6), ui.dp(4), ui.dp(6), ui.dp(4))
-            addView(minSearchInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(minSearchClearBtn)
-            addView(minGoBtn)
+            setPadding(ui.dp(6), ui.dp(4), ui.dp(6), ui.dp(6))
+            addView(minOriginLabel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(View(ui.ctx).apply { setBackgroundColor(Palette.BORDER) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
+            addView(LinearLayout(ui.ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = ui.dp(46)
+                setPadding(0, ui.dp(2), 0, 0)
+                addView(minSearchInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(minSearchClearBtn)
+                addView(minGoBtn)
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         minSuggestionsCard = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -596,6 +624,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             background = null
             setPadding(ui.dp(14), ui.dp(11), ui.dp(4), ui.dp(11))
+            setOnFocusChangeListener { _, hasFocus ->
+                if (hasFocus && text.toString().trim().length < 3 && !navActive) {
+                    renderSuggestions(quickLocationSuggestions())
+                }
+            }
+            setOnClickListener {
+                if (text.toString().trim().length < 3 && !navActive) {
+                    renderSuggestions(quickLocationSuggestions())
+                }
+            }
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_GO) {
                     triggerSearch()
@@ -1524,6 +1562,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val tMode = prefs.travelMode
         val modeBadge = "${travelModeIcon(tMode)} ${travelModeBadge(tMode)}"
         minListenerBanner.visibility = if (host.hasListenerAccess()) View.GONE else View.VISIBLE
+        val parkedOrigin = Parking.get(host)?.place
+        minOriginLabel.text = when {
+            !hasLocationPermission() -> "🔵 Your location · Tap to allow GPS"
+            currentPos != null && !parkedOrigin.isNullOrBlank() -> "🔵 Your location · Near $parkedOrigin"
+            currentPos != null -> "🔵 Your location · ${String.format(Locale.US, "%.4f, %.4f", currentPos!!.latitude, currentPos!!.longitude)}"
+            else -> "🔵 Your location · Tap to locate GPS"
+        }
+        minSearchInput.hint = if (hasApiKey) "Search destination (Places + ETA)" else "Search place (0 API · Geocoder)"
 
         val is24 = DateFormat.is24HourFormat(host)
         val clockFmt = DateTimeFormatter.ofPattern(if (is24) "HH:mm" else "h:mm a", Locale.US)
@@ -2041,7 +2087,131 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }.start()
     }
 
-    // ---- Minimal HUD Zero-API Search (Android Geocoder only) ---------------
+    // ---- Unified Search Recommendations (Places API + 0-API Geocoder + ETA) ---
+
+    private fun refreshOriginGps(showToast: Boolean) {
+        if (!hasLocationPermission()) {
+            host.requestMapLocation()
+            return
+        }
+        seedInitialLocation()
+        startLocationUpdates()
+        refreshMinimal()
+        if (mode == Mode.API_3D) {
+            centerOnScooter()
+        }
+        if (showToast) {
+            val pos = currentPos
+            host.toast(
+                if (pos != null) {
+                    "Your location: ${String.format(Locale.US, "%.4f, %.4f", pos.latitude, pos.longitude)}"
+                } else {
+                    "Waiting for GPS fix…"
+                },
+            )
+        }
+    }
+
+    private fun quickLocationSuggestions(): List<SearchSuggestion> {
+        val out = ArrayList<SearchSuggestion>(2)
+        if (currentPos == null) seedInitialLocation()
+        val cur = currentPos
+        val parked = Parking.get(host)
+        val curSub = when {
+            !hasLocationPermission() -> "Tap to grant Location permission"
+            cur != null && !parked?.place.isNullOrBlank() -> "Current GPS · Near ${parked?.place}"
+            cur != null -> "Current GPS (${String.format(Locale.US, "%.4f, %.4f", cur.latitude, cur.longitude)})"
+            else -> "Refresh current GPS position"
+        }
+        out += SearchSuggestion(
+            title = "🔵 Your location",
+            subtitle = curSub,
+            placeId = null,
+            point = cur,
+            distanceMeters = null,
+            isYourLocationAction = true,
+        )
+        if (parked != null) {
+            val parkedPt = GeoPoint(parked.lat, parked.lng)
+            val distM = cur?.let { distanceMeters(it, parkedPt).toInt() }
+            out += SearchSuggestion(
+                title = "🅿️ ${parked.place ?: "Parked Access 125"}",
+                subtitle = "Last parked location",
+                placeId = null,
+                point = parkedPt,
+                distanceMeters = distM,
+            )
+        }
+        return out
+    }
+
+    private fun querySuggestions(query: String, origin: GeoPoint?): List<SearchSuggestion> {
+        val qLower = query.lowercase(Locale.US)
+        val prefix = if (qLower.startsWith("my") || qLower.startsWith("your") || qLower.contains("loc") || qLower.contains("park")) {
+            quickLocationSuggestions()
+        } else {
+            emptyList()
+        }
+        val k = apiKey
+        var items = if (k.isNotEmpty()) fetchPlacesAutocomplete(query, origin, k) else emptyList()
+        if (items.isEmpty()) {
+            items = fetchGeocoderSuggestions(query, origin)
+        }
+        return (prefix + items).take(5)
+    }
+
+    private fun buildSuggestionRow(
+        item: SearchSuggestion,
+        onTap: () -> Unit,
+        onLaunchMaps: (() -> Unit)? = null,
+    ): LinearLayout {
+        val is24 = DateFormat.is24HourFormat(host)
+        val etaLine = if (!item.isYourLocationAction) {
+            formatRecommendationEta(item.distanceMeters, prefs.travelMode, is24)
+        } else {
+            null
+        }
+        return LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(ui.dp(14), ui.dp(10), ui.dp(12), ui.dp(10))
+            isClickable = true
+            isFocusable = true
+            background = ui.pressable(0x00000000, 12, 0x00000000)
+            val col = LinearLayout(ui.ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(ui.text(item.title, 14f, Palette.TEXT, Ui.Weight.MEDIUM).apply {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                if (item.subtitle.isNotBlank()) {
+                    addView(ui.text(item.subtitle, 11.5f, Palette.MUTED).apply {
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    })
+                }
+                if (!etaLine.isNullOrBlank()) {
+                    addView(ui.text(etaLine, 11.5f, Palette.ACCENT_SOFT, Ui.Weight.MEDIUM).apply {
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    })
+                }
+            }
+            addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = if (onLaunchMaps != null) ui.dp(8) else 0
+            })
+            if (onLaunchMaps != null) {
+                addView(ui.text("${travelModeIcon(prefs.travelMode)} Maps ↗", 11f, Palette.ON_ACCENT, Ui.Weight.BOLD).apply {
+                    setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6))
+                    background = ui.accentPressable(10)
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener { onLaunchMaps() }
+                })
+            }
+            setOnClickListener { onTap() }
+        }
+    }
 
     private fun hideMinimalSuggestions() {
         minSuggestGen++
@@ -2052,13 +2222,21 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun scheduleMinimalSuggestions(query: String) {
         minSuggestRunnable?.let { uiHandler.removeCallbacks(it) }
-        if (query.length < 3) {
-            hideMinimalSuggestions()
+        if (query.isEmpty()) {
+            if (minSearchInput.hasFocus()) {
+                renderMinimalSuggestions(quickLocationSuggestions())
+            } else {
+                hideMinimalSuggestions()
+            }
+            return
+        }
+        if (query.length < 2) {
+            renderMinimalSuggestions(quickLocationSuggestions())
             return
         }
         val r = Runnable { fetchMinimalSuggestions(query) }
         minSuggestRunnable = r
-        uiHandler.postDelayed(r, 500L)
+        uiHandler.postDelayed(r, 420L)
     }
 
     private fun fetchMinimalSuggestions(query: String) {
@@ -2066,7 +2244,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (currentPos == null) seedInitialLocation()
         val origin = currentPos
         Thread {
-            val items = fetchGeocoderSuggestions(query, origin)
+            val items = querySuggestions(query, origin)
             host.runOnUiThread {
                 if (gen != minSuggestGen) return@runOnUiThread
                 renderMinimalSuggestions(items)
@@ -2086,46 +2264,52 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     setBackgroundColor(Palette.BORDER)
                 }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
             }
-            val row = LinearLayout(ui.ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10))
-                isClickable = true
-                isFocusable = true
-                background = ui.pressable(0x00000000, 12, 0x00000000)
-                val info = LinearLayout(ui.ctx).apply {
-                    orientation = LinearLayout.VERTICAL
-                    addView(ui.text(item.title, 14f, Palette.TEXT, Ui.Weight.MEDIUM).apply {
-                        maxLines = 1
-                        ellipsize = TextUtils.TruncateAt.END
-                    })
-                    if (item.subtitle.isNotBlank()) {
-                        addView(ui.text(item.subtitle, 11f, Palette.MUTED).apply {
-                            maxLines = 1
-                            ellipsize = TextUtils.TruncateAt.END
-                        })
-                    }
-                }
-                addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = ui.dp(8) })
-                addView(ui.text("${travelModeIcon(prefs.travelMode)} Maps ↗", 11f, Palette.ACCENT_SOFT, Ui.Weight.BOLD))
-                setOnClickListener { pickMinimalSuggestion(item) }
-            }
+            val row = buildSuggestionRow(
+                item = item,
+                onTap = { pickMinimalSuggestion(item, launchExternal = false) },
+                onLaunchMaps = if (item.isYourLocationAction) null else {
+                    { pickMinimalSuggestion(item, launchExternal = true) }
+                },
+            )
             minSuggestionsCard.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         minSuggestionsCard.visibility = View.VISIBLE
     }
 
-    private fun pickMinimalSuggestion(item: SearchSuggestion) {
+    private fun pickMinimalSuggestion(item: SearchSuggestion, launchExternal: Boolean) {
+        hideMinimalSuggestions()
+        val imm = host.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(minSearchInput.windowToken, 0)
+        if (item.isYourLocationAction) {
+            refreshOriginGps(showToast = true)
+            return
+        }
         suppressMinSearchWatch = true
         minSearchInput.setText(item.title)
         minSearchInput.setSelection(item.title.length)
         suppressMinSearchWatch = false
-        hideMinimalSuggestions()
-        val imm = host.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-        imm?.hideSoftInputFromWindow(minSearchInput.windowToken, 0)
-        val pt = item.point ?: return
-        applyZeroApiMinimalDestination(pt, item.title)
-        openExternalTurnByTurn()
+        if (item.point != null) {
+            previewMinimalDestination(item.point, item.title, launchExternal = launchExternal)
+            return
+        }
+        val pid = item.placeId ?: return
+        val label = if (item.subtitle.isNotBlank()) "${item.title}, ${item.subtitle}" else item.title
+        val gen = ++searchGen
+        routeStatusNote = "Loading ETA for \"${item.title}\"…"
+        refreshMinimal()
+        Thread {
+            val resolved = resolvePlaceDetails(pid) ?: geocodeDestination(label)
+            host.runOnUiThread {
+                if (gen != searchGen) return@runOnUiThread
+                if (resolved == null) {
+                    routeStatusNote = null
+                    refreshMinimal()
+                    host.toast("Couldn't resolve \"${item.title}\".")
+                } else {
+                    previewMinimalDestination(resolved.first, item.title, launchExternal = launchExternal)
+                }
+            }
+        }.start()
     }
 
     private fun triggerMinimalSearch() {
@@ -2138,15 +2322,18 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val imm = host.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         imm?.hideSoftInputFromWindow(minSearchInput.windowToken, 0)
         if (currentPos == null) seedInitialLocation()
-        val gen = ++minSuggestGen
+        val gen = ++searchGen
+        routeStatusNote = "Finding \"$query\" & ETA…"
+        refreshMinimal()
         Thread {
-            val resolved = geocodeAndroidOnly(query)
+            val resolved = geocodeDestination(query)
             host.runOnUiThread {
-                if (gen != minSuggestGen) return@runOnUiThread
+                if (gen != searchGen) return@runOnUiThread
                 if (resolved != null) {
-                    applyZeroApiMinimalDestination(resolved.first, resolved.second)
-                    openExternalTurnByTurn()
+                    previewMinimalDestination(resolved.first, resolved.second, launchExternal = true)
                 } else {
+                    routeStatusNote = null
+                    refreshMinimal()
                     NavRepository.markExternalHandoff(query)
                     val q = URLEncoder.encode(query, "UTF-8")
                     val modeParam = travelModeGmapsQueryParam(prefs.travelMode)
@@ -2157,11 +2344,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }.start()
     }
 
-    private fun applyZeroApiMinimalDestination(target: GeoPoint, label: String) {
+    private fun previewMinimalDestination(target: GeoPoint, label: String, launchExternal: Boolean) {
         destPos = target
         destLabel = label
         lastAutoSyncedHint = label
         lastAutoSyncedWasRoadOnly = false
+        if (currentPos == null) seedInitialLocation()
         val origin = currentPos
         if (origin != null) {
             val direct = listOf(origin, target)
@@ -2169,11 +2357,37 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             val meters = distanceMeters(origin, target).toInt()
             routeDistanceM = meters
             routeDurationSec = ((meters / 1000.0) / travelModeSpeedKmh(prefs.travelMode) * 3600.0).toInt().coerceAtLeast(60)
-            routeStatusNote = "0-API direct estimate · Switch to 3D for turn-by-turn"
+            routeStatusNote = if (launchExternal) "Opening Google Maps…" else "ETA calculated · Tap Open Google Maps to go"
             pushRouteToJs(direct, target, label, fitCamera = true)
+            refreshMinimal()
+            refresh3dHud()
+
+            if (hasApiKey && prefs.mapsApiUsedToday() < prefs.mapsDailyLimit) {
+                val gen = ++searchGen
+                prefs.recordMapsApiUse()
+                Thread {
+                    val route = fetchRoutesApi(origin, target)
+                    host.runOnUiThread {
+                        if (gen != searchGen || destPos != target || route == null || route.points.size < 2) return@runOnUiThread
+                        activeRoutePoints = route.points
+                        routeSteps = route.steps
+                        currentStepIdx = 0
+                        routeDistanceM = route.distanceMeters
+                        routeDurationSec = route.durationSeconds
+                        routeStatusNote = "Tap Open Google Maps or Start Nav in 3D Map"
+                        pushRouteToJs(route.points, target, label, fitCamera = true)
+                        refreshMinimal()
+                        refresh3dHud()
+                    }
+                }.start()
+            }
+        } else {
+            refreshMinimal()
+            refresh3dHud()
         }
-        refreshMinimal()
-        refresh3dHud()
+        if (launchExternal) {
+            openExternalTurnByTurn()
+        }
     }
 
     // ---- Live Search Recommendations + Geocoding --------------------------
@@ -2198,24 +2412,32 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun scheduleSuggestions(query: String) {
         suggestRunnable?.let { uiHandler.removeCallbacks(it) }
-        if (query.length < 3 || navActive) {
+        if (navActive) {
             hideSuggestions()
+            return
+        }
+        if (query.isEmpty()) {
+            if (searchInput.hasFocus()) {
+                renderSuggestions(quickLocationSuggestions())
+            } else {
+                hideSuggestions()
+            }
+            return
+        }
+        if (query.length < 2) {
+            renderSuggestions(quickLocationSuggestions())
             return
         }
         val r = Runnable { fetchSuggestions(query) }
         suggestRunnable = r
-        uiHandler.postDelayed(r, 480L)
+        uiHandler.postDelayed(r, 420L)
     }
 
     private fun fetchSuggestions(query: String) {
         val gen = ++suggestGen
-        val k = apiKey
         val origin = currentPos
         Thread {
-            var items = if (k.isNotEmpty()) fetchPlacesAutocomplete(query, origin, k) else emptyList()
-            if (items.isEmpty()) {
-                items = fetchGeocoderSuggestions(query, origin)
-            }
+            val items = querySuggestions(query, origin)
             host.runOnUiThread {
                 if (gen != suggestGen || navActive) return@runOnUiThread
                 renderSuggestions(items)
@@ -2236,24 +2458,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     setBackgroundColor(Palette.BORDER)
                 }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
             }
-            val row = LinearLayout(ui.ctx).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10))
-                isClickable = true
-                isFocusable = true
-                background = ui.pressable(0x00000000, 12, 0x00000000)
-                addView(ui.text(item.title, 14f, Palette.TEXT, Ui.Weight.MEDIUM).apply {
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                })
-                if (item.subtitle.isNotBlank()) {
-                    addView(ui.text(item.subtitle, 11f, Palette.MUTED).apply {
-                        maxLines = 1
-                        ellipsize = TextUtils.TruncateAt.END
-                    })
-                }
-                setOnClickListener { pickSuggestion(item) }
-            }
+            val row = buildSuggestionRow(item = item, onTap = { pickSuggestion(item) })
             suggestionsCard.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         suggestionsCard.visibility = View.VISIBLE
@@ -2261,12 +2466,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun pickSuggestion(item: SearchSuggestion) {
+        hideSuggestions()
+        hideKeyboard()
+        if (item.isYourLocationAction) {
+            refreshOriginGps(showToast = true)
+            return
+        }
         suppressSearchWatch = true
         searchInput.setText(item.title)
         searchInput.setSelection(item.title.length)
         suppressSearchWatch = false
-        hideSuggestions()
-        hideKeyboard()
         val label = if (item.subtitle.isNotBlank()) "${item.title}, ${item.subtitle}" else item.title
         if (item.point != null) {
             setDestination(item.point, item.title)
@@ -2337,10 +2546,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     .ifBlank { pred.optJSONObject("text")?.optString("text").orEmpty() }
                 if (main.isBlank()) continue
                 val sec = fmt?.optJSONObject("secondaryText")?.optString("text").orEmpty()
-                val distM = pred.optInt("distanceMeters", -1)
-                val distLabel = if (distM > 0) formatDist(distM.toDouble()) else ""
-                val sub = listOf(distLabel, sec).filter { it.isNotBlank() }.joinToString(" · ")
-                out += SearchSuggestion(main, sub, pid, null)
+                val distM = pred.optInt("distanceMeters", -1).takeIf { it > 0 }
+                out += SearchSuggestion(main, sec, pid, null, distM)
             }
             out
         } catch (_: Exception) {
@@ -2394,7 +2601,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val sub = listOfNotNull(addr.subLocality, addr.locality, addr.adminArea)
                     .distinct()
                     .joinToString(", ")
-                SearchSuggestion(title, sub, null, GeoPoint(addr.latitude, addr.longitude))
+                val pt = GeoPoint(addr.latitude, addr.longitude)
+                val distM = origin?.let { distanceMeters(it, pt).toInt() }
+                SearchSuggestion(title, sub, null, pt, distM)
             }
         } catch (_: Exception) {
             emptyList()
@@ -3597,6 +3806,20 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             Prefs.TRAVEL_CAR -> 34.0
             Prefs.TRAVEL_WALK -> 5.0
             else -> 28.0
+        }
+
+        internal fun formatRecommendationEta(
+            distanceMeters: Int?,
+            travelMode: Int,
+            is24Hour: Boolean,
+            now: LocalTime = LocalTime.now(),
+        ): String? {
+            if (distanceMeters == null || distanceMeters <= 0) return null
+            val kmh = travelModeSpeedKmh(travelMode)
+            val estSecs = ((distanceMeters / 1000.0) / kmh * 3600.0).toInt().coerceAtLeast(60)
+            val clockFmt = DateTimeFormatter.ofPattern(if (is24Hour) "HH:mm" else "h:mm a", Locale.US)
+            val etaClock = now.plusSeconds(estSecs.toLong()).format(clockFmt)
+            return "~${RouteNavigator.formatDuration(estSecs)} · ${formatDist(distanceMeters.toDouble())} · ETA $etaClock"
         }
 
         /** Decodes Google Encoded Polyline Algorithm format into [GeoPoint]s. */

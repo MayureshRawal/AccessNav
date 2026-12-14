@@ -67,6 +67,12 @@ class TripsScreen(host: MainActivity) : Screen(host) {
         prefs.recordRoute && Places.hasPermission(host),
     ) { on -> setRecordRoute(on) }
     private val routeSwitch = routeRow.getChildAt(routeRow.childCount - 1) as Switch
+    private val zeroSubText = ui.text("", 12f, Palette.MUTED)
+    private val zeroRow = ui.row("Clean Up 0 m Parked Rides", "Fix wrong 0 m ghost rides & GPS jitter webs", ui.text("›", 20f, Palette.MUTED)).apply {
+        isClickable = true
+        isFocusable = true
+        setOnClickListener { confirmCleanZeroTrips() }
+    }
     private var syncingPlaces = false
 
     override val view: View
@@ -105,8 +111,32 @@ class TripsScreen(host: MainActivity) : Screen(host) {
                 },
                 placesRow,
                 routeRow,
+                zeroRow,
             ),
         )
+    }
+
+    private fun confirmCleanZeroTrips() {
+        val count = TripStore.countZeroTrips(host)
+        if (count == 0) {
+            host.toast("No 0 m parked rides to clean")
+            return
+        }
+        android.app.AlertDialog.Builder(host, host.dialogTheme)
+            .setTitle("Fix Old 0 m Parked Rides")
+            .setMessage("Found $count stationary 0 m ride${if (count == 1) "" else "s"} recorded in parking.\n\nDelete them or clear only their noisy GPS lines?")
+            .setPositiveButton("Delete $count Rides") { _, _ ->
+                val (del, clr) = TripStore.cleanZeroTrips(host, deleteZeroTrips = true)
+                host.toast("Removed $del empty rides & $clr noisy routes")
+                render()
+            }
+            .setNeutralButton("Clear Lines Only") { _, _ ->
+                val (_, clr) = TripStore.cleanZeroTrips(host, deleteZeroTrips = false)
+                host.toast("Cleared GPS lines on $clr 0 m rides")
+                render()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     override fun onShow() {
@@ -231,6 +261,9 @@ class TripsScreen(host: MainActivity) : Screen(host) {
             if (t.starred) addView(ui.text("★", 18f, Palette.WARN))
         }
         val thumbPoints = if (RouteStore.has(host, t.id)) RouteStore.thumb(host, t) else emptyList()
+        val isZeroStationary = com.mayureshraval.accessnav.trips.Route.isStationary(
+            thumbPoints, t.distanceKm, t.topSpeedKmh, t.movingSeconds,
+        )
         val distance = if (t.distanceKm < 1.0) String.format(Locale.US, "%.2f", t.distanceKm) else String.format(Locale.US, "%.1f", t.distanceKm)
         val numbers = ui.hstack(
             0,
@@ -246,7 +279,7 @@ class TripsScreen(host: MainActivity) : Screen(host) {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 addView(RouteView(ui.ctx, thumbnail = true).apply {
-                    set(thumbPoints, com.mayureshraval.accessnav.util.Prefs.ROUTE_PLAIN, 0, 0)
+                    set(thumbPoints, com.mayureshraval.accessnav.util.Prefs.ROUTE_PLAIN, 0, 0, stationaryHint = isZeroStationary)
                     clipToOutline = true
                     background = ui.rounded(Palette.INSET, 12)
                 }, LinearLayout.LayoutParams(ui.dp(72), ui.dp(72)).apply { marginEnd = ui.dp(12) })

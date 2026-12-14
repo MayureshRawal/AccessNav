@@ -86,7 +86,7 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
         },
     )
 
-    // Merge With Next Ride: shown when a later ride exists.
+    // Merge / Unmerge cards
     private val mergeDetail = ui.text("", 12f, Palette.MUTED)
     private val mergeCard: View = ui.listCard(
         ui.row("Merge With Next Ride", null, ui.text("›", 20f, Palette.MUTED)).apply {
@@ -94,6 +94,15 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
             isClickable = true
             isFocusable = true
             setOnClickListener { merge() }
+        },
+    )
+    private val unmergeDetail = ui.text("", 12f, Palette.MUTED)
+    private val unmergeCard: View = ui.listCard(
+        ui.row("Undo Merge · Split Rides", null, ui.text("›", 20f, Palette.MUTED)).apply {
+            ((getChildAt(0) as? LinearLayout) ?: this).addView(unmergeDetail)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { unmerge() }
         },
     )
 
@@ -171,6 +180,7 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
             odoCard,
             mapsCard,
             mergeCard,
+            unmergeCard,
             ui.hstack(
                 8,
                 ui.button("Rename", Ui.Btn.SECONDARY, 48) { rename() },
@@ -206,6 +216,25 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
             .show()
     }
 
+    private fun unmerge() {
+        val t = trip() ?: return
+        val partsCount = t.legs.size.coerceAtLeast(2)
+        android.app.AlertDialog.Builder(host, host.dialogTheme)
+            .setTitle("Undo Merge?")
+            .setMessage("Split \"${TripFormat.title(t)}\" back into $partsCount separate rides?")
+            .setPositiveButton("Split Rides") { _, _ ->
+                val restored = TripStore.unmerge(host, t.id)
+                if (restored != null) {
+                    host.toast("Split into ${restored.size} rides")
+                    host.showTab(MainActivity.Tab.TRIPS)
+                } else {
+                    host.toast("Could not split this trip")
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun trip(): Trip? = TripStore.all(host).firstOrNull { it.id == id }
 
     private fun render() {
@@ -228,6 +257,12 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
             val gapMin = ((next.start - t.end) / 60_000).coerceAtLeast(0)
             mergeDetail.text = "${TripFormat.title(next)} · ${TripFormat.time(next.start, is24)}, " +
                 TripFormat.shortDuration(gapMin * 60) + " later"
+        }
+        val canUndoMerge = TripStore.canUnmerge(host, t.id)
+        unmergeCard.visibility = if (canUndoMerge) View.VISIBLE else View.GONE
+        if (canUndoMerge) {
+            val count = maxOf(t.legs.size, t.stops + 1)
+            unmergeDetail.text = "Split back into $count individual rides"
         }
 
         val km = TripFormat.distance(t.distanceKm)
@@ -273,18 +308,24 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
     }
 
     private fun showRoute() {
+        val t = trip()
         val mode = prefs.routeColours
-        routeMap.set(route, mode, prefs.engineWarmC, prefs.engineHotC)
-        routeMap.stops = trip()?.stopList?.mapNotNull { s -> if (s.lat != null && s.lng != null) s.lat to s.lng else null } ?: emptyList()
+        val stationary = t != null && Route.isStationary(route, t.distanceKm, t.topSpeedKmh, t.movingSeconds)
+        routeMap.set(route, mode, prefs.engineWarmC, prefs.engineHotC, stationaryHint = stationary)
+        routeMap.stops = t?.stopList?.mapNotNull { s -> if (s.lat != null && s.lng != null) s.lat to s.lng else null } ?: emptyList()
         val engine = mode == Prefs.ROUTE_ENGINE && routeMap.hasEngine()
-        legend.visibility = if (mode == Prefs.ROUTE_SPEED || engine) View.VISIBLE else View.GONE
+        legend.visibility = if (!stationary && (mode == Prefs.ROUTE_SPEED || engine)) View.VISIBLE else View.GONE
         legendLow.text = if (engine) "Cold" else "Slow"
         legendHigh.text = if (engine) "Hot" else "Fast"
     }
 
     /** The route full screen, with pinch to zoom, drag to move and double-tap to reset. */
     private fun showFullMap() {
-        val full = RouteView(ui.ctx, zoomable = true).apply { set(route, prefs.routeColours, prefs.engineWarmC, prefs.engineHotC) }
+        val t = trip()
+        val stationary = t != null && Route.isStationary(route, t.distanceKm, t.topSpeedKmh, t.movingSeconds)
+        val full = RouteView(ui.ctx, zoomable = true).apply {
+            set(route, prefs.routeColours, prefs.engineWarmC, prefs.engineHotC, stationaryHint = stationary)
+        }
         val dialog = android.app.Dialog(host, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
         val close = ui.text("✕", 22f, android.graphics.Color.WHITE).apply {
             background = ui.rounded(android.graphics.Color.argb(200, 11, 11, 13), 22)
@@ -376,6 +417,25 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
             .show()
     }
 
+    private fun unmerge() {
+        val t = trip() ?: return
+        val partsCount = t.legs.size.coerceAtLeast(2)
+        android.app.AlertDialog.Builder(host, host.dialogTheme)
+            .setTitle("Undo Merge?")
+            .setMessage("Split \"${TripFormat.title(t)}\" back into $partsCount separate rides?")
+            .setPositiveButton("Split Rides") { _, _ ->
+                val restored = TripStore.unmerge(host, t.id)
+                if (restored != null) {
+                    host.toast("Split into ${restored.size} rides")
+                    host.showTab(MainActivity.Tab.TRIPS)
+                } else {
+                    host.toast("Could not split this trip")
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun share() {
         val t = trip() ?: return
         host.shareText(TripFormat.title(t), TripFormat.shareText(t, DateFormat.is24HourFormat(host)))
@@ -389,6 +449,25 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
             .setPositiveButton("Delete") { _, _ ->
                 TripStore.delete(host, t.id)
                 host.showTab(MainActivity.Tab.TRIPS)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun unmerge() {
+        val t = trip() ?: return
+        val partsCount = t.legs.size.coerceAtLeast(2)
+        android.app.AlertDialog.Builder(host, host.dialogTheme)
+            .setTitle("Undo Merge?")
+            .setMessage("Split \"${TripFormat.title(t)}\" back into $partsCount separate rides?")
+            .setPositiveButton("Split Rides") { _, _ ->
+                val restored = TripStore.unmerge(host, t.id)
+                if (restored != null) {
+                    host.toast("Split into ${restored.size} rides")
+                    host.showTab(MainActivity.Tab.TRIPS)
+                } else {
+                    host.toast("Could not split this trip")
+                }
             }
             .setNegativeButton("Cancel", null)
             .show()

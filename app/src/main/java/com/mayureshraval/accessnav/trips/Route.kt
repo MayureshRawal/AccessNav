@@ -93,8 +93,18 @@ object Route {
         return sb.toString()
     }
 
-    /** True if all recorded GPS fixes stay within a parked jitter envelope with no real riding movement. */
-    fun isStationary(points: List<RoutePoint>, recordedDistanceKm: Double? = null): Boolean {
+    /** True if all recorded GPS fixes stay within a parked jitter envelope or the trip recorded 0 m and 0 speed. */
+    fun isStationary(
+        points: List<RoutePoint>,
+        recordedDistanceKm: Double? = null,
+        topSpeedKmh: Int? = null,
+        movingSeconds: Long? = null,
+    ): Boolean {
+        if (recordedDistanceKm != null && recordedDistanceKm <= 0.0 &&
+            (topSpeedKmh ?: 0) == 0 && (movingSeconds ?: 0L) == 0L
+        ) {
+            return true
+        }
         if (points.size < 2) return true
         val xy = project(points)
         val spanX = xy.maxOf { it.first } - xy.minOf { it.first }
