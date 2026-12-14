@@ -109,6 +109,22 @@ class Prefs(context: Context) {
         get() = sp.getFloat(K_SCOOTER_VOLTS, 0f)
         set(v) = sp.edit().putFloat(K_SCOOTER_VOLTS, v).apply()
 
+    /** Soft daily cap on Google Maps SDK / Routes API uses to protect the free tier. */
+    var mapsDailyLimit: Int
+        get() = sp.getInt(K_MAPS_DAILY_LIMIT, 25).coerceIn(1, 500)
+        set(v) = sp.edit().putInt(K_MAPS_DAILY_LIMIT, v.coerceIn(1, 500)).apply()
+
+    /** How many Google Maps API uses (3D map loads + Routes calls) happened today. */
+    fun mapsApiUsedToday(today: String = java.time.LocalDate.now().toString()): Int =
+        if (sp.getString(K_MAPS_API_DATE, null) == today) sp.getInt(K_MAPS_API_COUNT, 0) else 0
+
+    /** Increments today's Google Maps API counter and returns the new total. */
+    fun recordMapsApiUse(today: String = java.time.LocalDate.now().toString()): Int {
+        val next = mapsApiUsedToday(today) + 1
+        sp.edit().putString(K_MAPS_API_DATE, today).putInt(K_MAPS_API_COUNT, next).apply()
+        return next
+    }
+
     /** Below this engine temperature (°C) the Ride tab says Warming Up; 0 for never. */
     var engineWarmC: Int
         get() = sp.getInt(K_ENGINE_WARM, 0)
@@ -443,6 +459,9 @@ class Prefs(context: Context) {
         private const val K_ENGINE_HOT = "engine_hot_c"
         private const val K_ENGINE_BAR_MODE = "engine_bar_mode"
         private const val K_SCOOTER_VOLTS = "scooter_battery_volts"
+        private const val K_MAPS_DAILY_LIMIT = "maps_daily_limit"
+        private const val K_MAPS_API_DATE = "maps_api_date"
+        private const val K_MAPS_API_COUNT = "maps_api_count"
         private const val K_ALERT_WARM = "alert_warmed_up_dash"
         private const val K_ALERT_HOT = "alert_overheat_dash"
         private const val K_GREETING_SECS = "greeting_seconds"
