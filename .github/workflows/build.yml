@@ -97,11 +97,11 @@ jobs:
             RANGE="${TAG}"
             HEADER="Changes"
           fi
-          # Commits for the test tools (Zuki Sim, Zuki Dash Sim, the test
+          # Commits for the test tools (Mayuresh Sim, Mayuresh Dash Sim, the test
           # script) and the release notes themselves go in their own
           # section, as "+" bullets: GitHub shows them, the app's What's
           # New only reads the "-" ones.
-          TOOLS='^(Zuki Sim|Zuki Dash Sim|Test |Release notes)'
+          TOOLS='^(Mayuresh Sim|Mayuresh Dash Sim|Test |Release notes)'
           git log --no-merges --reverse --pretty=tformat:'%s (%h)' "$RANGE" > commits.txt
           {
             echo "## ${HEADER}"
@@ -111,7 +111,7 @@ jobs:
               echo
               echo "### Test Tools"
               echo
-              echo "For testing without the bike. Not part of Zuki Nav."
+              echo "For testing without the bike. Not part of Mayuresh Nav."
               echo
               grep -E "$TOOLS" commits.txt | sed 's/^/+ /'
             fi

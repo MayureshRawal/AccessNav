@@ -8,7 +8,7 @@
 [![Build Status](https://img.shields.io/github/actions/workflow/status/MayureshRawal/AccessNav/build.yml?label=Build&style=for-the-badge)](https://github.com/MayureshRawal/AccessNav/actions/workflows/build.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-4ADE9A?style=for-the-badge)](LICENSE)
 
-*Personal, privacy-first fork of [Zuki_Nav](https://github.com/th4rv4/Zuki_Nav) tailored for **Suzuki Access (non-TFT) Ride Connect**.*  
+*Personal, privacy-first app ([AccessNav](https://github.com/MayureshRawal/AccessNav)) tailored for **Suzuki Access 125 ABS (non-TFT) Ride Connect**.*  
 *Unofficial and not affiliated with Suzuki. Don't use your phone while riding.*
 
 </div>
@@ -36,7 +36,7 @@ Instead of forcing you to use Suzuki's Mappls app, **Mayuresh Access ABS RC** co
 
 This build was specifically hardened so you never have to worry about who sees your notifications, OTPs, or rides:
 
-- **Zero SMS / OTP Access:** No `READ_SMS` or `RECEIVE_SMS` permissions exist. Inside [MapsNavListener.kt](app/src/main/java/com/th4rv4/zukinav/nav/MapsNavListener.kt), a strict package allowlist drops all SMS/MMS, banking, and unrelated notifications **before** reading any notification `extras` or message text.
+- **Zero SMS / OTP Access:** No `READ_SMS` or `RECEIVE_SMS` permissions exist. Inside [MapsNavListener.kt](app/src/main/java/com/mayureshraval/accessnav/nav/MapsNavListener.kt), a strict package allowlist drops all SMS/MMS, banking, and unrelated notifications **before** reading any notification `extras` or message text.
 - **No Analytics, No Ads, No Cloud Account:** Zero third-party tracking SDKs (`app/build.gradle.kts` uses pure Kotlin + Android SDK only). All trips, routes, fuel logs, service reminders, and backups stay on your phone.
 - **No Original Author Servers or Links:** Updates point exclusively to `MayureshRawal/AccessNav` (passed at build time via `BuildConfig.UPDATE_REPO`).
 - **Private Signing Key + Separate App ID:** Built with package ID `com.mayureshraval.accessnav` and signed by your own private keystore in GitHub Secrets, so no third-party APK can ever overwrite your app.
@@ -132,6 +132,6 @@ Inside the app on your phone, tap **Settings → Updates → Check For Updates**
 
 ## 🙏 Credits & License
 
-- Built on top of **[Zuki_Nav](https://github.com/th4rv4/Zuki_Nav)** by Atharva (`th4rv4`), including the reverse-engineered Suzuki Ride Connect BLE protocol ([docs/PROTOCOL.md](docs/PROTOCOL.md)).
+- Built for **Mayuresh Access ABS RC** ([MayureshRawal/AccessNav](https://github.com/MayureshRawal/AccessNav)), including the documented Suzuki Ride Connect BLE protocol ([docs/PROTOCOL.md](docs/PROTOCOL.md)).
 - Google Maps notification arrow matching follows [KTM-Nav-GEN3](https://github.com/Pavanayi1/KTM-Nav-GEN3).
 - Released under the **[MIT License](LICENSE)**.

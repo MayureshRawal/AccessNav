@@ -4,13 +4,13 @@
 #   START=<lat>,<lng> DEST=<lat>,<lng> bash dashsim/navtest.sh
 #
 # START is where the bike is "parked" (pick a spot on a road), DEST a place
-# 1 to 3 km away by road. Plan: Zuki Sim connects to Zuki Dash Sim, Maps is
+# 1 to 3 km away by road. Plan: Mayuresh Sim connects to Mayuresh Dash Sim, Maps is
 # told to navigate to DEST, the sim bike rides the road Maps should be using
 # (fetched from the free OSRM router), then turns off it so Maps has to
 # reroute, then rides the new road to DEST and stops there.
 #
 # Checks, in the Dash Sim's log: the nav frame says status 2 (rerouting) and,
-# at the end, status 5 (arrived); in Zuki Sim's log: "Arrived: holding the
+# at the end, status 5 (arrived); in Mayuresh Sim's log: "Arrived: holding the
 # destination screen". Needs the laptop online (OSRM), both phones on adb,
 # Google Maps signed in on the POCO with its location set to High Accuracy.
 # Result goes to navtest/<date-time>/. Send that folder's contents.
@@ -22,8 +22,8 @@
 POCO=${POCO:-559HI7JVXOFEWGJR}
 REALME=${REALME:-e362d4f9}
 SPEED=${SPEED:-40}
-SIM=com.th4rv4.zukinav.sim
-DASH=com.th4rv4.zukidashsim
+SIM=com.mayureshraval.accessnav.sim
+DASH=com.mayureshraval.accessdashsim
 [ -n "$START" ] && [ -n "$DEST" ] || { echo "Set START=lat,lng and DEST=lat,lng"; exit 1; }
 
 RUN=$(date +%Y%m%d-%H%M%S)
@@ -39,7 +39,7 @@ dash() {
 }
 sim() {
     local cmd=$1; shift
-    adb -s "$POCO" shell am broadcast -n $SIM/com.th4rv4.zukinav.sim.SimControl --es cmd "$cmd" "$@" > /dev/null 2>&1
+    adb -s "$POCO" shell am broadcast -n $SIM/com.mayureshraval.accessnav.sim.SimControl --es cmd "$cmd" "$@" > /dev/null 2>&1
 }
 state() { adb -s "$REALME" shell run-as $DASH cat files/state.txt 2>/dev/null | tr -d '\r'; }
 get() { state | sed -n "s/^$1=//p"; }
@@ -70,9 +70,9 @@ collect() {
     say "Collecting logs into $OUT"
     sleep 6
     # The logs keep earlier runs too: save the whole thing, but check only this run.
-    simlog > "$OUT/zuki-sim-log-full.txt"
+    simlog > "$OUT/mayuresh-sim-log-full.txt"
     dashlog > "$OUT/dash-sim-log-full.txt"
-    awk -v m="$RUN" 'index($0, m) {f=1} f' "$OUT/zuki-sim-log-full.txt" > "$OUT/zuki-sim-log.txt"
+    awk -v m="$RUN" 'index($0, m) {f=1} f' "$OUT/mayuresh-sim-log-full.txt" > "$OUT/mayuresh-sim-log.txt"
     awk -v m="$RUN" 'index($0, m) {f=1} f' "$OUT/dash-sim-log-full.txt" > "$OUT/dash-sim-log.txt"
     state > "$OUT/dash-sim-state.txt"
     adb -s "$POCO" shell dumpsys notification --noredact 2>/dev/null | grep -i -A8 "com.google.android.apps.maps" | head -60 > "$OUT/maps-notification.txt"
@@ -83,7 +83,7 @@ collect() {
     grep -q "<- Nav: .*status 1" "$OUT/dash-sim-log.txt"; chk $((! $?)) "the dash got a normal nav frame (status 1) from Maps"
     grep -q "<- Nav: .*status 2" "$OUT/dash-sim-log.txt"; chk $((! $?)) "re-routing reached the dash (status 2)"
     grep -q "<- Nav: .*status 5" "$OUT/dash-sim-log.txt"; chk $((! $?)) "arrival reached the dash (status 5)"
-    grep -q "Arrived: holding the destination screen" "$OUT/zuki-sim-log.txt"; chk $((! $?)) "Zuki Sim held the destination screen"
+    grep -q "Arrived: holding the destination screen" "$OUT/mayuresh-sim-log.txt"; chk $((! $?)) "Mayuresh Sim held the destination screen"
     grep -q "navigation ended" "$OUT/dash-sim-log.txt"; chk $((! $?)) "the dash was told navigation ended afterwards"
     say "Checks: $ok OK, $bad to look at"
     dash routeoff   # back on the loop, so the next test can ride
@@ -95,7 +95,7 @@ adb devices | grep -q "^$POCO[[:space:]]*device" || die "POCO ($POCO) not on adb
 adb devices | grep -q "^$REALME[[:space:]]*device" || die "Realme ($REALME) not on adb"
 adb -s "$POCO" shell appops set $SIM android:mock_location allow
 adb -s "$REALME" shell am start -n $DASH/.MainActivity > /dev/null
-adb -s "$POCO" shell am start -n $SIM/com.th4rv4.zukinav.ui.MainActivity > /dev/null
+adb -s "$POCO" shell am start -n $SIM/com.mayureshraval.accessnav.ui.MainActivity > /dev/null
 sleep 3
 dash routeoff
 say "Run $RUN: from $START to $DEST at $SPEED km/h"
@@ -109,10 +109,10 @@ say "  $(echo "$ROAD1" | tr '/' '\n' | wc -l) points"
 say "2. Connect, park the bike at START"
 dash timex 1; dash fuel 12; dash speed 0
 dash ignition off; sleep 3; dash ignition on; dash engine on
-wait_until 90 "connected" connected || die "Zuki Sim didn't connect"
+wait_until 90 "connected" connected || die "Mayuresh Sim didn't connect"
 STUB=$(awk -v a="${START%,*}" 'BEGIN{printf "%.5f", a+0.0001}'),${START#*,}
 dash route "${START}/${STUB}"   # a 10 m stub: just sets where the bike is
-sleep 8   # let Zuki Sim's mock GPS settle on START
+sleep 8   # let Mayuresh Sim's mock GPS settle on START
 
 say "3. Tell Maps to navigate to DEST"
 adb -s "$POCO" shell am start -a android.intent.action.VIEW -d "google.navigation:q=${DEST}&mode=d" com.google.android.apps.maps > /dev/null 2>&1
@@ -148,7 +148,7 @@ if ! wait_until 60 "Maps took its notification down" gone_maps; then
     # Maps takes the notification down the way it goes on arrival.
     say "  Maps still says Arriving: closing Maps to end the trip"
     adb -s "$POCO" shell am force-stop com.google.android.apps.maps
-    wait_until 20 "Zuki Sim saw the notification go" gone_maps || say "  no removal seen"
+    wait_until 20 "Mayuresh Sim saw the notification go" gone_maps || say "  no removal seen"
 fi
 sleep 10   # the dash holds the arrival screen for 7 s, then clears
 collect

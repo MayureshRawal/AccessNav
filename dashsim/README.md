@@ -1,22 +1,22 @@
-# Zuki Dash Sim
+# Mayuresh Dash Sim
 
-A spare phone pretending to be the Gixxer SF 250's dash, so Zuki Nav can be
-tested at home. It talks to **Zuki Sim**, a test build of Zuki Nav that
+A spare phone pretending to be the Gixxer SF 250's dash, so Mayuresh Nav can be
+tested at home. It talks to **Mayuresh Sim**, a test build of Mayuresh Nav that
 installs next to the real app and keeps its own settings, rides and log.
 
 ## Build
 
-    ./gradlew assembleSim              # Zuki Sim, for the main phone
-    ./gradlew :dashsim:assembleDebug   # Zuki Dash Sim, for the spare phone
+    ./gradlew assembleSim              # Mayuresh Sim, for the main phone
+    ./gradlew :dashsim:assembleDebug   # Mayuresh Dash Sim, for the spare phone
 
 ## Set up
 
-1. Install Zuki Dash Sim on the spare phone and open it. It renames that
+1. Install Mayuresh Dash Sim on the spare phone and open it. It renames that
    phone's Bluetooth to `SBM21SIMDASH`.
-2. Install Zuki Sim on the main phone.
-3. Developer options > Select mock location app > Zuki Sim, so the made-up
+2. Install Mayuresh Sim on the main phone.
+3. Developer options > Select mock location app > Mayuresh Sim, so the made-up
    ride's position is used as GPS.
-4. In Zuki Dash Sim press Ignition, then in Zuki Sim scan and pick
+4. In Mayuresh Dash Sim press Ignition, then in Mayuresh Sim scan and pick
    `SBM21SIMDASH`.
 
 ## Controls
@@ -36,8 +36,8 @@ after Ignition off, still moving at the last speed after Drop Link.
 
 ## Test script
 
-With both phones on adb and everything set up (paired, Zuki Dash Sim chosen
-in Zuki Sim):
+With both phones on adb and everything set up (paired, Mayuresh Dash Sim chosen
+in Mayuresh Sim):
 
     bash dashsim/simtest.sh        # the whole ride, about 6 minutes
     bash dashsim/simtest.sh 7      # from step 7 on
@@ -51,15 +51,15 @@ prints OK or CHECK for each, then a count.
 
 The adb controls can also be used by hand:
 
-    adb shell am broadcast -n com.th4rv4.zukidashsim/.DashControl --es cmd speed --es value 60
-    adb shell am broadcast -n com.th4rv4.zukinav.sim/com.th4rv4.zukinav.sim.SimControl \
+    adb shell am broadcast -n com.mayureshraval.accessdashsim/.DashControl --es cmd speed --es value 60
+    adb shell am broadcast -n com.mayureshraval.accessnav.sim/com.mayureshraval.accessnav.sim.SimControl \
         --es cmd call --es caller saved --es end missed --ei secs 15
 
-Zuki Dash Sim: `ignition on|off`, `engine on|off`, `speed <km/h>`,
+Mayuresh Dash Sim: `ignition on|off`, `engine on|off`, `speed <km/h>`,
 `timex 1|10|60`, `skip`, `drop`, `silent on|off`, `fuel <litres>`,
 `route <lat,lng/lat,lng/...>` (ride that road instead of the loop, and stop at its
 end) and `routeoff`.
-Zuki Sim: `call` (caller saved|unknown|cnap|whatsapp, end
+Mayuresh Sim: `call` (caller saved|unknown|cnap|whatsapp, end
 missed|answered|rejected, secs), `hangup`, `message` (from
 saved|unknown|group|own, app whatsapp|sms), `clear`, `parked` (value
 never|30|60|always, for calls|messages), `status`, and
@@ -69,4 +69,4 @@ never|30|60|always, for calls|messages), `status`, and
 Google Maps route with made-up GPS, turns off it to force a re-route, then
 arrives, and checks the dash got Rerouting and Arrived.
 
-Zuki Sim also has the same calls and messages under Settings › Fake Alerts.
+Mayuresh Sim also has the same calls and messages under Settings › Fake Alerts.

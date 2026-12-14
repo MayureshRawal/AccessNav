@@ -1,5 +1,5 @@
-// Zuki Dash Sim: runs on a spare phone and pretends to be the Gixxer SF 250's
-// dash, so Zuki Sim can be tested at home. Debug build only:
+// Mayuresh Dash Sim: runs on a spare phone and pretends to be the Gixxer SF 250's
+// dash, so Mayuresh Sim can be tested at home. Debug build only:
 //   ./gradlew :dashsim:assembleDebug
 plugins {
     id("com.android.application")
@@ -7,11 +7,11 @@ plugins {
 }
 
 android {
-    namespace = "com.th4rv4.zukidashsim"
+    namespace = "com.mayureshraval.accessdashsim"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.th4rv4.zukidashsim"
+        applicationId = "com.mayureshraval.accessdashsim"
         minSdk = 29
         targetSdk = 35
         versionCode = 1
@@ -28,7 +28,7 @@ android {
     }
 
     // Speaks the same frames as the app: share its protocol code.
-    sourceSets["main"].java.srcDir("../app/src/main/java/com/th4rv4/zukinav/protocol")
+    sourceSets["main"].java.srcDir("../app/src/main/java/com/mayureshraval/accessnav/protocol")
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

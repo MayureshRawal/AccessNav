@@ -2,19 +2,19 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Lets Zuki Sim be picked as the mock location app, for the made-up GPS from Zuki Dash Sim. -->
+    <!-- Lets Mayuresh Sim be picked as the mock location app, for the made-up GPS from Mayuresh Dash Sim. -->
     <uses-permission android:name="android.permission.ACCESS_MOCK_LOCATION"
         tools:ignore="MockLocation,ProtectedPermissions" />
 
     <application>
         <!-- Starts with the app and plugs the test hooks in. -->
         <provider
-            android:name="com.th4rv4.zukinav.sim.SimInit"
+            android:name="com.mayureshraval.accessnav.sim.SimInit"
             android:authorities="${applicationId}.siminit"
             android:exported="false" />
         <!-- The test script's controls over adb; only the shell may send them (DUMP). -->
         <receiver
-            android:name="com.th4rv4.zukinav.sim.SimControl"
+            android:name="com.mayureshraval.accessnav.sim.SimControl"
             android:exported="true"
             android:permission="android.permission.DUMP" />
     </application>

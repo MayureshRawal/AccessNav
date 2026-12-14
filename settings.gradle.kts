@@ -12,7 +12,7 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "ZukiNav"
+rootProject.name = "MayureshNav"
 include(":app")
-// Zuki Dash Sim: a spare phone pretending to be the dash, for testing at home.
+// Mayuresh Dash Sim: a spare phone pretending to be the dash, for testing at home.
 include(":dashsim")

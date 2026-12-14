@@ -22,7 +22,7 @@ val updateRepo: String = (project.findProperty("appRepo") as String?)?.takeIf { 
     ?: "local/AccessNav"
 
 android {
-    namespace = "com.th4rv4.zukinav"
+    namespace = "com.mayureshraval.accessnav"
     compileSdk = 36
 
     buildFeatures {
@@ -61,8 +61,8 @@ android {
     }
 
     buildTypes {
-        // "Zuki Sim": a test build of the same app, installed next to the real
-        // one, for testing against Zuki Dash Sim (a phone pretending to be the
+        // "Mayuresh Sim": a test build of the same app, installed next to the real
+        // one, for testing against Mayuresh Dash Sim (a phone pretending to be the
         // dash). Its own name, settings, rides and log. Built locally only:
         //   ./gradlew assembleSim
         create("sim") {
