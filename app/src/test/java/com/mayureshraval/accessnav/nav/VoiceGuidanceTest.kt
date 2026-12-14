@@ -1,6 +1,8 @@
 package com.mayureshraval.accessnav.nav
 
+import com.mayureshraval.accessnav.protocol.ClusterIcon
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class VoiceGuidanceTest {
@@ -23,5 +25,73 @@ class VoiceGuidanceTest {
             "Turn right onto Ghodbunder Road",
             VoiceGuidance.cleanInstruction("Turn  right onto Ghodbunder Rd"),
         )
+    }
+
+    private fun guidance(
+        step: Int = 0,
+        meters: Double = 450.0,
+        inst: String = "Turn left toward Waghbil Rd",
+        offRoute: Boolean = false,
+        arrived: Boolean = false,
+    ) = RouteNavigator.GuidanceState(
+        stepIndex = step,
+        icon = if (arrived) ClusterIcon.DESTINATION else ClusterIcon.TURN_LEFT,
+        metersToTurn = meters,
+        instruction = inst,
+        nextInstruction = null,
+        nextIcon = null,
+        remainingMeters = meters,
+        remainingSeconds = 60,
+        offRoute = offRoute,
+        arrived = arrived,
+    )
+
+    @Test fun muteModeNeverSpeaks() {
+        val p = VoiceGuidance.VoicePlanner(VoiceGuidance.MODE_MUTE)
+        assertNull(p.onNavigationStarted("Thane Station", guidance(meters = 450.0)))
+        assertNull(p.onGuidanceUpdate(guidance(meters = 240.0), "Thane Station", 1_000L))
+        assertNull(p.onGuidanceUpdate(guidance(meters = 60.0), "Thane Station", 2_000L))
+        assertNull(p.onGuidanceUpdate(guidance(offRoute = true), "Thane Station", 3_000L))
+        assertNull(p.onGuidanceUpdate(guidance(arrived = true), "Thane Station", 4_000L))
+    }
+
+    @Test fun alertsOnlySpeaksFinalTurnRerouteAndArrival() {
+        val p = VoiceGuidance.VoicePlanner(VoiceGuidance.MODE_ALERTS_ONLY)
+        assertNull(p.onNavigationStarted("Thane Station", guidance(meters = 450.0)))
+        // Approach band (> 85m) stays silent in Alerts Only
+        assertNull(p.onGuidanceUpdate(guidance(meters = 240.0), "Thane Station", 1_000L))
+        // Final band (<= 85m) speaks
+        assertEquals("Turn left toward Waghbil Road", p.onGuidanceUpdate(guidance(meters = 70.0), "Thane Station", 2_000L))
+        // No duplicate within same band
+        assertNull(p.onGuidanceUpdate(guidance(meters = 40.0), "Thane Station", 3_000L))
+        // Rerouting alert with 18s cooldown
+        assertEquals("Rerouting", p.onGuidanceUpdate(guidance(offRoute = true), "Thane Station", 10_000L))
+        assertNull(p.onGuidanceUpdate(guidance(offRoute = true), "Thane Station", 20_000L))
+        assertEquals("Rerouting", p.onGuidanceUpdate(guidance(offRoute = true), "Thane Station", 30_000L))
+        // Arrival spoken once
+        assertEquals("You have arrived at Thane Station.", p.onGuidanceUpdate(guidance(arrived = true), "Thane Station", 35_000L))
+        assertNull(p.onGuidanceUpdate(guidance(arrived = true), "Thane Station", 36_000L))
+    }
+
+    @Test fun allTurnsSpeaksStartApproachAndFinalTurn() {
+        val p = VoiceGuidance.VoicePlanner(VoiceGuidance.MODE_ALL_TURNS)
+        assertEquals(
+            "Starting two wheeler navigation to Thane Station. In 450 meters, Turn left toward Waghbil Road",
+            p.onNavigationStarted("Thane Station", guidance(meters = 450.0)),
+        )
+        assertEquals(
+            "In 220 meters, Turn left toward Waghbil Road",
+            p.onGuidanceUpdate(guidance(meters = 220.0), "Thane Station", 1_000L),
+        )
+        assertEquals(
+            "Turn left toward Waghbil Road",
+            p.onGuidanceUpdate(guidance(meters = 65.0), "Thane Station", 2_000L),
+        )
+    }
+
+    @Test fun modeLabelFormatsAllModes() {
+        assertEquals("Mute", VoiceGuidance.modeLabel(VoiceGuidance.MODE_MUTE))
+        assertEquals("Alerts", VoiceGuidance.modeLabel(VoiceGuidance.MODE_ALERTS_ONLY))
+        assertEquals("All", VoiceGuidance.modeLabel(VoiceGuidance.MODE_ALL_TURNS))
     }
 }

@@ -1,7 +1,9 @@
 package com.mayureshraval.accessnav.ui
 
 import com.mayureshraval.accessnav.protocol.ClusterIcon
+import com.mayureshraval.accessnav.util.Prefs
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -37,5 +39,30 @@ class TurnArtAndMapsTest {
         assertEquals(-120.2, pts[0].longitude, 0.001)
         assertEquals(43.252, pts[2].latitude, 0.001)
         assertEquals(-126.453, pts[2].longitude, 0.001)
+    }
+
+    @Test fun formatsCompactEtaLineCleanly() {
+        assertEquals(
+            "24 min · 8.5 km · ETA 9:30 PM",
+            MapsScreen.formatCompactEtaLine(24 * 60, 8500.0, "9:30 PM"),
+        )
+        assertEquals(
+            "2h 29m · 89.0 km · ETA 11:45 PM",
+            MapsScreen.formatCompactEtaLine((2 * 60 + 29) * 60, 89_000.0, "11:45 PM"),
+        )
+        assertEquals(
+            "350 m · ETA 6:10 PM",
+            MapsScreen.formatCompactEtaLine(null, 350.0, "6:10 PM"),
+        )
+        assertNull(MapsScreen.formatCompactEtaLine(null, null, null))
+    }
+
+    @Test fun normalizesCompassHeadingAndVoiceIcons() {
+        assertEquals(0f, MapsScreen.normalizeHeadingDeg(360f), 0.001f)
+        assertEquals(270f, MapsScreen.normalizeHeadingDeg(-90f), 0.001f)
+        assertEquals(0f, MapsScreen.normalizeHeadingDeg(Float.NaN), 0.001f)
+        assertEquals("🔇", MapsScreen.voiceModeShortIcon(Prefs.VOICE_MUTE))
+        assertEquals("🔔", MapsScreen.voiceModeShortIcon(Prefs.VOICE_ALERTS))
+        assertEquals("🔊", MapsScreen.voiceModeShortIcon(Prefs.VOICE_ALL))
     }
 }

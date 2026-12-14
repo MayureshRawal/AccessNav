@@ -410,10 +410,35 @@ class Prefs(context: Context) {
         get() = CodeMarks.decode(sp.getString(K_CODE_MARKS, null))
         set(v) = sp.edit().putString(K_CODE_MARKS, v.encode()).apply()
 
+    /**
+     * Voice guidance mode during turn-by-turn navigation:
+     * [VOICE_MUTE] (0), [VOICE_ALERTS] (1) or [VOICE_ALL] (2).
+     * Migrates cleanly from legacy [navVoice] boolean.
+     */
+    var voiceMode: Int
+        get() = if (sp.contains(K_VOICE_MODE)) {
+            sp.getInt(K_VOICE_MODE, VOICE_ALL).coerceIn(VOICE_MUTE, VOICE_ALL)
+        } else {
+            if (sp.getBoolean(K_NAV_VOICE, true)) VOICE_ALL else VOICE_MUTE
+        }
+        set(v) {
+            val clamped = v.coerceIn(VOICE_MUTE, VOICE_ALL)
+            sp.edit()
+                .putInt(K_VOICE_MODE, clamped)
+                .putBoolean(K_NAV_VOICE, clamped != VOICE_MUTE)
+                .apply()
+        }
+
     /** Speak turn-by-turn voice instructions during in-app 3D navigation. */
     var navVoice: Boolean
-        get() = sp.getBoolean(K_NAV_VOICE, true)
-        set(v) = sp.edit().putBoolean(K_NAV_VOICE, v).apply()
+        get() = voiceMode != VOICE_MUTE
+        set(v) {
+            voiceMode = if (v) {
+                if (voiceMode == VOICE_MUTE) VOICE_ALL else voiceMode
+            } else {
+                VOICE_MUTE
+            }
+        }
 
     /** Show compact music playback bar on Maps & Ride screens. */
     var showMusicBar: Boolean
@@ -516,6 +541,10 @@ class Prefs(context: Context) {
         private const val K_UPDATE_LAST = "update_last_check"
         private const val K_MSGS = "message_alerts"
         private const val K_NAV_VOICE = "nav_voice"
+        private const val K_VOICE_MODE = "nav_voice_mode"
+        const val VOICE_MUTE = 0
+        const val VOICE_ALERTS = 1
+        const val VOICE_ALL = 2
         private const val K_SHOW_MUSIC_BAR = "show_music_bar"
     }
 }

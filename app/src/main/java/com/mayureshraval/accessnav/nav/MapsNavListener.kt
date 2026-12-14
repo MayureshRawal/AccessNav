@@ -39,6 +39,7 @@ class MapsNavListener : NotificationListenerService() {
     // keep showing the last ETA / remaining distance instead of zeros.
     private var lastEta: LocalTime? = null
     private var lastRemaining: Double? = null
+    private var lastRemainingSeconds: Int? = null
     /** Same arrow bitmap -> same answer; Maps reposts the notification every second or so. */
     private val arrowCache = HashMap<Int, ClusterIcon>()
     private var lastLogLine: String? = null
@@ -85,6 +86,11 @@ class MapsNavListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
         AppLog.d("Maps", "Notification access active")
+        refreshActiveGuidance()
+    }
+
+    /** Re-reads currently posted Google Maps navigation notifications and publishes to [NavRepository]. */
+    fun refreshActiveGuidance() {
         try {
             val guidance = activeNotifications?.filter { isMapsGuidance(it) }.orEmpty()
             guidance.forEach { handle(it) }
@@ -131,6 +137,7 @@ class MapsNavListener : NotificationListenerService() {
             RouteWatch.onRemoved(this)
             lastEta = null
             lastRemaining = null
+            lastRemainingSeconds = null
             lastIcon = null
             if (arrived) {
                 // Maps pulls its notification the moment you arrive, so the
@@ -145,6 +152,8 @@ class MapsNavListener : NotificationListenerService() {
                         remainingMeters = 0.0,
                         eta = null,
                         status = SuzukiFrames.NavStatus.ARRIVED,
+                        fromExternalGoogleMaps = true,
+                        remainingSeconds = 0,
                     ),
                 )
                 NavRepository.scheduleEnd(ARRIVAL_HOLD_MS)
@@ -406,11 +415,12 @@ class MapsNavListener : NotificationListenerService() {
         val e = sbn.notification.extras
         val title = e.getCharSequence(Notification.EXTRA_TITLE)?.toString()
         val text = e.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+            ?: e.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
         val sub = e.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()
+            ?: e.getCharSequence(Notification.EXTRA_INFO_TEXT)?.toString()
         val critical = e.getCharSequence(EXTRA_SHORT_CRITICAL_TEXT)?.toString()
         val lht = prefs.leftHandTraffic
 
-        RouteWatch.onPosted(this, title)
         val parsed = NavText.parse(title, text, sub, critical, LocalTime.now(), lht)
         logExtrasIfNew(e)
 
@@ -422,6 +432,14 @@ class MapsNavListener : NotificationListenerService() {
         )
         val toTurn = parsed.metersToTurn ?: barToTurn
         val remaining = parsed.remainingMeters ?: barRemaining
+        val remSeconds = parseDurationSeconds(sub)
+        if (sbn.notification.category != Notification.CATEGORY_NAVIGATION &&
+            toTurn == null && remaining == null && parsed.eta == null &&
+            parsed.textIcon == null && !parsed.rerouting && remSeconds == null
+        ) {
+            return
+        }
+        RouteWatch.onPosted(this, title)
 
         var source = "none"
         var icon: ClusterIcon? = null
@@ -468,6 +486,7 @@ class MapsNavListener : NotificationListenerService() {
             AppLog.d("Maps", logLine)
             lastLogLine = logLine
         }
+        val destHint = extractDestinationHint(title, text)
         NavRepository.update(
             NavSnapshot(
                 icon = icon,
@@ -480,8 +499,30 @@ class MapsNavListener : NotificationListenerService() {
                 // the final approach too, so ARRIVED is set only on real
                 // arrival, below in onNotificationRemoved.
                 status = if (parsed.rerouting) SuzukiFrames.NavStatus.REROUTING else SuzukiFrames.NavStatus.OK,
+                fromExternalGoogleMaps = true,
+                destinationHint = destHint,
+                remainingSeconds = (remSeconds ?: lastRemainingSeconds).also { lastRemainingSeconds = it },
             ),
         )
+    }
+
+    private fun parseDurationSeconds(sub: String?): Int? {
+        if (sub.isNullOrBlank()) return null
+        val hours = DURATION_HOURS.find(sub)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val mins = DURATION_MINS.find(sub)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        if (hours == 0 && mins == 0) return null
+        return (hours * 3600) + (mins * 60)
+    }
+
+    private fun extractDestinationHint(title: String?, text: String?): String? {
+        for (candidate in listOfNotNull(title, text)) {
+            val m = ARRIVING_AT.find(candidate.trim())
+            if (m != null) {
+                val place = m.groupValues[1].trim()
+                if (place.isNotEmpty()) return place
+            }
+        }
+        return null
     }
 
     private var lastExtrasKeys: Set<String> = emptySet()
@@ -558,6 +599,11 @@ class MapsNavListener : NotificationListenerService() {
         @Volatile var instance: MapsNavListener? = null
             private set
 
+        /** Safe trigger from UI resume to pull any active Google Maps guidance notification immediately. */
+        fun refreshActive() {
+            instance?.let { l -> l.main.post { l.refreshActiveGuidance() } }
+        }
+
         /** Notification.Builder.setShortCriticalText (Android 16). */
         const val EXTRA_SHORT_CRITICAL_TEXT = "android.shortCriticalText"
 
@@ -573,5 +619,8 @@ class MapsNavListener : NotificationListenerService() {
         /** Notification.CallStyle's Decline button. */
         const val EXTRA_DECLINE_INTENT = "android.declineIntent"
         private val DECLINE_WORDS = Regex("""(?i)\b(decline|reject|dismiss)\b|अस्वीकार|रिजेक्ट""")
+        private val DURATION_HOURS = Regex("""(\d+)\s*(?:hr|hrs|hour|hours|h)\b""", RegexOption.IGNORE_CASE)
+        private val DURATION_MINS = Regex("""(\d+)\s*(?:min|mins|minute|minutes)\b""", RegexOption.IGNORE_CASE)
+        private val ARRIVING_AT = Regex("""^arriving\s+at\s+(.+)$""", RegexOption.IGNORE_CASE)
     }
 }

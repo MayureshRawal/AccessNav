@@ -127,22 +127,26 @@ object RouteNavigator {
 
         val bannerIcon: ClusterIcon
         val bannerInstruction: String
-        val nextBannerInst: String?
-        val nextBannerIcon: ClusterIcon?
+        val rawNextInst: String?
+        val rawNextIcon: ClusterIcon?
 
         if (upcoming != null) {
             bannerIcon = mapManeuverToIcon(upcoming.maneuver, upcoming.instruction, leftHandTraffic)
             bannerInstruction = upcoming.instruction.ifBlank { bannerIcon.label }
-            nextBannerIcon = thenStep?.let { mapManeuverToIcon(it.maneuver, it.instruction, leftHandTraffic) }
-            nextBannerInst = thenStep?.instruction?.takeIf { it.isNotBlank() }
+            rawNextIcon = thenStep?.let { mapManeuverToIcon(it.maneuver, it.instruction, leftHandTraffic) }
+            rawNextInst = thenStep?.instruction?.takeIf { it.isNotBlank() }
         } else {
             val rawLast = currentStep.instruction.ifBlank { "Arrive at $destLabel" }
             val lastIcon = mapManeuverToIcon(currentStep.maneuver, rawLast, leftHandTraffic)
             bannerIcon = if (lastIcon == ClusterIcon.STRAIGHT && distLeftInStep < 250.0) ClusterIcon.DESTINATION else lastIcon
             bannerInstruction = rawLast
-            nextBannerIcon = ClusterIcon.DESTINATION
-            nextBannerInst = "Destination: $destLabel"
+            rawNextIcon = ClusterIcon.DESTINATION
+            rawNextInst = "Destination: $destLabel"
         }
+
+        val suppressNext = sameInstruction(bannerInstruction, rawNextInst)
+        val nextBannerInst = if (suppressNext) null else rawNextInst
+        val nextBannerIcon = if (suppressNext) null else rawNextIcon
 
         return GuidanceState(
             stepIndex = bestIdx,
@@ -156,6 +160,13 @@ object RouteNavigator {
             offRoute = bestDist > OFF_ROUTE_M,
             arrived = false,
         )
+    }
+
+    private fun sameInstruction(a: String, b: String?): Boolean {
+        if (b.isNullOrBlank()) return true
+        val normA = a.replace(Regex("""\s+"""), " ").trim()
+        val normB = b.replace(Regex("""\s+"""), " ").trim()
+        return normA.equals(normB, ignoreCase = true)
     }
 
     fun mapManeuverToIcon(maneuver: String, instruction: String, leftHandTraffic: Boolean = true): ClusterIcon {

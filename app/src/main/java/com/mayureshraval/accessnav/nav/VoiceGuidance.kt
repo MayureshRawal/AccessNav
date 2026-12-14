@@ -22,15 +22,36 @@ class VoiceGuidance(context: Context) {
     private var pendingUtterance: String? = null
     private var focusReq: AudioFocusRequest? = null
 
-    private var lastSpokenKey: String = ""
-    private var lastMilestoneBand: Int = -1
-    private var lastSpokenRerouteAt: Long = 0L
+    private val planner = VoicePlanner()
 
-    var enabled: Boolean = true
+    /** Google-Maps-style 3-mode voice guidance: [MODE_MUTE], [MODE_ALERTS_ONLY], [MODE_ALL_TURNS]. */
+    var mode: Int
+        get() = planner.mode
         set(value) {
-            field = value
-            if (!value) stopSpeaking()
+            val clamped = value.coerceIn(MODE_MUTE, MODE_ALL_TURNS)
+            planner.mode = clamped
+            if (clamped == MODE_MUTE) stopSpeaking()
         }
+
+    var enabled: Boolean
+        get() = mode != MODE_MUTE
+        set(value) {
+            mode = if (value) {
+                if (mode == MODE_MUTE) MODE_ALL_TURNS else mode
+            } else {
+                MODE_MUTE
+            }
+        }
+
+    /** Cycles through All Turns -> Alerts Only -> Mute -> All Turns and returns the new mode. */
+    fun cycleMode(): Int {
+        mode = when (mode) {
+            MODE_ALL_TURNS -> MODE_ALERTS_ONLY
+            MODE_ALERTS_ONLY -> MODE_MUTE
+            else -> MODE_ALL_TURNS
+        }
+        return mode
+    }
 
     private val navAttributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
@@ -66,67 +87,17 @@ class VoiceGuidance(context: Context) {
     }
 
     fun reset() {
-        lastSpokenKey = ""
-        lastMilestoneBand = -1
-        lastSpokenRerouteAt = 0L
+        planner.reset()
         stopSpeaking()
     }
 
     fun onNavigationStarted(destLabel: String, firstGuidance: RouteNavigator.GuidanceState?) {
-        reset()
-        if (!enabled) return
-        val firstPart = if (firstGuidance != null && !firstGuidance.arrived) {
-            val d = formatSpokenDistance(firstGuidance.metersToTurn)
-            " In $d, ${cleanInstruction(firstGuidance.instruction)}"
-        } else ""
-        if (firstGuidance != null) {
-            lastSpokenKey = "${firstGuidance.stepIndex}|${firstGuidance.instruction}"
-            lastMilestoneBand = distanceBand(firstGuidance.metersToTurn)
-        }
-        speak("Starting two wheeler navigation to $destLabel.$firstPart")
+        stopSpeaking()
+        planner.onNavigationStarted(destLabel, firstGuidance)?.let { speak(it) }
     }
 
     fun onGuidanceUpdate(state: RouteNavigator.GuidanceState, destLabel: String) {
-        if (!enabled) return
-        if (state.arrived) {
-            val key = "arrived|$destLabel"
-            if (lastSpokenKey != key) {
-                lastSpokenKey = key
-                speak("You have arrived at $destLabel.")
-            }
-            return
-        }
-        if (state.offRoute) {
-            val now = System.currentTimeMillis()
-            if (now - lastSpokenRerouteAt >= 18_000L) {
-                lastSpokenRerouteAt = now
-                speak("Rerouting")
-            }
-            return
-        }
-        val key = "${state.stepIndex}|${state.instruction}"
-        val band = distanceBand(state.metersToTurn)
-        if (key != lastSpokenKey) {
-            lastSpokenKey = key
-            lastMilestoneBand = band
-            val inst = cleanInstruction(state.instruction)
-            val line = if (state.metersToTurn <= 85.0) {
-                inst
-            } else {
-                "In ${formatSpokenDistance(state.metersToTurn)}, $inst"
-            }
-            speak(line)
-            return
-        }
-        // Within the same step, give one approach warning (<= 300 m) and one final call (<= 85 m).
-        if (band > lastMilestoneBand) {
-            lastMilestoneBand = band
-            val inst = cleanInstruction(state.instruction)
-            when (band) {
-                1 -> speak("In ${formatSpokenDistance(state.metersToTurn)}, $inst")
-                2 -> speak(inst)
-            }
-        }
+        planner.onGuidanceUpdate(state, destLabel, System.currentTimeMillis())?.let { speak(it) }
     }
 
     fun shutdown() {
@@ -143,7 +114,7 @@ class VoiceGuidance(context: Context) {
     }
 
     private fun speak(text: String) {
-        if (!enabled || text.isBlank()) return
+        if (mode == MODE_MUTE || text.isBlank()) return
         initIfNeeded()
         if (!ready) {
             pendingUtterance = text
@@ -173,7 +144,107 @@ class VoiceGuidance(context: Context) {
         runCatching { am.abandonAudioFocusRequest(req) }
     }
 
+    /** Pure-JVM speech planner for all 3 voice modes so unit tests can verify prompts without Android TTS. */
+    internal class VoicePlanner(initialMode: Int = MODE_ALL_TURNS) {
+        var mode: Int = initialMode.coerceIn(MODE_MUTE, MODE_ALL_TURNS)
+            set(value) {
+                field = value.coerceIn(MODE_MUTE, MODE_ALL_TURNS)
+            }
+
+        private var lastSpokenKey: String = ""
+        private var lastMilestoneBand: Int = -1
+        private var lastSpokenRerouteAt: Long = 0L
+
+        fun reset() {
+            lastSpokenKey = ""
+            lastMilestoneBand = -1
+            lastSpokenRerouteAt = 0L
+        }
+
+        fun onNavigationStarted(destLabel: String, firstGuidance: RouteNavigator.GuidanceState?): String? {
+            reset()
+            if (mode == MODE_MUTE) return null
+            if (mode == MODE_ALERTS_ONLY) {
+                if (firstGuidance != null && !firstGuidance.arrived) {
+                    lastSpokenKey = "${firstGuidance.stepIndex}|${firstGuidance.instruction}"
+                    lastMilestoneBand = minOf(distanceBand(firstGuidance.metersToTurn), 1)
+                }
+                return null
+            }
+            val firstPart = if (firstGuidance != null && !firstGuidance.arrived) {
+                val band = distanceBand(firstGuidance.metersToTurn)
+                lastSpokenKey = "${firstGuidance.stepIndex}|${firstGuidance.instruction}"
+                lastMilestoneBand = band
+                val inst = cleanInstruction(firstGuidance.instruction)
+                if (band == 2) " $inst" else " In ${formatSpokenDistance(firstGuidance.metersToTurn)}, $inst"
+            } else {
+                ""
+            }
+            return "Starting two wheeler navigation to $destLabel.$firstPart"
+        }
+
+        fun onGuidanceUpdate(
+            state: RouteNavigator.GuidanceState,
+            destLabel: String,
+            nowMs: Long = System.currentTimeMillis(),
+        ): String? {
+            if (mode == MODE_MUTE) return null
+            if (state.arrived) {
+                val key = "arrived|$destLabel"
+                if (lastSpokenKey != key) {
+                    lastSpokenKey = key
+                    return "You have arrived at $destLabel."
+                }
+                return null
+            }
+            if (state.offRoute) {
+                if (lastSpokenRerouteAt == 0L || nowMs - lastSpokenRerouteAt >= REROUTE_COOLDOWN_MS) {
+                    lastSpokenRerouteAt = nowMs
+                    return "Rerouting"
+                }
+                return null
+            }
+            val key = "${state.stepIndex}|${state.instruction}"
+            val band = distanceBand(state.metersToTurn)
+            val inst = cleanInstruction(state.instruction)
+            if (key != lastSpokenKey) {
+                lastSpokenKey = key
+                lastMilestoneBand = band
+                return when (mode) {
+                    MODE_ALERTS_ONLY -> if (band == 2) inst else null
+                    MODE_ALL_TURNS -> if (band == 2) inst else "In ${formatSpokenDistance(state.metersToTurn)}, $inst"
+                    else -> null
+                }
+            }
+            if (band > lastMilestoneBand) {
+                lastMilestoneBand = band
+                return when (mode) {
+                    MODE_ALERTS_ONLY -> if (band == 2) inst else null
+                    MODE_ALL_TURNS -> when (band) {
+                        1 -> "In ${formatSpokenDistance(state.metersToTurn)}, $inst"
+                        2 -> inst
+                        else -> null
+                    }
+                    else -> null
+                }
+            }
+            return null
+        }
+    }
+
     companion object {
+        const val MODE_MUTE = 0
+        const val MODE_ALERTS_ONLY = 1
+        const val MODE_ALL_TURNS = 2
+
+        private const val REROUTE_COOLDOWN_MS = 18_000L
+
+        fun modeLabel(mode: Int): String = when (mode) {
+            MODE_MUTE -> "Mute"
+            MODE_ALERTS_ONLY -> "Alerts"
+            else -> "All"
+        }
+
         /** Bands: 0 (>300m), 1 (86..300m approach), 2 (<=85m final turn call). */
         internal fun distanceBand(meters: Double): Int = when {
             meters <= 85.0 -> 2

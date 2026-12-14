@@ -5,6 +5,9 @@ import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -22,7 +25,9 @@ import android.text.TextWatcher
 import android.text.format.DateFormat
 import android.transition.TransitionManager
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -38,6 +43,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.mayureshraval.accessnav.media.MusicControl
+import com.mayureshraval.accessnav.nav.MapsNavListener
 import com.mayureshraval.accessnav.nav.NavRepository
 import com.mayureshraval.accessnav.nav.NavSnapshot
 import com.mayureshraval.accessnav.nav.RouteNavigator
@@ -46,6 +52,7 @@ import com.mayureshraval.accessnav.protocol.ClusterIcon
 import com.mayureshraval.accessnav.protocol.SuzukiFrames
 import com.mayureshraval.accessnav.service.DashService
 import com.mayureshraval.accessnav.trips.Parking
+import com.mayureshraval.accessnav.util.Prefs
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -110,8 +117,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var navActive = false
     private var externalNavSnap: NavSnapshot? = null
     private var pinDropMode = false
-    private var hudCollapsed = false
-    private var extrasExpanded = false
+    private var sheetExpanded = true
+    private var satelliteOn = false
+    private var northUpLocked = false
+    private var mapHeadingDeg = 0f
+    private var voicePopupOpen = false
     private var currentStepIdx = 0
     private var lastGuidance: RouteNavigator.GuidanceState? = null
     private var lastRerouteAtMs = 0L
@@ -121,6 +131,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var trafficOn = false
     private var listening = false
     private var compassListening = false
+    private var screenVisible = false
     private var searchGen = 0
     private var suggestGen = 0
     private var suppressSearchWatch = false
@@ -130,7 +141,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val uiHandler = Handler(Looper.getMainLooper())
     private var suggestRunnable: Runnable? = null
 
-    private val voice = VoiceGuidance(host).apply { enabled = prefs.navVoice }
+    private val voice = VoiceGuidance(host).apply { mode = prefs.voiceMode }
     private val rotMatrix = FloatArray(9)
     private val orientationAngles = FloatArray(3)
     private val compassListener = object : SensorEventListener {
@@ -167,7 +178,19 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private val locationListener = LocationListener { loc -> onGpsLocation(loc) }
     private val navListener: (NavSnapshot?) -> Unit = { snap ->
-        if (!navActive) syncWithExternalNav(snap)
+        if (snap != null && snap.fromExternalGoogleMaps && navActive && NavRepository.shouldYieldInAppToExternal()) {
+            yieldInAppToExternalNav(snap)
+        } else if (!navActive) {
+            syncWithExternalNav(snap?.takeIf { it.fromExternalGoogleMaps })
+        }
+        refreshMinimal()
+    }
+    private val externalNavListener: (NavSnapshot?) -> Unit = { snap ->
+        if (snap != null && navActive && NavRepository.shouldYieldInAppToExternal()) {
+            yieldInAppToExternalNav(snap)
+        } else if (!navActive) {
+            syncWithExternalNav(snap)
+        }
         refreshMinimal()
     }
     private val dashListener: () -> Unit = {
@@ -231,27 +254,34 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val pinOverlay: FrameLayout
     private val pinBanner: LinearLayout
     private val permissionBanner: LinearLayout
-    private val controlsMoreBtn: TextView
-    private val controlsExtrasBox: LinearLayout
+    private val rightControlsCol: LinearLayout
+    private val compassBtn: CompassButtonView
+    private val voiceCircleBtn: TextView
+    private val voicePopupStrip: LinearLayout
+    private val voicePopupButtons: List<Pair<Int, TextView>>
+    private val satelliteCircleBtn: LayersButtonView
+    private val musicCircleBtn: TextView
+    private val recenterPill: TextView
     private val minimalToggleBtn: TextView
     private val tiltBtn: TextView
-    private val trafficBtn: TextView
     private val followBtn: TextView
-    private val voiceBtn: TextView
-    private val musicBtn: TextView
-    private val musicStrip = MusicControl.Strip(ui, floatingOverlay = true)
+    private val trafficBtn: TextView
+    private val satelliteBtn: TextView
+    private val externalMapsBtn: TextView
+    private val voiceDrawerButtons: List<Pair<Int, TextView>>
+    private val musicStrip = MusicControl.Strip(ui, floatingOverlay = false)
 
+    private val bottomSheet: SheetContainerLayout
+    private val sheetHandleBar: View
+    private val sheetDrawerContent: LinearLayout
     private val badgeText: TextView
-    private val collapseCardBtn: TextView
-    private val quickChipsRow: LinearLayout
     private val riderHeaderRow: LinearLayout
-    private val riderActionsRow: LinearLayout
     private val etaTitle: TextView
+    private val peekSubText: TextView
     private val metaText: TextView
     private val speedChip: TextView
     private val fixKeyBtn: TextView
     private val clearBtn: TextView
-    private val externalMapsBtn: TextView
     private val dashNavBtn: TextView
 
     override val view: View
@@ -369,6 +399,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 ui.vstack(3, navStatusBadge, navDistText, navInstrText, navThenText),
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
             )
+            addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                if (visibility == View.VISIBLE && (navActive || externalNavSnap != null)) {
+                    rightControlsCol.post {
+                        if (navActive || externalNavSnap != null) updateRightControlsTopMargin(true)
+                    }
+                }
+            }
         }
 
         searchInput = EditText(ui.ctx).apply {
@@ -413,6 +450,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             }
         }
         pinBtn = ui.text("📍 Pin", 12f, Palette.TEXT, Ui.Weight.BOLD).apply {
+            isSingleLine = true
+            maxLines = 1
             setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10))
             background = ui.pressable(Palette.INSET, 14, Palette.BORDER)
             isClickable = true
@@ -425,6 +464,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             }
         }
         goBtn = ui.text("Go", 13f, Palette.ON_ACCENT, Ui.Weight.BOLD).apply {
+            isSingleLine = true
+            maxLines = 1
             setPadding(ui.dp(16), ui.dp(10), ui.dp(16), ui.dp(10))
             background = ui.accentPressable(14)
             isClickable = true
@@ -514,67 +555,176 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             addView(grantLocBtn)
         }
 
-        fun pill(label: String, onClick: () -> Unit): TextView = ui.text(label, 12f, Palette.TEXT, Ui.Weight.BOLD).apply {
+        fun compactPill(label: String, onClick: () -> Unit): TextView = ui.text(label, 12f, Palette.TEXT, Ui.Weight.BOLD).apply {
             gravity = Gravity.CENTER
-            setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8))
-            background = ui.rounded(withAlpha(Palette.SHEET, 0xEE), 16, Palette.BORDER)
-            elevation = ui.dp(3).toFloat()
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { onClick() }
-        }
-        fun compactPill(label: String, onClick: () -> Unit): TextView = ui.text(label, 11f, Palette.TEXT, Ui.Weight.BOLD).apply {
-            gravity = Gravity.CENTER
-            setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6))
+            isSingleLine = true
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            minimumHeight = ui.dp(38)
+            setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8))
             background = ui.rounded(Palette.INSET, 12, Palette.BORDER)
             isClickable = true
             isFocusable = true
             setOnClickListener { onClick() }
         }
+        fun circleTextBtn(glyph: String, desc: String, onClick: () -> Unit): TextView = ui.text(glyph, 17f, Palette.TEXT, Ui.Weight.BOLD).apply {
+            gravity = Gravity.CENTER
+            isSingleLine = true
+            maxLines = 1
+            contentDescription = desc
+            background = ui.rounded(withAlpha(Palette.SHEET, 0xF2), 22, Palette.BORDER)
+            elevation = ui.dp(4).toFloat()
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+        }
+
+        // Right-edge circular floating controls (never wrap vertically)
+        compassBtn = CompassButtonView(ui.ctx, ui::dp).apply {
+            elevation = ui.dp(4).toFloat()
+            contentDescription = "Compass: toggle North-up or follow bearing"
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { toggleCompassMode() }
+        }
+
+        val voiceModes = listOf(
+            Prefs.VOICE_MUTE to "🔇 Mute",
+            Prefs.VOICE_ALERTS to "🔔 Alerts",
+            Prefs.VOICE_ALL to "🔊 All",
+        )
+        voicePopupButtons = voiceModes.map { (modeVal, label) ->
+            val btn = ui.text(label, 12f, Palette.TEXT, Ui.Weight.BOLD).apply {
+                gravity = Gravity.CENTER
+                isSingleLine = true
+                maxLines = 1
+                setPadding(ui.dp(10), ui.dp(7), ui.dp(10), ui.dp(7))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { selectVoiceMode(modeVal, closePopup = true) }
+            }
+            modeVal to btn
+        }
+        voicePopupStrip = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = ui.rounded(withAlpha(Palette.SHEET, 0xF5), 22, Palette.BORDER)
+            elevation = ui.dp(5).toFloat()
+            setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4))
+            visibility = View.GONE
+            voicePopupButtons.forEachIndexed { idx, (_, btn) ->
+                addView(btn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    if (idx > 0) marginStart = ui.dp(4)
+                })
+            }
+        }
+        voiceCircleBtn = circleTextBtn("🔊", "Voice guidance mode") {
+            voicePopupOpen = !voicePopupOpen
+            updateControlPills()
+        }
+        val voiceFloatingRow = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(voicePopupStrip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = ui.dp(8)
+            })
+            addView(voiceCircleBtn, LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)))
+        }
+
+        satelliteCircleBtn = LayersButtonView(ui.ctx, ui::dp).apply {
+            elevation = ui.dp(4).toFloat()
+            contentDescription = "Toggle Satellite map"
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { toggleSatellite() }
+        }
+        musicCircleBtn = circleTextBtn("♪", "Music controls") { onMusicCircleClick() }
+
+        rightControlsCol = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+            addView(compassBtn, LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)).apply { bottomMargin = ui.dp(10) })
+            addView(voiceFloatingRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = ui.dp(10) })
+            addView(satelliteCircleBtn, LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)).apply { bottomMargin = ui.dp(10) })
+            addView(musicCircleBtn, LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)))
+        }
+
+        // Bottom-left Re-centre pill shown when panned away from scooter
+        recenterPill = ui.text("⌖ Re-centre", 13f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
+            gravity = Gravity.CENTER
+            isSingleLine = true
+            maxLines = 1
+            setPadding(ui.dp(14), ui.dp(9), ui.dp(16), ui.dp(9))
+            background = ui.pressable(withAlpha(Palette.SHEET, 0xF5), 20, Palette.BORDER)
+            elevation = ui.dp(5).toFloat()
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            setOnClickListener { centerOnScooter() }
+        }
+        val recenterRow = FrameLayout(ui.ctx).apply {
+            addView(recenterPill, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.START))
+        }
+
+        // Drawer controls
         minimalToggleBtn = compactPill("Minimal") { switchToMinimal() }
         tiltBtn = compactPill("3D") { toggle3d() }
         followBtn = compactPill("Follow") { centerOnScooter() }
-        voiceBtn = pill("Voice") { toggleVoice() }
-        trafficBtn = pill("Traffic") { toggleTraffic() }
-        musicBtn = pill("Music") { toggleMusicBar() }
-        controlsMoreBtn = pill("⋯") {
-            extrasExpanded = !extrasExpanded
-            updateControlsCollapse()
-        }
-        controlsExtrasBox = LinearLayout(ui.ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.END
-            addView(voiceBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = ui.dp(8) })
-            addView(trafficBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = ui.dp(8) })
-            addView(musicBtn)
-        }
+        trafficBtn = compactPill("Traffic") { toggleTraffic() }
+        satelliteBtn = compactPill("Satellite") { toggleSatellite() }
+        externalMapsBtn = compactPill("📍 Open in Maps") { openExternalTurnByTurn() }
 
-        val controlsCol = LinearLayout(ui.ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.END
-            addView(controlsMoreBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = ui.dp(8) })
-            addView(controlsExtrasBox)
+        voiceDrawerButtons = voiceModes.map { (modeVal, label) ->
+            val btn = ui.text(label, 12f, Palette.MUTED, Ui.Weight.BOLD).apply {
+                gravity = Gravity.CENTER
+                isSingleLine = true
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(ui.dp(6), ui.dp(8), ui.dp(6), ui.dp(8))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { selectVoiceMode(modeVal, closePopup = false) }
+            }
+            modeVal to btn
+        }
+        val voiceDrawerBox = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = ui.rounded(Palette.INSET, 12, Palette.BORDER)
+            setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4))
+            voiceDrawerButtons.forEach { (_, btn) ->
+                addView(btn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            }
+        }
+        val voiceDrawerRow = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(ui.caption("Voice", 12f, Palette.MUTED).apply {
+                isSingleLine = true
+                maxLines = 1
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = ui.dp(10)
+            })
+            addView(voiceDrawerBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }
 
         badgeText = ui.text("3D RIDER MAP", 10f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
+            isSingleLine = true
+            maxLines = 1
             background = ui.rounded(Palette.ACCENT_BG, 8)
             setPadding(ui.dp(8), ui.dp(3), ui.dp(8), ui.dp(3))
         }
-        collapseCardBtn = ui.text("▾", 14f, Palette.MUTED, Ui.Weight.BOLD).apply {
-            gravity = Gravity.CENTER
-            setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4))
-            isClickable = true
-            isFocusable = true
-            setOnClickListener {
-                hudCollapsed = !hudCollapsed
-                refresh3dHud()
-            }
-        }
         speedChip = ui.text("-- km/h", 12f, Palette.TEXT, Ui.Weight.BOLD).apply {
+            isSingleLine = true
+            maxLines = 1
             background = ui.rounded(Palette.INSET, 10, Palette.BORDER)
             setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4))
         }
-        etaTitle = ui.text("Ready on Access 125", 17f, Palette.TEXT, Ui.Weight.BOLD).apply {
+        etaTitle = ui.text("Ready on Access 125", 16f, Palette.TEXT, Ui.Weight.BOLD).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        peekSubText = ui.text("Search destination or drop 📍 Pin", 12f, Palette.MUTED).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -583,37 +733,72 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             ellipsize = TextUtils.TruncateAt.END
         }
         fixKeyBtn = ui.text("Edit Key", 12f, Palette.TEXT, Ui.Weight.BOLD).apply {
-            setPadding(ui.dp(12), ui.dp(9), ui.dp(12), ui.dp(9))
-            background = ui.pressable(Palette.INSET, 12, Palette.BORDER)
+            isSingleLine = true
+            maxLines = 1
+            setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6))
+            background = ui.pressable(Palette.INSET, 10, Palette.BORDER)
             isClickable = true
             isFocusable = true
             visibility = View.GONE
             setOnClickListener { askApiKeyDialog() }
         }
-        clearBtn = ui.text("✕", 14f, Palette.TEXT, Ui.Weight.BOLD).apply {
+        clearBtn = ui.text("✕", 15f, Palette.TEXT, Ui.Weight.BOLD).apply {
             gravity = Gravity.CENTER
-            minWidth = ui.dp(38)
-            setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8))
-            background = ui.pressable(Palette.INSET, 12, Palette.BORDER)
+            isSingleLine = true
+            maxLines = 1
+            contentDescription = "Stop or clear navigation"
+            background = ui.pressable(Palette.INSET, 20, Palette.BORDER)
             isClickable = true
             isFocusable = true
             visibility = View.GONE
-            setOnClickListener { clearRoute() }
+            setOnClickListener { onClearOrStopTapped() }
         }
-        externalMapsBtn = ui.text("📍 Open in Maps", 12f, Palette.TEXT, Ui.Weight.MEDIUM).apply {
-            setPadding(ui.dp(12), ui.dp(9), ui.dp(12), ui.dp(9))
-            background = ui.pressable(Palette.INSET, 12, Palette.BORDER)
-            isClickable = true
-            isFocusable = true
-            visibility = View.GONE
-            setOnClickListener { openExternalTurnByTurn() }
-        }
-        dashNavBtn = ui.text("Start Nav", 12f, Palette.ON_ACCENT, Ui.Weight.BOLD).apply {
-            setPadding(ui.dp(14), ui.dp(9), ui.dp(14), ui.dp(9))
-            background = ui.accentPressable(12)
+        dashNavBtn = ui.text("Open Maps", 12f, Palette.ON_ACCENT, Ui.Weight.BOLD).apply {
+            gravity = Gravity.CENTER
+            isSingleLine = true
+            maxLines = 1
+            minimumHeight = ui.dp(40)
+            setPadding(ui.dp(15), ui.dp(8), ui.dp(15), ui.dp(8))
+            background = ui.accentPressable(14)
             isClickable = true
             isFocusable = true
             setOnClickListener { toggleInAppNavigation() }
+        }
+
+        // Bottom sheet handle + peek row + expandable drawer
+        sheetHandleBar = View(ui.ctx).apply {
+            background = ui.rounded(withAlpha(Palette.MUTED, 0x66), 2)
+        }
+        val sheetHandleWrap = FrameLayout(ui.ctx).apply {
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Expand or collapse map controls"
+            setPadding(0, ui.dp(6), 0, ui.dp(6))
+            addView(sheetHandleBar, FrameLayout.LayoutParams(ui.dp(38), ui.dp(4), Gravity.CENTER))
+            setOnClickListener { setSheetExpanded(!sheetExpanded) }
+        }
+
+        val peekSummaryBox = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            isClickable = true
+            isFocusable = true
+            addView(etaTitle)
+            addView(peekSubText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ui.dp(2)
+            })
+            setOnClickListener { setSheetExpanded(!sheetExpanded) }
+        }
+        val sheetPeekRow = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = ui.dp(48)
+            addView(clearBtn, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)).apply {
+                marginEnd = ui.dp(10)
+            })
+            addView(peekSummaryBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = ui.dp(10)
+            })
+            addView(dashNavBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(40)))
         }
 
         riderHeaderRow = LinearLayout(ui.ctx).apply {
@@ -621,57 +806,55 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             gravity = Gravity.CENTER_VERTICAL
             addView(badgeText)
             addView(View(ui.ctx), LinearLayout.LayoutParams(0, 1, 1f))
-            addView(speedChip)
-            addView(collapseCardBtn)
-        }
-        quickChipsRow = LinearLayout(ui.ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(minimalToggleBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = ui.dp(6)
-            })
-            addView(tiltBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = ui.dp(6)
-            })
-            addView(followBtn)
-        }
-        riderActionsRow = LinearLayout(ui.ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END or Gravity.CENTER_VERTICAL
             addView(fixKeyBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 marginEnd = ui.dp(8)
             })
-            addView(clearBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = ui.dp(8)
-            })
-            addView(externalMapsBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = ui.dp(8)
-            })
-            addView(dashNavBtn)
+            addView(speedChip)
         }
 
-        val riderCard = LinearLayout(ui.ctx).apply {
+        val drawerDivider = View(ui.ctx).apply {
+            setBackgroundColor(Palette.BORDER)
+        }
+        val drawerModeRow1 = ui.hstack(8, minimalToggleBtn, tiltBtn, followBtn, weighted = true)
+        val drawerModeRow2 = ui.hstack(8, trafficBtn, satelliteBtn, externalMapsBtn, weighted = true)
+
+        sheetDrawerContent = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = ui.rounded(withAlpha(Palette.SHEET, 0xF5), 20, Palette.BORDER)
-            elevation = ui.dp(6).toFloat()
-            setPadding(ui.dp(14), ui.dp(11), ui.dp(14), ui.dp(11))
+            visibility = if (sheetExpanded) View.VISIBLE else View.GONE
+            addView(drawerDivider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(1)).apply {
+                topMargin = ui.dp(8)
+                bottomMargin = ui.dp(10)
+            })
             addView(riderHeaderRow)
-            addView(etaTitle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            addView(metaText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = ui.dp(6)
             })
-            addView(metaText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = ui.dp(2)
-            })
-            addView(LinearLayout(ui.ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                addView(quickChipsRow, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = ui.dp(8)
-                })
-                addView(riderActionsRow)
-            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            addView(drawerModeRow1, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = ui.dp(10)
             })
+            addView(drawerModeRow2, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ui.dp(8)
+            })
+            addView(voiceDrawerRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ui.dp(10)
+            })
+            addView(musicStrip.view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ui.dp(10)
+            })
+        }
+
+        bottomSheet = SheetContainerLayout(
+            ui.ctx,
+            isExpanded = { sheetExpanded },
+            onSetExpanded = { expanded -> setSheetExpanded(expanded) },
+        ).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ui.rounded(withAlpha(Palette.SHEET, 0xF7), 22, Palette.BORDER)
+            elevation = ui.dp(8).toFloat()
+            setPadding(ui.dp(14), ui.dp(4), ui.dp(14), ui.dp(12))
+            addView(sheetHandleWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(sheetPeekRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(sheetDrawerContent, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
 
         topStack = LinearLayout(ui.ctx).apply {
@@ -691,18 +874,19 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         bottomStack = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
-            addView(musicStrip.view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            addView(recenterRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = ui.dp(8)
             })
-            addView(riderCard)
+            addView(bottomSheet, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         api3dContainer.addView(pinOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         api3dContainer.addView(topStack, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
-        api3dContainer.addView(controlsCol, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.CENTER_VERTICAL).apply {
+        api3dContainer.addView(rightControlsCol, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.TOP).apply {
+            topMargin = ui.dp(84)
             marginEnd = ui.dp(12)
         })
         api3dContainer.addView(bottomStack, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
-            setMargins(ui.dp(12), 0, ui.dp(12), ui.dp(12))
+            setMargins(ui.dp(8), 0, ui.dp(8), ui.dp(8))
         })
 
         rootContainer.addView(minimalPage, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -718,12 +902,20 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
 
     override fun onShow() {
+        screenVisible = true
+        NavRepository.setAppForeground(true)
         NavRepository.addListener(navListener)
+        NavRepository.addExternalListener(externalNavListener)
         DashService.addStateListener(dashListener)
         MusicControl.startListening(host, musicStrip.listener)
-        voice.enabled = prefs.navVoice
-        val snap = NavRepository.current
-        if (!navActive) syncWithExternalNav(snap, fromShow = true)
+        MapsNavListener.refreshActive()
+        voice.mode = prefs.voiceMode
+        if (navActive && NavRepository.shouldYieldInAppToExternal()) {
+            yieldInAppToExternalNav(NavRepository.latestExternal ?: NavRepository.current)
+        } else if (!navActive) {
+            val ext = NavRepository.latestExternal ?: NavRepository.current?.takeIf { it.fromExternalGoogleMaps }
+            syncWithExternalNav(ext, fromShow = true)
+        }
         refreshMinimal()
         if (mode == Mode.API_3D) {
             resume3dMap()
@@ -734,7 +926,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     override fun onHide() {
+        screenVisible = false
+        NavRepository.setAppForeground(false)
         NavRepository.removeListener(navListener)
+        NavRepository.removeExternalListener(externalNavListener)
         DashService.removeStateListener(dashListener)
         MusicControl.stopListening(musicStrip.listener)
         quotaDialog?.dismiss()
@@ -745,7 +940,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     fun onDestroyMap() {
         suggestRunnable?.let { uiHandler.removeCallbacks(it) }
         voice.shutdown()
-        if (navActive) NavRepository.clear()
+        if (navActive) NavRepository.clearInApp()
         navActive = false
         externalNavSnap = null
         stopLocationUpdates()
@@ -953,15 +1148,26 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 if (activeRoutePoints.size >= 2 && destPos != null) {
                     pushRouteToJs(activeRoutePoints, destPos!!, destLabel ?: "Destination", fitCamera = !isNav)
                 }
-                jsEval("setTilt(${if (is3dTilt) (if (isNav) 56 else 48) else 0}); setTraffic($trafficOn); setNavCameraMode($isNav); setPinMode($pinDropMode);")
+                jsEval("setTilt(${if (is3dTilt) (if (isNav) 56 else 48) else 0}); setTraffic($trafficOn); setSatellite($satelliteOn); setNavCameraMode($isNav); setPinMode($pinDropMode);")
+            }
+        }
+
+        @JavascriptInterface
+        fun onCameraHeading(deg: Float) {
+            val normalized = normalizeHeadingDeg(deg)
+            host.runOnUiThread {
+                mapHeadingDeg = normalized
+                compassBtn.setHeading(normalized, northUpLocked)
             }
         }
 
         @JavascriptInterface
         fun onUserPan() {
             host.runOnUiThread {
-                followScooter = false
-                updateControlPills()
+                if (followScooter) {
+                    followScooter = false
+                    updateControlPills()
+                }
             }
         }
 
@@ -1002,7 +1208,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             else -> 48
         }
         val navFlag = if (isNav) "true" else "false"
-        jsEval("updateScooter(${pos.latitude}, ${pos.longitude}, $currentBearing, $lock, $tiltDeg, $navFlag);")
+        val northFlag = if (northUpLocked) "true" else "false"
+        jsEval("updateScooter(${pos.latitude}, ${pos.longitude}, $currentBearing, $lock, $tiltDeg, $navFlag, $northFlag);")
     }
 
     private fun pushRouteToJs(points: List<GeoPoint>, dest: GeoPoint, label: String, fitCamera: Boolean = !navActive) {
@@ -1086,9 +1293,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         minSwitch3dBtn.text = if (hasApiKey) "3D API Map ($used/$limit)" else "3D Map Setup"
     }
-
-    private fun formatDist(m: Double): String =
-        if (m < 1000) "${(m / 10).toInt() * 10} m" else String.format(Locale.US, "%.1f km", m / 1000.0)
 
     // ---- Native GPS + Map Controls + Routes API ---------------------------
 
@@ -1197,27 +1401,75 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         jsEval("confirmCenterPin();")
     }
 
-    private fun toggleVoice() {
-        val next = !prefs.navVoice
-        prefs.navVoice = next
-        voice.enabled = next
-        updateControlPills()
-        host.toast(if (next) "Voice guidance ON" else "Voice guidance muted")
-    }
-
-    private fun toggleMusicBar() {
-        val next = !prefs.showMusicBar
-        prefs.showMusicBar = next
+    private fun setSheetExpanded(expanded: Boolean) {
+        if (sheetExpanded == expanded) return
+        sheetExpanded = expanded
         TransitionManager.beginDelayedTransition(bottomStack)
-        musicStrip.view.visibility = if (next) View.VISIBLE else View.GONE
+        updateControlPills()
+        refresh3dHud()
+    }
+
+    private fun toggleCompassMode() {
+        northUpLocked = !northUpLocked
+        if (northUpLocked) {
+            jsEval("setCameraHeading(0);")
+            mapHeadingDeg = 0f
+            compassBtn.setHeading(0f, true)
+            host.toast("Compass: North-up")
+        } else {
+            followScooter = true
+            updateScooterOnMap(animate = true)
+            compassBtn.setHeading(mapHeadingDeg, false)
+            host.toast("Compass: Follow bearing")
+        }
         updateControlPills()
     }
 
-    private fun updateControlsCollapse() {
-        val showExtras = extrasExpanded || (!navActive && externalNavSnap == null)
-        controlsMoreBtn.visibility = if (navActive || externalNavSnap != null) View.VISIBLE else View.GONE
-        controlsExtrasBox.visibility = if (showExtras) View.VISIBLE else View.GONE
-        controlsMoreBtn.text = if (showExtras) "▴" else "⋯"
+    private fun selectVoiceMode(modeVal: Int, closePopup: Boolean) {
+        val clamped = modeVal.coerceIn(Prefs.VOICE_MUTE, Prefs.VOICE_ALL)
+        prefs.voiceMode = clamped
+        voice.mode = clamped
+        if (closePopup) voicePopupOpen = false
+        updateControlPills()
+        host.toast("Voice: ${VoiceGuidance.modeLabel(clamped)}")
+    }
+
+    private fun toggleSatellite() {
+        satelliteOn = !satelliteOn
+        jsEval("setSatellite($satelliteOn);")
+        updateControlPills()
+        host.toast(if (satelliteOn) "Satellite view ON" else "Standard vector map")
+    }
+
+    private fun onMusicCircleClick() {
+        if (!prefs.showMusicBar) {
+            prefs.showMusicBar = true
+            setSheetExpanded(true)
+        } else if (!sheetExpanded) {
+            setSheetExpanded(true)
+        } else {
+            prefs.showMusicBar = false
+            TransitionManager.beginDelayedTransition(bottomStack)
+            refresh3dHud()
+        }
+        updateControlPills()
+    }
+
+    private fun onClearOrStopTapped() {
+        when {
+            navActive -> stopInAppNavigation(clearRouteToo = true)
+            destPos != null -> clearRoute()
+            externalNavSnap != null -> dismissExternalNav()
+        }
+    }
+
+    private fun dismissExternalNav() {
+        externalNavSnap = null
+        NavRepository.clear()
+        sheetExpanded = true
+        jsEval("setNavCameraMode(false);")
+        updateControlPills()
+        refresh3dHud()
     }
 
     private fun toggle3d() {
@@ -1245,14 +1497,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun updateControlPills() {
-        fun styleFloating(btn: TextView, active: Boolean) {
-            btn.background = if (active) {
-                ui.rounded(withAlpha(Palette.ACCENT, 0xE6), 16, Palette.ACCENT_MID)
-            } else {
-                ui.rounded(withAlpha(Palette.SHEET, 0xEE), 16, Palette.BORDER)
-            }
-            btn.setTextColor(if (active) Palette.ON_ACCENT else Palette.TEXT)
-        }
         fun styleCompact(btn: TextView, active: Boolean) {
             btn.background = if (active) {
                 ui.rounded(withAlpha(Palette.ACCENT, 0xE6), 12, Palette.ACCENT_MID)
@@ -1261,33 +1505,83 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             }
             btn.setTextColor(if (active) Palette.ON_ACCENT else Palette.TEXT)
         }
+        fun styleCircleText(btn: TextView, active: Boolean) {
+            btn.background = if (active) {
+                ui.rounded(withAlpha(Palette.ACCENT, 0xEC), 22, Palette.ACCENT_MID)
+            } else {
+                ui.rounded(withAlpha(Palette.SHEET, 0xF2), 22, Palette.BORDER)
+            }
+            btn.setTextColor(if (active) Palette.ON_ACCENT else Palette.TEXT)
+        }
+
+        val currentVoiceMode = prefs.voiceMode
         tiltBtn.text = if (is3dTilt) "3D" else "2D"
-        voiceBtn.text = if (prefs.navVoice) "Voice" else "Muted"
+        trafficBtn.text = if (trafficOn) "Traffic On" else "Traffic"
+        satelliteBtn.text = if (satelliteOn) "Satellite On" else "Satellite"
+        followBtn.text = if (followScooter) "Following" else "Follow"
+        voiceCircleBtn.text = voiceModeShortIcon(currentVoiceMode)
+
         styleCompact(minimalToggleBtn, false)
         styleCompact(tiltBtn, is3dTilt)
         styleCompact(followBtn, followScooter)
-        styleFloating(trafficBtn, trafficOn)
-        styleFloating(voiceBtn, prefs.navVoice)
-        styleFloating(musicBtn, prefs.showMusicBar)
-        styleFloating(controlsMoreBtn, extrasExpanded)
+        styleCompact(trafficBtn, trafficOn)
+        styleCompact(satelliteBtn, satelliteOn)
+        styleCompact(externalMapsBtn, false)
+
+        styleCircleText(voiceCircleBtn, voicePopupOpen || currentVoiceMode != Prefs.VOICE_MUTE)
+        styleCircleText(musicCircleBtn, prefs.showMusicBar && sheetExpanded)
+        satelliteCircleBtn.setActive(satelliteOn)
+        compassBtn.setHeading(mapHeadingDeg, northUpLocked)
+
+        TransitionManager.beginDelayedTransition(rightControlsCol)
+        voicePopupStrip.visibility = if (voicePopupOpen) View.VISIBLE else View.GONE
+
+        voicePopupButtons.forEach { (modeVal, btn) ->
+            val selected = modeVal == currentVoiceMode
+            btn.background = if (selected) ui.accentGradient(16) else null
+            btn.setTextColor(if (selected) Palette.ON_ACCENT else Palette.TEXT)
+        }
+        voiceDrawerButtons.forEach { (modeVal, btn) ->
+            val selected = modeVal == currentVoiceMode
+            btn.background = if (selected) ui.accentGradient(9) else null
+            btn.setTextColor(if (selected) Palette.ON_ACCENT else Palette.MUTED)
+        }
+
         pinBtn.background = if (pinDropMode) {
             ui.rounded(withAlpha(Palette.ACCENT, 0xE6), 14, Palette.ACCENT_MID)
         } else {
             ui.pressable(Palette.INSET, 14, Palette.BORDER)
         }
         pinBtn.setTextColor(if (pinDropMode) Palette.ON_ACCENT else Palette.TEXT)
-        updateControlsCollapse()
+
+        val showRecenter = !followScooter && !pinDropMode
+        recenterPill.visibility = if (showRecenter) View.VISIBLE else View.GONE
+    }
+
+    private fun yieldInAppToExternalNav(snap: NavSnapshot?) {
+        if (!navActive && snap == null) return
+        navActive = false
+        lastGuidance = null
+        voice.reset()
+        NavRepository.clearInApp()
+        if (!screenVisible) stopLocationUpdates()
+        syncWithExternalNav(snap, fromShow = true)
     }
 
     private fun syncWithExternalNav(snap: NavSnapshot?, fromShow: Boolean = false) {
-        if (navActive) return
-        val external = snap?.takeIf { it.iconSource != "maps-inapp" }
+        if (navActive) {
+            if (snap != null && snap.fromExternalGoogleMaps && NavRepository.shouldYieldInAppToExternal()) {
+                yieldInAppToExternalNav(snap)
+            }
+            return
+        }
+        val external = snap?.takeIf { it.fromExternalGoogleMaps }
         val wasActive = externalNavSnap != null
         externalNavSnap = external
         if (external != null) {
             if (!wasActive) {
-                hudCollapsed = true
-                extrasExpanded = false
+                sheetExpanded = false
+                voicePopupOpen = false
                 followScooter = true
                 if (!trafficOn) {
                     trafficOn = true
@@ -1303,7 +1597,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             updateControlPills()
             refresh3dHud()
         } else if (wasActive) {
-            hudCollapsed = false
+            sheetExpanded = true
             jsEval("setNavCameraMode(false);")
             updateControlPills()
             refresh3dHud()
@@ -1598,10 +1892,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (!keepNavState) {
             if (navActive) {
                 navActive = false
-                NavRepository.clear()
+                NavRepository.clearInApp()
             }
             currentStepIdx = 0
             lastGuidance = null
+            sheetExpanded = true
         }
         routeSteps = emptyList()
         routeDistanceM = null
@@ -1689,14 +1984,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         exitPinDropMode()
         navActive = true
         externalNavSnap = null
-        hudCollapsed = true
-        extrasExpanded = false
+        sheetExpanded = false
+        voicePopupOpen = false
         followScooter = true
         is3dTilt = true
         if (!trafficOn) {
             trafficOn = true
             jsEval("setTraffic(true);")
         }
+        NavRepository.beginInAppSession(destLabel)
+        voice.mode = prefs.voiceMode
         voice.initIfNeeded()
         jsEval("setNavCameraMode(true);")
         updateInAppGuidance()
@@ -1711,9 +2008,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun stopInAppNavigation(clearRouteToo: Boolean) {
         navActive = false
         lastGuidance = null
-        hudCollapsed = false
+        sheetExpanded = true
         voice.reset()
-        NavRepository.clear()
+        NavRepository.clearInApp()
         jsEval("setNavCameraMode(false);")
         if (clearRouteToo) {
             clearRoute()
@@ -1728,6 +2025,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun updateInAppGuidance() {
         if (!navActive) return
+        if (NavRepository.shouldYieldInAppToExternal()) {
+            yieldInAppToExternalNav(NavRepository.latestExternal ?: NavRepository.current)
+            return
+        }
         val pos = currentPos ?: return
         val dest = destPos
         val label = destLabel ?: "Destination"
@@ -1749,12 +2050,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         NavRepository.update(
             NavSnapshot(
                 icon = guidance.icon,
-                iconSource = "maps-inapp",
+                iconSource = NavSnapshot.SOURCE_INAPP,
                 metersToTurn = guidance.metersToTurn,
                 instruction = guidance.instruction,
                 remainingMeters = guidance.remainingMeters,
                 eta = etaTime,
                 status = if (guidance.offRoute) SuzukiFrames.NavStatus.REROUTING else SuzukiFrames.NavStatus.OK,
+                fromExternalGoogleMaps = false,
+                destinationHint = label,
+                remainingSeconds = guidance.remainingSeconds,
             ),
         )
 
@@ -1762,7 +2066,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             routeStatusNote = "Arrived at $label"
             host.toast("Arrived at $label")
             navActive = false
-            NavRepository.scheduleEnd(6_000L)
+            sheetExpanded = true
+            NavRepository.scheduleInAppEnd(6_000L)
             jsEval("setNavCameraMode(false);")
             refresh3dHud()
             return
@@ -1782,7 +2087,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (navActive) {
             navActive = false
             voice.reset()
-            NavRepository.clear()
+            NavRepository.clearInApp()
             jsEval("setNavCameraMode(false);")
         }
         destPos = null
@@ -1794,11 +2099,30 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         routeDurationSec = null
         routeStatusNote = null
         activeRoutePoints = emptyList()
+        sheetExpanded = true
         jsEval("clearRoute();")
         followScooter = true
         updateScooterOnMap(animate = true)
         updateControlPills()
         refresh3dHud()
+    }
+
+    private fun updateRightControlsTopMargin(isNav: Boolean) {
+        val lp = rightControlsCol.layoutParams as? FrameLayout.LayoutParams ?: return
+        val targetMargin = if (isNav) {
+            val bannerBottom = if (navBannerCard.visibility == View.VISIBLE && navBannerCard.height > 0) {
+                topStack.paddingTop + navBannerCard.height + ui.dp(12)
+            } else {
+                ui.dp(172)
+            }
+            maxOf(ui.dp(172), bannerBottom)
+        } else {
+            ui.dp(84)
+        }
+        if (lp.topMargin != targetMargin) {
+            lp.topMargin = targetMargin
+            rightControlsCol.layoutParams = lp
+        }
     }
 
     private fun refresh3dHud() {
@@ -1808,16 +2132,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val ext = if (!navActive) externalNavSnap else null
         val isNav = (navActive && dest != null) || ext != null
         val note = routeStatusNote
+        val is24 = DateFormat.is24HourFormat(host)
+        val clockFmt = DateTimeFormatter.ofPattern(if (is24) "HH:mm" else "h:mm a", Locale.US)
 
         TransitionManager.beginDelayedTransition(topStack)
         fixKeyBtn.visibility = if (mapAuthError) View.VISIBLE else View.GONE
-        clearBtn.visibility = if (dest != null && !navActive) View.VISIBLE else View.GONE
-        externalMapsBtn.visibility = if (dest != null && !hudCollapsed) View.VISIBLE else View.GONE
-        collapseCardBtn.visibility = if (isNav) View.VISIBLE else View.GONE
-        collapseCardBtn.text = if (hudCollapsed) "▴" else "▾"
-        riderHeaderRow.visibility = if (isNav && hudCollapsed) View.GONE else View.VISIBLE
-        metaText.visibility = if (isNav && hudCollapsed && !mapAuthError) View.GONE else View.VISIBLE
-        musicStrip.view.visibility = if (prefs.showMusicBar && !(isNav && hudCollapsed)) View.VISIBLE else View.GONE
+        clearBtn.visibility = if (dest != null || navActive || ext != null) View.VISIBLE else View.GONE
+        externalMapsBtn.visibility = View.VISIBLE
+        sheetDrawerContent.visibility = if (sheetExpanded) View.VISIBLE else View.GONE
+        musicStrip.view.visibility = if (prefs.showMusicBar) View.VISIBLE else View.GONE
 
         if (isNav) {
             searchBar.visibility = View.GONE
@@ -1849,34 +2172,57 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 navDistText.text = ext.metersToTurn?.let { formatDist(it) } ?: "--"
                 navInstrText.text = ext.instruction?.takeIf { it.isNotBlank() }
                     ?: ext.icon?.label
+                    ?: ext.destinationHint
                     ?: "Follow Google Maps route"
                 val rerouting = ext.status == SuzukiFrames.NavStatus.REROUTING
                 navStatusBadge.text = if (rerouting) "REROUTING · GOOGLE MAPS" else "SYNCED · GOOGLE MAPS"
                 navStatusBadge.setTextColor(if (rerouting) 0xFFFFE08A.toInt() else 0xFFB8F5DB.toInt())
-                navThenText.visibility = View.GONE
+                val hint = ext.destinationHint
+                if (!hint.isNullOrBlank() && navInstrText.text?.toString()?.contains(hint, ignoreCase = true) != true) {
+                    navThenText.text = "To: $hint"
+                    navThenText.visibility = View.VISIBLE
+                } else {
+                    navThenText.visibility = View.GONE
+                }
             }
         } else {
             navBannerCard.visibility = View.GONE
             searchBar.visibility = View.VISIBLE
         }
+        updateRightControlsTopMargin(isNav)
 
         val used = prefs.mapsApiUsedToday()
         val limit = prefs.mapsDailyLimit
-        if (ext != null && dest == null) {
-            badgeText.text = "GMAPS SYNC"
-            val remStr = ext.remainingMeters?.let { formatDist(it) } ?: "--"
-            val is24 = DateFormat.is24HourFormat(host)
-            val etaClock = ext.eta?.format(DateTimeFormatter.ofPattern(if (is24) "HH:mm" else "h:mm a", Locale.US)) ?: "--"
-            etaTitle.text = "$remStr · ETA $etaClock"
-            metaText.text = "Synced live with Google Maps navigation"
-            dashNavBtn.text = "📍 Open in Maps"
-            dashNavBtn.background = ui.accentPressable(12)
+        if (ext != null) {
+            badgeText.text = "SYNCED · GMAPS"
+            val etaClock = ext.eta?.format(clockFmt)
+            val hint = ext.destinationHint ?: destLabel
+            val etaLine = formatCompactEtaLine(ext.remainingSeconds, ext.remainingMeters, etaClock)
+            etaTitle.text = etaLine ?: hint ?: "Google Maps Active"
+            peekSubText.text = listOfNotNull(
+                hint,
+                if (sheetExpanded) "Google Maps · $liveSpeed km/h" else "Google Maps · Tap or swipe up",
+            ).joinToString(" · ")
+            metaText.text = listOfNotNull(hint, "Synced live with Google Maps navigation").joinToString(" · ")
+            if (dest != null) {
+                dashNavBtn.text = "Start Nav"
+            } else {
+                dashNavBtn.text = "Open Maps"
+            }
+            dashNavBtn.background = ui.accentPressable(14)
             dashNavBtn.setTextColor(Palette.ON_ACCENT)
             return
         }
         if (dest == null) {
             badgeText.text = if (DashService.liveBike != null) "CONNECTED · 3D ($used/$limit)" else "3D RIDER ($used/$limit)"
             etaTitle.text = if (mapAuthError) "Maps API Key Error" else (note ?: Parking.get(host)?.place?.let { "Near $it" } ?: "Ready to ride")
+            peekSubText.text = if (mapAuthError) {
+                "Swipe up or tap to edit API key"
+            } else if (sheetExpanded) {
+                "Search destination or drop 📍 Pin"
+            } else {
+                "Tap or swipe up for map controls"
+            }
             metaText.text = if (mapAuthError) {
                 note ?: "Google Maps rejected this key — tap Edit Key or Minimal"
             } else {
@@ -1884,53 +2230,50 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     "GPS ${String.format(Locale.US, "%.4f, %.4f", it.latitude, it.longitude)} · Search or tap 📍 Pin"
                 } ?: "Waiting for GPS fix · Search or tap 📍 Pin"
             }
-            dashNavBtn.text = "📍 Open in Maps"
-            dashNavBtn.background = ui.accentPressable(12)
+            dashNavBtn.text = "Open Maps"
+            dashNavBtn.background = ui.accentPressable(14)
             dashNavBtn.setTextColor(Palette.ON_ACCENT)
             return
         }
         badgeText.text = when {
             navActive && lastGuidance?.offRoute == true -> "REROUTING · 2W"
             navActive -> "LIVE NAV · 2-WHEELER"
-            ext != null -> "SYNCED · GMAPS"
             note == null -> "2-WHEELER ($used/$limit)"
             else -> "ROUTE ($used/$limit)"
         }
         val secs = routeDurationSec
         val dist = routeDistanceM
-        if (ext != null && ext.remainingMeters != null) {
-            val remStr = formatDist(ext.remainingMeters)
-            val is24 = DateFormat.is24HourFormat(host)
-            val etaClock = ext.eta?.format(DateTimeFormatter.ofPattern(if (is24) "HH:mm" else "h:mm a", Locale.US)) ?: "--"
-            etaTitle.text = "$remStr · ETA $etaClock"
-            metaText.text = listOfNotNull(destLabel, "Synced live with Google Maps").joinToString(" · ")
-        } else if (note != null && secs == null) {
+        if (note != null && secs == null) {
             etaTitle.text = destLabel ?: "Routing…"
+            peekSubText.text = note
             metaText.text = note
         } else if (secs != null && dist != null) {
-            val durStr = RouteNavigator.formatDuration(secs)
-            val etaClock = LocalTime.now().plusSeconds(secs.toLong())
-                .format(DateTimeFormatter.ofPattern("h:mm a", Locale.US))
-            val distStr = if (dist < 1000) "$dist m" else String.format(Locale.US, "%.1f km", dist / 1000.0)
-            etaTitle.text = "$durStr · $distStr · ETA $etaClock"
-            metaText.text = listOfNotNull(destLabel, note).joinToString(" · ")
+            val etaClock = LocalTime.now().plusSeconds(secs.toLong()).format(clockFmt)
+            etaTitle.text = formatCompactEtaLine(secs, dist.toDouble(), etaClock) ?: (destLabel ?: "Route")
+            peekSubText.text = listOfNotNull(
+                destLabel,
+                if (navActive) "$liveSpeed km/h" else (note ?: "Tap Start Nav"),
+            ).joinToString(" · ")
+            metaText.text = listOfNotNull(destLabel, note ?: "Turn-by-turn synced to Access 125 dash").joinToString(" · ")
         } else {
             etaTitle.text = destLabel ?: "Destination"
+            peekSubText.text = "Tap Start Nav to ride"
             metaText.text = "Tap Start Nav for turn-by-turn inside app & on dash"
         }
         if (navActive) {
             dashNavBtn.text = "End Nav"
-            dashNavBtn.background = ui.pressable(Palette.DANGER_BG, 12, Palette.DANGER)
+            dashNavBtn.background = ui.pressable(Palette.DANGER_BG, 14, Palette.DANGER)
             dashNavBtn.setTextColor(Palette.DANGER)
         } else {
             dashNavBtn.text = "Start Nav"
-            dashNavBtn.background = ui.accentPressable(12)
+            dashNavBtn.background = ui.accentPressable(14)
             dashNavBtn.setTextColor(Palette.ON_ACCENT)
         }
     }
 
     private fun openExternalTurnByTurn() {
         val dest = destPos
+        NavRepository.markExternalHandoff(destLabel)
         val uri = if (dest != null) {
             Uri.parse("https://www.google.com/maps/dir/?api=1&destination=${dest.latitude},${dest.longitude}&travelmode=two-wheeler&dir_action=navigate")
         } else {
@@ -2092,16 +2435,23 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
                 function scooterSvg(deg) {
                   return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(
-                    '<svg xmlns="http://www.w3.org/2000/svg" width="56" height="56" viewBox="0 0 56 56">' +
-                    '<circle cx="28" cy="28" r="24" fill="#4f7cff" fill-opacity="0.22"/>' +
-                    '<circle cx="28" cy="28" r="16" fill="#4f7cff" stroke="#ffffff" stroke-width="2.5"/>' +
-                    '<g transform="rotate(' + deg + ' 28 28)">' +
-                    '<polygon points="28,4 22,15 34,15" fill="#93c5fd" fill-opacity="0.85"/>' +
-                    '<rect x="19" y="19" width="18" height="3.2" rx="1.6" fill="#ffffff"/>' +
-                    '<circle cx="18.5" cy="20.6" r="1.8" fill="#dbeafe"/>' +
-                    '<circle cx="37.5" cy="20.6" r="1.8" fill="#dbeafe"/>' +
-                    '<rect x="24.5" y="16.5" width="7" height="19" rx="3.5" fill="#ffffff"/>' +
-                    '<circle cx="28" cy="24" r="3.4" fill="#1e3a8a"/>' +
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60" viewBox="0 0 60 60">' +
+                    '<defs><radialGradient id="g" cx="50%" cy="50%" r="50%">' +
+                    '<stop offset="0%" stop-color="#60a5fa" stop-opacity="0.48"/>' +
+                    '<stop offset="70%" stop-color="#3b82f6" stop-opacity="0.18"/>' +
+                    '<stop offset="100%" stop-color="#3b82f6" stop-opacity="0"/>' +
+                    '</radialGradient></defs>' +
+                    '<circle cx="30" cy="30" r="28" fill="url(#g)"/>' +
+                    '<circle cx="30" cy="30" r="18" fill="#2563eb" fill-opacity="0.92" stroke="#ffffff" stroke-width="2.5"/>' +
+                    '<g transform="rotate(' + deg + ' 30 30)">' +
+                    '<polygon points="30,3 22,17 38,17" fill="#93c5fd" fill-opacity="0.88"/>' +
+                    '<ellipse cx="30" cy="18.5" rx="2.8" ry="4" fill="#e0f2fe"/>' +
+                    '<rect x="19" y="21" width="22" height="3.2" rx="1.6" fill="#ffffff"/>' +
+                    '<circle cx="18.2" cy="22.6" r="1.9" fill="#bfdbfe"/>' +
+                    '<circle cx="41.8" cy="22.6" r="1.9" fill="#bfdbfe"/>' +
+                    '<path d="M25 22 C25 18.5 35 18.5 35 22 L34.5 38 C34.5 41 25.5 41 25.5 38 Z" fill="#ffffff"/>' +
+                    '<rect x="27" y="37" width="6" height="4" rx="2" fill="#f87171"/>' +
+                    '<circle cx="30" cy="28" r="4.2" fill="#1e3a8a" stroke="#dbeafe" stroke-width="1.3"/>' +
                     '</g></svg>'
                   );
                 }
@@ -2131,8 +2481,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       title: 'Access 125 ABS',
                       icon: {
                         url: scooterSvg(0),
-                        scaledSize: new google.maps.Size(48, 48),
-                        anchor: new google.maps.Point(24, 24)
+                        scaledSize: new google.maps.Size(54, 54),
+                        anchor: new google.maps.Point(27, 27)
                       },
                       zIndex: 999
                     });
@@ -2140,6 +2490,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     let pinModeActive = false;
 
                     map.addListener('dragstart', () => AccessBridge.onUserPan());
+                    map.addListener('heading_changed', () => {
+                      AccessBridge.onCameraHeading(map.getHeading() || 0);
+                    });
                     map.addListener('contextmenu', (e) => {
                       if (e && e.latLng) AccessBridge.onLongPress(e.latLng.lat(), e.latLng.lng());
                     });
@@ -2194,20 +2547,22 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 window.setNavCameraMode = function(on) {
                   if (!map) return;
                   map.setOptions({
-                    padding: on ? { top: 200, bottom: 190, left: 0, right: 0 } : { top: 70, bottom: 150, left: 0, right: 0 }
+                    padding: on ? { top: 200, bottom: 130, left: 0, right: 0 } : { top: 75, bottom: 190, left: 0, right: 0 }
                   });
                 };
 
-                window.updateScooter = function(lat, lng, heading, recenter, tiltDeg, navMode) {
+                window.updateScooter = function(lat, lng, heading, recenter, tiltDeg, navMode, northUp) {
                   if (!map || !scooterMarker) return;
                   const pos = { lat: lat, lng: lng };
                   scooterMarker.setPosition(pos);
-                  const targetHeading = (recenter && (navMode || outerLine)) ? (heading || 0) : (map.getHeading() || 0);
+                  const targetHeading = recenter
+                    ? (northUp ? 0 : ((navMode || outerLine) ? (heading || 0) : (map.getHeading() || 0)))
+                    : (map.getHeading() || 0);
                   const relDeg = ((heading || 0) - targetHeading + 360) % 360;
                   scooterMarker.setIcon({
                     url: scooterSvg(relDeg),
-                    scaledSize: new google.maps.Size(48, 48),
-                    anchor: new google.maps.Point(24, 24)
+                    scaledSize: new google.maps.Size(54, 54),
+                    anchor: new google.maps.Point(27, 27)
                   });
                   if (recenter) {
                     const cam = {
@@ -2217,7 +2572,18 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     };
                     if (navMode) cam.zoom = 18.2;
                     map.moveCamera(cam);
+                    AccessBridge.onCameraHeading(targetHeading);
                   }
+                };
+
+                window.setCameraHeading = function(deg) {
+                  if (!map) return;
+                  map.moveCamera({ heading: deg });
+                  AccessBridge.onCameraHeading(deg);
+                };
+
+                window.setSatellite = function(on) {
+                  if (map) map.setMapTypeId(on ? 'hybrid' : 'roadmap');
                 };
 
                 window.setTilt = function(deg) {
@@ -2267,7 +2633,243 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         """.trimIndent()
     }
 
+    /** Circular Google-Maps-style compass button with rotating red North needle + N label. */
+    private inner class CompassButtonView(
+        context: Context,
+        private val dpFn: (Int) -> Int,
+    ) : View(context) {
+        private var headingDeg = 0f
+        private var northUp = false
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val northPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFEF4444.toInt()
+            style = Paint.Style.FILL
+        }
+        private val southPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF94A3B8.toInt()
+            style = Paint.Style.FILL
+        }
+        private val nTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFEF4444.toInt()
+            textAlign = Paint.Align.CENTER
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }
+        private val needlePath = Path()
+
+        fun setHeading(deg: Float, isNorthUp: Boolean) {
+            val norm = normalizeHeadingDeg(deg)
+            if (abs(norm - headingDeg) < 0.5f && northUp == isNorthUp) return
+            headingDeg = norm
+            northUp = isNorthUp
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val cx = width * 0.5f
+            val cy = height * 0.5f
+            val radius = (minOf(width, height) * 0.5f) - dpFn(1).toFloat()
+            bgPaint.color = withAlpha(Palette.SHEET, 0xF2)
+            strokePaint.color = if (northUp) Palette.ACCENT_MID else Palette.BORDER
+            strokePaint.strokeWidth = dpFn(1).toFloat()
+            canvas.drawCircle(cx, cy, radius, bgPaint)
+            canvas.drawCircle(cx, cy, radius, strokePaint)
+
+            canvas.save()
+            canvas.rotate(-headingDeg, cx, cy)
+
+            val outerTip = dpFn(16).toFloat()
+            val innerBase = dpFn(5).toFloat()
+            val halfW = dpFn(4).toFloat()
+
+            // Red North needle pointing up toward rim
+            needlePath.reset()
+            needlePath.moveTo(cx, cy - outerTip)
+            needlePath.lineTo(cx - halfW, cy - innerBase)
+            needlePath.lineTo(cx + halfW, cy - innerBase)
+            needlePath.close()
+            canvas.drawPath(needlePath, northPaint)
+
+            // Muted South needle pointing down
+            needlePath.reset()
+            needlePath.moveTo(cx, cy + outerTip - dpFn(1))
+            needlePath.lineTo(cx - halfW, cy + innerBase)
+            needlePath.lineTo(cx + halfW, cy + innerBase)
+            needlePath.close()
+            canvas.drawPath(needlePath, southPaint)
+
+            // Crisp centered N label
+            nTextPaint.textSize = dpFn(10).toFloat()
+            val fm = nTextPaint.fontMetrics
+            val textY = cy - (fm.ascent + fm.descent) * 0.5f
+            canvas.drawText("N", cx, textY, nTextPaint)
+
+            canvas.restore()
+        }
+    }
+
+    /** Circular Google-Maps-style stacked diamond layers button for toggling Satellite view. */
+    private inner class LayersButtonView(
+        context: Context,
+        private val dpFn: (Int) -> Int,
+    ) : View(context) {
+        private var active = false
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val path = Path()
+
+        fun setActive(on: Boolean) {
+            if (active == on) return
+            active = on
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val cx = width * 0.5f
+            val cy = height * 0.5f
+            val radius = (minOf(width, height) * 0.5f) - dpFn(1).toFloat()
+            bgPaint.color = if (active) withAlpha(Palette.ACCENT, 0xEC) else withAlpha(Palette.SHEET, 0xF2)
+            strokePaint.color = if (active) Palette.ACCENT_MID else Palette.BORDER
+            strokePaint.strokeWidth = dpFn(1).toFloat()
+            canvas.drawCircle(cx, cy, radius, bgPaint)
+            canvas.drawCircle(cx, cy, radius, strokePaint)
+
+            iconPaint.color = if (active) Palette.ON_ACCENT else Palette.TEXT
+            iconPaint.strokeWidth = dpFn(2).toFloat()
+            val w = dpFn(9).toFloat()
+            val h = dpFn(5).toFloat()
+            val topCy = cy - dpFn(3).toFloat()
+
+            // Top diamond
+            path.reset()
+            path.moveTo(cx, topCy - h)
+            path.lineTo(cx + w, topCy)
+            path.lineTo(cx, topCy + h)
+            path.lineTo(cx - w, topCy)
+            path.close()
+            canvas.drawPath(path, iconPaint)
+
+            // Bottom stacked chevron
+            val botOff = dpFn(5).toFloat()
+            path.reset()
+            path.moveTo(cx - w, topCy + botOff)
+            path.lineTo(cx, topCy + h + botOff)
+            path.lineTo(cx + w, topCy + botOff)
+            canvas.drawPath(path, iconPaint)
+        }
+    }
+
+    /** Sliding bottom sheet container that passes clicks to children and intercepts vertical swipes. */
+    private class SheetContainerLayout(
+        context: Context,
+        private val isExpanded: () -> Boolean,
+        private val onSetExpanded: (Boolean) -> Unit,
+    ) : LinearLayout(context) {
+        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+        private var downX = 0f
+        private var downY = 0f
+        private var dragging = false
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = ev.x
+                    downY = ev.y
+                    dragging = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = abs(ev.x - downX)
+                    val dy = ev.y - downY
+                    if (abs(dy) > touchSlop && abs(dy) > dx * 1.2f) {
+                        dragging = true
+                        return true
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    dragging = false
+                }
+            }
+            return false
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.x
+                    downY = event.y
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dy = event.y - downY
+                    if (abs(dy) > touchSlop * 2 && !dragging) {
+                        dragging = true
+                    }
+                    if (dragging) {
+                        if (dy < -touchSlop * 2 && !isExpanded()) {
+                            onSetExpanded(true)
+                            dragging = false
+                        } else if (dy > touchSlop * 2 && isExpanded()) {
+                            onSetExpanded(false)
+                            dragging = false
+                        }
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
+                    val dy = event.y - downY
+                    if (dy < -touchSlop * 2 && !isExpanded()) {
+                        onSetExpanded(true)
+                    } else if (dy > touchSlop * 2 && isExpanded()) {
+                        onSetExpanded(false)
+                    }
+                    dragging = false
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> dragging = false
+            }
+            return super.onTouchEvent(event)
+        }
+    }
+
     companion object {
+        internal fun formatDist(m: Double): String =
+            if (m < 1000) "${(m / 10).toInt() * 10} m" else String.format(Locale.US, "%.1f km", m / 1000.0)
+
+        internal fun formatCompactEtaLine(
+            durationSeconds: Int?,
+            distanceMeters: Double?,
+            etaClock: String?,
+        ): String? {
+            val parts = ArrayList<String>(3)
+            if (durationSeconds != null && durationSeconds > 0) {
+                parts += RouteNavigator.formatDuration(durationSeconds)
+            }
+            if (distanceMeters != null && distanceMeters >= 0.0) {
+                parts += formatDist(distanceMeters)
+            }
+            if (!etaClock.isNullOrBlank()) {
+                parts += "ETA $etaClock"
+            }
+            return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+        }
+
+        internal fun normalizeHeadingDeg(deg: Float): Float {
+            if (deg.isNaN() || deg.isInfinite()) return 0f
+            return ((deg % 360f) + 360f) % 360f
+        }
+
+        internal fun voiceModeShortIcon(mode: Int): String = when (mode) {
+            Prefs.VOICE_MUTE -> "🔇"
+            Prefs.VOICE_ALERTS -> "🔔"
+            else -> "🔊"
+        }
+
         /** Decodes Google Encoded Polyline Algorithm format into [GeoPoint]s. */
         fun decodePolyline(encoded: String): List<GeoPoint> {
             val poly = ArrayList<GeoPoint>()

@@ -3,6 +3,7 @@ package com.mayureshraval.accessnav.nav
 import com.mayureshraval.accessnav.protocol.ClusterIcon
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -92,5 +93,39 @@ class RouteNavigatorTest {
         assertEquals("2h", RouteNavigator.formatDuration(120 * 60))
         assertEquals("2h 48m", RouteNavigator.formatDuration(168 * 60))
         assertEquals("2h 50m", RouteNavigator.formatDuration(170 * 60))
+    }
+
+    @Test fun suppressesDuplicateNextInstruction() {
+        val p0 = p(19.2500, 72.9700)
+        val p1 = p(19.2540, 72.9700)
+        val p2 = p(19.2540, 72.9730)
+        val p3 = p(19.2570, 72.9730)
+        val steps = listOf(
+            RouteNavigator.RouteStep("DEPART", "Head north", 450, 50, p0, p1, listOf(p0, p1)),
+            RouteNavigator.RouteStep("TURN_LEFT", "Turn left toward Waghbil Rd", 320, 40, p1, p2, listOf(p1, p2)),
+            RouteNavigator.RouteStep("TURN_LEFT", "  turn left   toward Waghbil Rd ", 330, 45, p2, p3, listOf(p2, p3)),
+        )
+
+        val state = RouteNavigator.evaluate(steps, 0, p(19.2520, 72.9700), p3, "Waghbil")
+        assertEquals("Turn left toward Waghbil Rd", state.instruction)
+        assertNull(state.nextInstruction)
+        assertNull(state.nextIcon)
+    }
+
+    @Test fun keepsDistinctNextInstruction() {
+        val p0 = p(19.2500, 72.9700)
+        val p1 = p(19.2540, 72.9700)
+        val p2 = p(19.2540, 72.9730)
+        val p3 = p(19.2570, 72.9730)
+        val steps = listOf(
+            RouteNavigator.RouteStep("DEPART", "Head north", 450, 50, p0, p1, listOf(p0, p1)),
+            RouteNavigator.RouteStep("TURN_LEFT", "Turn left toward Waghbil Rd", 320, 40, p1, p2, listOf(p1, p2)),
+            RouteNavigator.RouteStep("TURN_RIGHT", "Turn right onto Ghodbunder Rd", 330, 45, p2, p3, listOf(p2, p3)),
+        )
+
+        val state = RouteNavigator.evaluate(steps, 0, p(19.2520, 72.9700), p3, "Thane")
+        assertEquals("Turn left toward Waghbil Rd", state.instruction)
+        assertEquals("Turn right onto Ghodbunder Rd", state.nextInstruction)
+        assertEquals(ClusterIcon.TURN_RIGHT, state.nextIcon)
     }
 }
