@@ -109,6 +109,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var currentSpeedKmh = 0
     private var destPos: GeoPoint? = null
     private var destLabel: String? = null
+    private var destPlaceId: String? = null
+    private var destQueryText: String? = null
     private var routeDistanceM: Int? = null
     private var routeDurationSec: Int? = null
     private var routeStatusNote: String? = null
@@ -357,7 +359,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             isClickable = true
             isFocusable = true
             visibility = View.GONE
-            setOnClickListener { onClearOrStopTapped() }
+            setOnClickListener { clearSearchAndRoute() }
         }
 
         val turnHeaderRow = LinearLayout(ui.ctx).apply {
@@ -474,18 +476,18 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             background = null
             setPadding(ui.dp(12), ui.dp(10), ui.dp(4), ui.dp(10))
             setOnFocusChangeListener { _, hasFocus ->
-                if (hasFocus && text.toString().trim().length < 3) {
+                if (hasFocus && isEnabled && !isRouteLocked() && text.toString().trim().length < 3) {
                     renderMinimalSuggestions(quickLocationSuggestions())
                 }
             }
             setOnClickListener {
-                if (text.toString().trim().length < 3) {
+                if (isEnabled && !isRouteLocked() && text.toString().trim().length < 3) {
                     renderMinimalSuggestions(quickLocationSuggestions())
                 }
             }
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_GO) {
-                    triggerMinimalSearch()
+                    if (!isRouteLocked()) triggerMinimalSearch()
                     true
                 } else {
                     false
@@ -496,8 +498,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                 override fun afterTextChanged(s: Editable?) {
                     val q = s?.toString().orEmpty()
-                    minSearchClearBtn.visibility = if (q.isNotEmpty()) View.VISIBLE else View.GONE
-                    if (suppressMinSearchWatch) return
+                    minSearchClearBtn.visibility = if (!isRouteLocked() && q.isNotEmpty()) View.VISIBLE else View.GONE
+                    if (suppressMinSearchWatch || isRouteLocked()) return
                     scheduleMinimalSuggestions(q.trim())
                 }
             })
@@ -522,7 +524,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             background = ui.accentPressable(12)
             isClickable = true
             isFocusable = true
-            setOnClickListener { triggerMinimalSearch() }
+            setOnClickListener {
+                if (isRouteLocked()) clearSearchAndRoute() else triggerMinimalSearch()
+            }
         }
         minSearchBar = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -625,18 +629,18 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             background = null
             setPadding(ui.dp(14), ui.dp(11), ui.dp(4), ui.dp(11))
             setOnFocusChangeListener { _, hasFocus ->
-                if (hasFocus && text.toString().trim().length < 3 && !navActive) {
+                if (hasFocus && isEnabled && !isRouteLocked() && text.toString().trim().length < 3 && !navActive) {
                     renderSuggestions(quickLocationSuggestions())
                 }
             }
             setOnClickListener {
-                if (text.toString().trim().length < 3 && !navActive) {
+                if (isEnabled && !isRouteLocked() && text.toString().trim().length < 3 && !navActive) {
                     renderSuggestions(quickLocationSuggestions())
                 }
             }
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_GO) {
-                    triggerSearch()
+                    if (!isRouteLocked()) triggerSearch()
                     true
                 } else {
                     false
@@ -647,8 +651,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                 override fun afterTextChanged(s: Editable?) {
                     val q = s?.toString().orEmpty()
-                    searchClearBtn.visibility = if (q.isNotEmpty()) View.VISIBLE else View.GONE
-                    if (suppressSearchWatch) return
+                    searchClearBtn.visibility = if (!isRouteLocked() && q.isNotEmpty()) View.VISIBLE else View.GONE
+                    if (suppressSearchWatch || isRouteLocked()) return
                     scheduleSuggestions(q.trim())
                 }
             })
@@ -691,7 +695,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 it.animate().scaleX(0.92f).scaleY(0.92f).setDuration(80).withEndAction {
                     it.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
                 }.start()
-                triggerSearch()
+                if (isRouteLocked()) clearSearchAndRoute() else triggerSearch()
             }
         }
         searchBar = LinearLayout(ui.ctx).apply {
@@ -1660,6 +1664,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             "Minimal HUD needs 0 API keys. Add your key in Settings › Dash (on-device only) to unlock 3D API Map."
         }
         minSwitch3dBtn.text = if (hasApiKey) "3D API Map ($used/$limit)" else "3D Map Setup"
+        updateSearchBarsState()
     }
 
     // ---- Native GPS + Map Controls + Routes API ---------------------------
@@ -1798,7 +1803,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         updateControlPills()
         val dest = destPos
         if (dest != null && externalNavSnap == null) {
-            setDestination(dest, destLabel ?: "Destination", keepNavState = navActive)
+            setDestination(
+                dest,
+                destLabel ?: "Destination",
+                keepNavState = navActive,
+                placeId = destPlaceId,
+                queryText = destQueryText,
+            )
         } else {
             refresh3dHud()
             refreshMinimal()
@@ -1849,6 +1860,99 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         updateControlPills()
     }
 
+    private fun isRouteLocked(): Boolean = destPos != null || externalNavSnap != null || navActive
+
+    private fun clearSearchInputsOnly() {
+        suppressMinSearchWatch = true
+        minSearchInput.setText("")
+        suppressMinSearchWatch = false
+        suppressSearchWatch = true
+        searchInput.setText("")
+        suppressSearchWatch = false
+        minSearchClearBtn.visibility = View.GONE
+        searchClearBtn.visibility = View.GONE
+    }
+
+    private fun clearSearchAndRoute() {
+        hideSuggestions()
+        hideMinimalSuggestions()
+        hideKeyboard()
+        clearSearchInputsOnly()
+        destPlaceId = null
+        destQueryText = null
+        if (isRouteLocked()) {
+            onClearOrStopTapped()
+        } else {
+            updateSearchBarsState()
+        }
+    }
+
+    private fun updateSearchBarsState() {
+        val locked = isRouteLocked()
+        val lockedText = when {
+            !locked -> null
+            !destLabel.isNullOrBlank() -> destLabel
+            !externalNavSnap?.destinationHint.isNullOrBlank() -> externalNavSnap?.destinationHint
+            !externalNavSnap?.roadHint.isNullOrBlank() -> "Toward ${externalNavSnap?.roadHint}"
+            else -> null
+        }
+
+        if (locked) {
+            hideMinimalSuggestions()
+            hideSuggestions()
+            if (minSearchInput.hasFocus()) minSearchInput.clearFocus()
+            if (searchInput.hasFocus()) searchInput.clearFocus()
+            if (!lockedText.isNullOrBlank()) {
+                if (minSearchInput.text?.toString() != lockedText) {
+                    suppressMinSearchWatch = true
+                    minSearchInput.setText(lockedText)
+                    suppressMinSearchWatch = false
+                }
+                if (searchInput.text?.toString() != lockedText) {
+                    suppressSearchWatch = true
+                    searchInput.setText(lockedText)
+                    suppressSearchWatch = false
+                }
+            }
+        }
+
+        val inputAlpha = if (locked) 0.9f else 1f
+        for (inp in listOf(minSearchInput, searchInput)) {
+            inp.isEnabled = !locked
+            inp.isFocusable = !locked
+            inp.isFocusableInTouchMode = !locked
+            inp.isCursorVisible = !locked
+            inp.alpha = inputAlpha
+            inp.setTextColor(Palette.TEXT)
+        }
+
+        minSearchClearBtn.visibility = if (!locked && minSearchInput.text?.isNotEmpty() == true) View.VISIBLE else View.GONE
+        searchClearBtn.visibility = if (!locked && searchInput.text?.isNotEmpty() == true) View.VISIBLE else View.GONE
+        pinBtn.visibility = if (locked) View.GONE else View.VISIBLE
+
+        if (locked) {
+            minGoBtn.text = "✕"
+            minGoBtn.background = ui.pressable(Palette.DANGER_BG, 12, Palette.DANGER)
+            minGoBtn.setTextColor(Palette.DANGER)
+            minGoBtn.contentDescription = "Clear destination and stop route"
+
+            goBtn.text = "✕"
+            goBtn.background = ui.pressable(Palette.DANGER_BG, 14, Palette.DANGER)
+            goBtn.setTextColor(Palette.DANGER)
+            goBtn.contentDescription = "Clear destination and stop route"
+        } else {
+            minGoBtn.text = "Go"
+            minGoBtn.background = ui.accentPressable(12)
+            minGoBtn.setTextColor(Palette.ON_ACCENT)
+            minGoBtn.contentDescription = "Search and navigate"
+
+            goBtn.text = "Go"
+            goBtn.background = ui.accentPressable(14)
+            goBtn.setTextColor(Palette.ON_ACCENT)
+            goBtn.contentDescription = "Search destination"
+        }
+    }
+
     private fun onClearOrStopTapped() {
         when {
             navActive -> stopInAppNavigation(clearRouteToo = true)
@@ -1871,6 +1975,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             clearRoute()
             return
         }
+        destPlaceId = null
+        destQueryText = null
+        clearSearchInputsOnly()
         updateControlPills()
         refresh3dHud()
         refreshMinimal()
@@ -2288,17 +2395,24 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         minSearchInput.setText(item.title)
         minSearchInput.setSelection(item.title.length)
         suppressMinSearchWatch = false
+        val isParkedItem = item.title.startsWith("🅿️")
+        val label = if (item.subtitle.isNotBlank() && !isParkedItem) "${item.title}, ${item.subtitle}" else item.title
         if (item.point != null) {
-            previewMinimalDestination(item.point, item.title, launchExternal = launchExternal)
+            previewMinimalDestination(
+                item.point,
+                item.title,
+                placeId = item.placeId,
+                queryText = if (isParkedItem) null else label,
+                launchExternal = launchExternal,
+            )
             return
         }
         val pid = item.placeId ?: return
-        val label = if (item.subtitle.isNotBlank()) "${item.title}, ${item.subtitle}" else item.title
         val gen = ++searchGen
         routeStatusNote = "Loading ETA for \"${item.title}\"…"
         refreshMinimal()
         Thread {
-            val resolved = resolvePlaceDetails(pid) ?: geocodeDestination(label)
+            val resolved = resolvePlaceDetails(pid) ?: resolveGeocoderPlace(label)
             host.runOnUiThread {
                 if (gen != searchGen) return@runOnUiThread
                 if (resolved == null) {
@@ -2306,7 +2420,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     refreshMinimal()
                     host.toast("Couldn't resolve \"${item.title}\".")
                 } else {
-                    previewMinimalDestination(resolved.first, item.title, launchExternal = launchExternal)
+                    previewMinimalDestination(
+                        resolved.point,
+                        item.title,
+                        placeId = resolved.placeId ?: pid,
+                        queryText = resolved.queryText.ifBlank { label },
+                        launchExternal = launchExternal,
+                    )
                 }
             }
         }.start()
@@ -2326,27 +2446,39 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         routeStatusNote = "Finding \"$query\" & ETA…"
         refreshMinimal()
         Thread {
-            val resolved = geocodeDestination(query)
+            val resolved = resolveSearchQuery(query, currentPos)
             host.runOnUiThread {
                 if (gen != searchGen) return@runOnUiThread
                 if (resolved != null) {
-                    previewMinimalDestination(resolved.first, resolved.second, launchExternal = true)
+                    previewMinimalDestination(
+                        resolved.point,
+                        resolved.title,
+                        placeId = resolved.placeId,
+                        queryText = resolved.queryText,
+                        launchExternal = true,
+                    )
                 } else {
                     routeStatusNote = null
                     refreshMinimal()
                     NavRepository.markExternalHandoff(query)
-                    val q = URLEncoder.encode(query, "UTF-8")
-                    val modeParam = travelModeGmapsQueryParam(prefs.travelMode)
-                    val uri = Uri.parse("https://www.google.com/maps/dir/?api=1&destination=$q&travelmode=$modeParam&dir_action=navigate")
-                    host.launchExternalGoogleMaps(uri)
+                    val url = buildExternalMapsUrl(null, query, null, query, prefs.travelMode)
+                    host.launchExternalGoogleMaps(Uri.parse(url))
                 }
             }
         }.start()
     }
 
-    private fun previewMinimalDestination(target: GeoPoint, label: String, launchExternal: Boolean) {
+    private fun previewMinimalDestination(
+        target: GeoPoint,
+        label: String,
+        placeId: String? = null,
+        queryText: String? = null,
+        launchExternal: Boolean,
+    ) {
         destPos = target
         destLabel = label
+        destPlaceId = placeId
+        destQueryText = queryText
         lastAutoSyncedHint = label
         lastAutoSyncedWasRoadOnly = false
         if (currentPos == null) seedInitialLocation()
@@ -2476,9 +2608,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         searchInput.setText(item.title)
         searchInput.setSelection(item.title.length)
         suppressSearchWatch = false
-        val label = if (item.subtitle.isNotBlank()) "${item.title}, ${item.subtitle}" else item.title
+        val isParkedItem = item.title.startsWith("🅿️")
+        val label = if (item.subtitle.isNotBlank() && !isParkedItem) "${item.title}, ${item.subtitle}" else item.title
         if (item.point != null) {
-            setDestination(item.point, item.title)
+            setDestination(item.point, item.title, placeId = item.placeId, queryText = if (isParkedItem) null else label)
             return
         }
         val pid = item.placeId ?: return
@@ -2486,7 +2619,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         routeStatusNote = "Loading \"${item.title}\"…"
         refresh3dHud()
         Thread {
-            val resolved = resolvePlaceDetails(pid) ?: geocodeDestination(label)
+            val resolved = resolvePlaceDetails(pid) ?: resolveGeocoderPlace(label)
             host.runOnUiThread {
                 if (gen != searchGen) return@runOnUiThread
                 if (resolved == null) {
@@ -2494,7 +2627,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     refresh3dHud()
                     host.toast("Couldn't resolve \"${item.title}\".")
                 } else {
-                    setDestination(resolved.first, item.title)
+                    setDestination(
+                        resolved.point,
+                        item.title,
+                        placeId = resolved.placeId ?: pid,
+                        queryText = resolved.queryText.ifBlank { label },
+                    )
                 }
             }
         }.start()
@@ -2555,7 +2693,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
     }
 
-    private fun resolvePlaceDetails(placeId: String): Pair<GeoPoint, String>? {
+    private data class ResolvedPlace(
+        val point: GeoPoint,
+        val title: String,
+        val queryText: String,
+        val placeId: String?,
+    )
+
+    private fun resolvePlaceDetails(placeId: String): ResolvedPlace? {
         val k = apiKey
         if (k.isEmpty()) return null
         return try {
@@ -2574,12 +2719,50 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             val lat = loc.optDouble("latitude", Double.NaN)
             val lng = loc.optDouble("longitude", Double.NaN)
             if (lat.isNaN() || lng.isNaN()) return null
-            val name = obj.optJSONObject("displayName")?.optString("text").orEmpty()
-                .ifBlank { obj.optString("formattedAddress") }
-            GeoPoint(lat, lng) to name
+            val display = obj.optJSONObject("displayName")?.optString("text").orEmpty()
+            val formatted = obj.optString("formattedAddress").orEmpty()
+            val title = display.ifBlank { formatted }
+            val queryText = when {
+                display.isNotBlank() && formatted.isNotBlank() && !formatted.startsWith(display, ignoreCase = true) ->
+                    "$display, $formatted"
+                formatted.isNotBlank() -> formatted
+                else -> display
+            }
+            ResolvedPlace(GeoPoint(lat, lng), title, queryText, placeId)
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun resolveSearchQuery(query: String, origin: GeoPoint?): ResolvedPlace? {
+        val k = apiKey
+        if (k.isNotEmpty()) {
+            val topSuggestion = fetchPlacesAutocomplete(query, origin, k).firstOrNull()
+            val topId = topSuggestion?.placeId
+            if (!topId.isNullOrBlank()) {
+                resolvePlaceDetails(topId)?.let { details ->
+                    val cleanTitle = topSuggestion.title.ifBlank { details.title.ifBlank { query } }
+                    return details.copy(
+                        title = cleanTitle,
+                        queryText = details.queryText.ifBlank { cleanTitle },
+                    )
+                }
+            }
+        }
+        return resolveGeocoderPlace(query)
+    }
+
+    private fun resolveGeocoderPlace(query: String): ResolvedPlace? {
+        val ptPair = geocodeDestinationPlace(query) ?: return null
+        val (pt, title, placeId) = ptPair
+        val preservedQuery = if (title.contains(query, ignoreCase = true)) {
+            title
+        } else if (title.isNotBlank() && !title.equals(query, ignoreCase = true)) {
+            "$query, $title"
+        } else {
+            query
+        }
+        return ResolvedPlace(pt, query, preservedQuery, placeId)
     }
 
     private fun fetchGeocoderSuggestions(query: String, origin: GeoPoint?): List<SearchSuggestion> {
@@ -2622,7 +2805,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         routeStatusNote = "Finding \"$query\"…"
         refresh3dHud()
         Thread {
-            val resolved = geocodeDestination(query)
+            val resolved = resolveSearchQuery(query, currentPos)
             host.runOnUiThread {
                 if (gen != searchGen) return@runOnUiThread
                 if (resolved == null) {
@@ -2630,7 +2813,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     refresh3dHud()
                     host.toast("Couldn't find \"$query\". Try adding city/area or long-press the map.")
                 } else {
-                    setDestination(resolved.first, resolved.second)
+                    setDestination(
+                        resolved.point,
+                        resolved.title,
+                        placeId = resolved.placeId,
+                        queryText = resolved.queryText,
+                    )
                 }
             }
         }.start()
@@ -2659,8 +2847,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
     }
 
-    private fun geocodeDestination(query: String): Pair<GeoPoint, String>? {
-        geocodeAndroidOnly(query)?.let { return it }
+    private fun geocodeDestination(query: String): Pair<GeoPoint, String>? =
+        geocodeDestinationPlace(query)?.let { it.first to it.second }
+
+    private fun geocodeDestinationPlace(query: String): Triple<GeoPoint, String, String?>? {
+        geocodeAndroidOnly(query)?.let { return Triple(it.first, it.second, null) }
         val k = apiKey
         if (k.isEmpty()) return null
         // Fallback: Google Geocoding Web API (supported by Demo Key / Google Cloud key).
@@ -2676,15 +2867,24 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 .optJSONArray("results")?.optJSONObject(0) ?: return null
             val loc = res.optJSONObject("geometry")?.optJSONObject("location") ?: return null
             val name = res.optString("formatted_address").ifBlank { query }
-            GeoPoint(loc.getDouble("lat"), loc.getDouble("lng")) to name
+            val placeId = res.optString("place_id").takeIf { it.isNotBlank() }
+            Triple(GeoPoint(loc.getDouble("lat"), loc.getDouble("lng")), name, placeId)
         } catch (_: Exception) {
             null
         }
     }
 
-    private fun setDestination(target: GeoPoint, label: String, keepNavState: Boolean = false) {
+    private fun setDestination(
+        target: GeoPoint,
+        label: String,
+        keepNavState: Boolean = false,
+        placeId: String? = null,
+        queryText: String? = null,
+    ) {
         destPos = target
         destLabel = label
+        destPlaceId = placeId
+        destQueryText = queryText
         if (!keepNavState && externalNavSnap == null) {
             lastAutoSyncedHint = null
         }
@@ -2883,7 +3083,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             val nowMs = System.currentTimeMillis()
             if (nowMs - lastRerouteAtMs >= 15_000L && dest != null && prefs.mapsApiUsedToday() < prefs.mapsDailyLimit) {
                 lastRerouteAtMs = nowMs
-                setDestination(dest, label, keepNavState = true)
+                setDestination(dest, label, keepNavState = true, placeId = destPlaceId, queryText = destQueryText)
             }
         }
     }
@@ -2898,6 +3098,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         destPos = null
         destLabel = null
+        destPlaceId = null
+        destQueryText = null
+        clearSearchInputsOnly()
         lastAutoSyncedHint = null
         lastAutoSyncedWasRoadOnly = false
         routeSteps = emptyList()
@@ -2948,6 +3151,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         clearBtn.visibility = if (dest != null || navActive || ext != null) View.VISIBLE else View.GONE
         externalMapsBtn.visibility = if (ext != null) View.GONE else View.VISIBLE
         listenerBanner.visibility = if (host.hasListenerAccess()) View.GONE else View.VISIBLE
+        updateSearchBarsState()
         val tMode = prefs.travelMode
         val modeIcon = travelModeIcon(tMode)
         val modeBadge = travelModeBadge(tMode)
@@ -3086,14 +3290,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun openExternalTurnByTurn() {
         val dest = destPos
-        NavRepository.markExternalHandoff(destLabel)
-        val modeParam = travelModeGmapsQueryParam(prefs.travelMode)
-        val uri = if (dest != null) {
-            Uri.parse("https://www.google.com/maps/dir/?api=1&destination=${dest.latitude},${dest.longitude}&travelmode=$modeParam&dir_action=navigate")
-        } else {
-            Uri.parse("https://www.google.com/maps/dir/?api=1&travelmode=$modeParam")
+        val cleanLabel = destLabel?.trim()?.takeIf {
+            it.isNotEmpty() &&
+                !it.equals("Pinned Destination", ignoreCase = true) &&
+                !it.startsWith("Toward ", ignoreCase = true) &&
+                !it.startsWith("🅿️")
         }
-        host.launchExternalGoogleMaps(uri)
+        NavRepository.markExternalHandoff(cleanLabel)
+        val url = buildExternalMapsUrl(dest, destLabel, destPlaceId, destQueryText, prefs.travelMode)
+        host.launchExternalGoogleMaps(Uri.parse(url))
     }
 
     private data class ComputedRoute(
@@ -3800,6 +4005,41 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             Prefs.TRAVEL_CAR -> "driving"
             Prefs.TRAVEL_WALK -> "walking"
             else -> "two-wheeler"
+        }
+
+        internal fun buildExternalMapsUrl(
+            dest: GeoPoint?,
+            label: String?,
+            placeId: String?,
+            queryText: String?,
+            travelMode: Int,
+        ): String {
+            val modeParam = travelModeGmapsQueryParam(travelMode)
+            val pid = placeId?.trim()?.takeIf { it.isNotEmpty() }
+            val nameQuery = queryText?.trim()?.takeIf { it.isNotEmpty() }
+                ?: label?.trim()?.takeIf {
+                    it.isNotEmpty() &&
+                        !it.equals("Pinned Destination", ignoreCase = true) &&
+                        !it.startsWith("Toward ", ignoreCase = true) &&
+                        !it.startsWith("🅿️")
+                }
+            return when {
+                dest != null && pid != null -> {
+                    val destParam = URLEncoder.encode(nameQuery ?: "${dest.latitude},${dest.longitude}", "UTF-8")
+                    val pidParam = URLEncoder.encode(pid, "UTF-8")
+                    "https://www.google.com/maps/dir/?api=1&destination=$destParam&destination_place_id=$pidParam&travelmode=$modeParam&dir_action=navigate"
+                }
+                nameQuery != null -> {
+                    val destParam = URLEncoder.encode(nameQuery, "UTF-8")
+                    "https://www.google.com/maps/dir/?api=1&destination=$destParam&travelmode=$modeParam&dir_action=navigate"
+                }
+                dest != null -> {
+                    "https://www.google.com/maps/dir/?api=1&destination=${dest.latitude},${dest.longitude}&travelmode=$modeParam&dir_action=navigate"
+                }
+                else -> {
+                    "https://www.google.com/maps/dir/?api=1&travelmode=$modeParam"
+                }
+            }
         }
 
         internal fun travelModeSpeedKmh(mode: Int): Double = when (mode) {

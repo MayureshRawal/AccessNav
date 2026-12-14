@@ -90,4 +90,40 @@ class TurnArtAndMapsTest {
         assertTrue(etaText.contains("ETA 12:"))
         assertNull(MapsScreen.formatRecommendationEta(null, Prefs.TRAVEL_BIKE, false))
     }
+
+    @Test fun externalMapsUrlPreservesPlaceIdAndNamedQuery() {
+        val stationPoint = MapsScreen.GeoPoint(18.7481, 73.4090)
+        val withPlaceId = MapsScreen.buildExternalMapsUrl(
+            dest = stationPoint,
+            label = "Lonavala Railway Station",
+            placeId = "ChIJabc123Station",
+            queryText = "Lonavala Railway Station, Lonavala, Maharashtra",
+            travelMode = Prefs.TRAVEL_BIKE,
+        )
+        assertTrue(withPlaceId.contains("destination_place_id=ChIJabc123Station"))
+        assertTrue(withPlaceId.contains("destination=Lonavala+Railway+Station"))
+        assertTrue(withPlaceId.contains("travelmode=two-wheeler"))
+        assertTrue(withPlaceId.contains("dir_action=navigate"))
+
+        val offlineNamed = MapsScreen.buildExternalMapsUrl(
+            dest = stationPoint,
+            label = "Lonavala railway station",
+            placeId = null,
+            queryText = "Lonavala railway station, Lonavala",
+            travelMode = Prefs.TRAVEL_CAR,
+        )
+        assertTrue(offlineNamed.contains("destination=Lonavala+railway+station"))
+        assertTrue(!offlineNamed.contains("18.7481"))
+        assertTrue(offlineNamed.contains("travelmode=driving"))
+
+        val pinned = MapsScreen.buildExternalMapsUrl(
+            dest = stationPoint,
+            label = "Pinned Destination",
+            placeId = null,
+            queryText = null,
+            travelMode = Prefs.TRAVEL_WALK,
+        )
+        assertTrue(pinned.contains("destination=18.7481,73.409"))
+        assertTrue(pinned.contains("travelmode=walking"))
+    }
 }
