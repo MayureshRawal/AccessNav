@@ -36,6 +36,7 @@ import com.th4rv4.zukinav.protocol.ClusterIcon
 import com.th4rv4.zukinav.protocol.ClusterModel
 import com.th4rv4.zukinav.protocol.ClusterModels
 import com.th4rv4.zukinav.protocol.DashDistance
+import com.th4rv4.zukinav.protocol.EngineState
 import com.th4rv4.zukinav.protocol.SuzukiFrames
 import com.th4rv4.zukinav.thermal.ThermalSession
 import com.th4rv4.zukinav.thermal.Thermals

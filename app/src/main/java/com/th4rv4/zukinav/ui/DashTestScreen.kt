@@ -45,7 +45,7 @@ class DashTestScreen(host: MainActivity) : Screen(host) {
     private val textTurn = textInput("HI", 4)
     private val textEta = textInput("RIDER", 6)
     private val textLeft = textInput("ABC1", 4)
-    private val rawIconInput = ui.input("65", "0-255", numeric = true).apply { gravity = Gravity.CENTER }
+    private val rawIconInput = ui.input("65", "0-255", numeric = true) {}.apply { gravity = Gravity.CENTER }
     private var weatherPick = 3 // RAIN
     private val rawFrame7Text = ui.text("", 11f, Palette.MUTED).apply { typeface = android.graphics.Typeface.MONOSPACE }
 
