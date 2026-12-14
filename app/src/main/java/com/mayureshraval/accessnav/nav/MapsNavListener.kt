@@ -1,6 +1,7 @@
 package com.mayureshraval.accessnav.nav
 
 import android.app.Notification
+import android.app.PendingIntent
 import android.app.Person
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -419,9 +420,10 @@ class MapsNavListener : NotificationListenerService() {
         val sub = e.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()
             ?: e.getCharSequence(Notification.EXTRA_INFO_TEXT)?.toString()
         val critical = e.getCharSequence(EXTRA_SHORT_CRITICAL_TEXT)?.toString()
+        val extraLines = collectExtraLines(e, sbn.notification.tickerText?.toString())
         val lht = prefs.leftHandTraffic
 
-        val parsed = NavText.parse(title, text, sub, critical, LocalTime.now(), lht)
+        val parsed = NavText.parse(title, text, sub, critical, LocalTime.now(), lht, extraLines)
         logExtrasIfNew(e)
 
         // The text wins when it has a distance; otherwise use the progress bar.
@@ -432,13 +434,14 @@ class MapsNavListener : NotificationListenerService() {
         )
         val toTurn = parsed.metersToTurn ?: barToTurn
         val remaining = parsed.remainingMeters ?: barRemaining
-        val remSeconds = parseDurationSeconds(sub)
+        val remSeconds = parsed.remainingSeconds ?: parseDurationSeconds(sub)
         if (sbn.notification.category != Notification.CATEGORY_NAVIGATION &&
             toTurn == null && remaining == null && parsed.eta == null &&
             parsed.textIcon == null && !parsed.rerouting && remSeconds == null
         ) {
             return
         }
+        val voiceState = inspectMapsActions(sbn.notification)
         RouteWatch.onPosted(this, title)
 
         var source = "none"
@@ -486,7 +489,7 @@ class MapsNavListener : NotificationListenerService() {
             AppLog.d("Maps", logLine)
             lastLogLine = logLine
         }
-        val destHint = extractDestinationHint(title, text)
+        val destHint = extractDestinationHint(title, text, extraLines) ?: parsed.locationHint
         NavRepository.update(
             NavSnapshot(
                 icon = icon,
@@ -502,8 +505,55 @@ class MapsNavListener : NotificationListenerService() {
                 fromExternalGoogleMaps = true,
                 destinationHint = destHint,
                 remainingSeconds = (remSeconds ?: lastRemainingSeconds).also { lastRemainingSeconds = it },
+                externalVoiceMode = voiceState,
             ),
         )
+    }
+
+    private fun collectExtraLines(e: android.os.Bundle, ticker: String?): List<String> {
+        val out = ArrayList<String>(6)
+        for (k in listOf(
+            Notification.EXTRA_BIG_TEXT,
+            Notification.EXTRA_INFO_TEXT,
+            Notification.EXTRA_SUMMARY_TEXT,
+            Notification.EXTRA_CONVERSATION_TITLE,
+        )) {
+            e.getCharSequence(k)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { out += it }
+        }
+        @Suppress("DEPRECATION")
+        val lines = e.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+        lines?.forEach { cs -> cs?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { out += it } }
+        ticker?.trim()?.takeIf { it.isNotEmpty() }?.let { out += it }
+        return out.distinct()
+    }
+
+    private fun inspectMapsActions(n: Notification): Int? {
+        val actions = n.actions
+        if (actions.isNullOrEmpty()) {
+            NavRepository.setExternalActions(null, null, null, null)
+            return null
+        }
+        var muteIntent: PendingIntent? = null
+        var alertsIntent: PendingIntent? = null
+        var unmuteIntent: PendingIntent? = null
+        var exitIntent: PendingIntent? = null
+        for (a in actions) {
+            val t = a.title?.toString()?.trim().orEmpty()
+            if (t.isEmpty()) continue
+            when {
+                EXIT_WORDS.containsMatchIn(t) -> exitIntent = a.actionIntent
+                UNMUTE_WORDS.containsMatchIn(t) -> unmuteIntent = a.actionIntent
+                ALERTS_WORDS.containsMatchIn(t) -> alertsIntent = a.actionIntent
+                MUTE_WORDS.containsMatchIn(t) -> muteIntent = a.actionIntent
+            }
+        }
+        NavRepository.setExternalActions(muteIntent, alertsIntent, unmuteIntent, exitIntent)
+        return when {
+            unmuteIntent != null -> Prefs.VOICE_MUTE
+            alertsIntent != null && muteIntent == null -> Prefs.VOICE_ALERTS
+            muteIntent != null -> Prefs.VOICE_ALL
+            else -> null
+        }
     }
 
     private fun parseDurationSeconds(sub: String?): Int? {
@@ -514,8 +564,8 @@ class MapsNavListener : NotificationListenerService() {
         return (hours * 3600) + (mins * 60)
     }
 
-    private fun extractDestinationHint(title: String?, text: String?): String? {
-        for (candidate in listOfNotNull(title, text)) {
+    private fun extractDestinationHint(title: String?, text: String?, extras: List<String>): String? {
+        for (candidate in listOfNotNull(title, text) + extras) {
             val m = ARRIVING_AT.find(candidate.trim())
             if (m != null) {
                 val place = m.groupValues[1].trim()
@@ -601,7 +651,12 @@ class MapsNavListener : NotificationListenerService() {
 
         /** Safe trigger from UI resume to pull any active Google Maps guidance notification immediately. */
         fun refreshActive() {
-            instance?.let { l -> l.main.post { l.refreshActiveGuidance() } }
+            val l = instance ?: return
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                l.refreshActiveGuidance()
+            } else {
+                l.main.post { l.refreshActiveGuidance() }
+            }
         }
 
         /** Notification.Builder.setShortCriticalText (Android 16). */
@@ -619,6 +674,10 @@ class MapsNavListener : NotificationListenerService() {
         /** Notification.CallStyle's Decline button. */
         const val EXTRA_DECLINE_INTENT = "android.declineIntent"
         private val DECLINE_WORDS = Regex("""(?i)\b(decline|reject|dismiss)\b|अस्वीकार|रिजेक्ट""")
+        private val MUTE_WORDS = Regex("""(?i)\b(mute|sound\s*off|turn\s+off\s+voice|silence)\b""")
+        private val UNMUTE_WORDS = Regex("""(?i)\b(unmute|sound\s*on|turn\s+on\s+voice|voice\s*on)\b""")
+        private val ALERTS_WORDS = Regex("""(?i)\balerts?\s*(only)?\b""")
+        private val EXIT_WORDS = Regex("""(?i)\b(exit\s*navigation|exit|stop\s*navigation)\b""")
         private val DURATION_HOURS = Regex("""(\d+)\s*(?:hr|hrs|hour|hours|h)\b""", RegexOption.IGNORE_CASE)
         private val DURATION_MINS = Regex("""(\d+)\s*(?:min|mins|minute|minutes)\b""", RegexOption.IGNORE_CASE)
         private val ARRIVING_AT = Regex("""^arriving\s+at\s+(.+)$""", RegexOption.IGNORE_CASE)

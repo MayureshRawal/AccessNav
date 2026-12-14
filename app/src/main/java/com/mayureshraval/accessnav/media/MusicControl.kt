@@ -2,18 +2,26 @@ package com.mayureshraval.accessnav.media
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
 import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import com.mayureshraval.accessnav.nav.MapsNavListener
 import com.mayureshraval.accessnav.ui.Palette
 import com.mayureshraval.accessnav.ui.Ui
@@ -26,11 +34,14 @@ import com.mayureshraval.accessnav.ui.Ui
  */
 object MusicControl {
 
+    const val YT_MUSIC_PKG = "com.google.android.apps.youtube.music"
+
     data class TrackState(
         val title: String,
         val artist: String,
         val playing: Boolean,
         val hasSession: Boolean,
+        val pkg: String? = null,
     )
 
     private var appCtx: Context? = null
@@ -105,6 +116,34 @@ object MusicControl {
         main.postDelayed({ refreshState() }, 250L)
     }
 
+    /** Opens YouTube Music app (or active music player / YT Music web fallback). */
+    fun openYtMusicApp(context: Context) {
+        val pm = context.packageManager
+        val ytIntent = pm.getLaunchIntentForPackage(YT_MUSIC_PKG)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (ytIntent != null) {
+            runCatching { context.startActivity(ytIntent); return }
+        }
+        val ctrl = activeCtrl
+        if (ctrl != null) {
+            val sa = ctrl.sessionActivity
+            if (sa != null) {
+                if (runCatching { sa.send(); true }.getOrDefault(false)) return
+            }
+            val pkgLaunch = pm.getLaunchIntentForPackage(ctrl.packageName)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (pkgLaunch != null && runCatching { context.startActivity(pkgLaunch); true }.getOrDefault(false)) return
+        }
+        val web = Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (!runCatching { context.startActivity(web); true }.getOrDefault(false)) {
+            Toast.makeText(context, "YouTube Music is not installed", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun sendMediaKey(keyCode: Int) {
         val am = appCtx?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         runCatching {
@@ -154,22 +193,74 @@ object MusicControl {
                 .ifBlank { meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)?.trim().orEmpty() }
                 .ifBlank { c.packageName }
             val playing = c.playbackState?.state == PlaybackState.STATE_PLAYING
-            TrackState(title = title, artist = artist, playing = playing, hasSession = true)
+            TrackState(title = title, artist = artist, playing = playing, hasSession = true, pkg = c.packageName)
         }
         current = nextState
         val snapshot = listeners.toList()
         snapshot.forEach { it(nextState) }
     }
 
+    /** Circular YouTube Music emblem (#FF0033 circle + white ring + play triangle). */
+    class YtMusicIconView(context: Context, dp: (Int) -> Int, private val boxDp: Int = 30) : View(context) {
+        private val redPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#FF0033") }
+        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+        }
+        private val triPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        private val triPath = Path()
+        private val sizePx = dp(boxDp)
+
+        init {
+            ringPaint.strokeWidth = dp(2).toFloat().coerceAtLeast(2f)
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            setMeasuredDimension(sizePx, sizePx)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val cx = width * 0.5f
+            val cy = height * 0.5f
+            val r = minOf(cx, cy) * 0.92f
+            canvas.drawCircle(cx, cy, r, redPaint)
+            canvas.drawCircle(cx, cy, r * 0.62f, ringPaint)
+            val tr = r * 0.34f
+            triPath.reset()
+            triPath.moveTo(cx - tr * 0.45f, cy - tr * 0.72f)
+            triPath.lineTo(cx + tr * 0.85f, cy)
+            triPath.lineTo(cx - tr * 0.45f, cy + tr * 0.72f)
+            triPath.close()
+            canvas.drawPath(triPath, triPaint)
+        }
+    }
+
     /** Creates a compact single-row player strip usable in both [MapsScreen] and [RideScreen]. */
     class Strip(private val ui: Ui, private val floatingOverlay: Boolean) {
-        private val titleView = ui.text("Music Control", 13f, Palette.TEXT, Ui.Weight.BOLD).apply {
+        private val titleView = ui.text("YouTube Music", 13f, Palette.TEXT, Ui.Weight.BOLD).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
-        private val artistView = ui.text("Tap ▶ to play", 11f, Palette.MUTED).apply {
+        private val artistView = ui.text("Tap badge to open · ▶ to play", 11f, Palette.MUTED).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+        }
+        private val ytBadge = YtMusicIconView(ui.ctx, ui::dp, 28).apply {
+            contentDescription = "Open YouTube Music"
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { openYtMusicApp(ui.ctx) }
+        }
+        private val openYtPill = ui.text("YT ↗", 11f, Palette.TEXT, Ui.Weight.BOLD).apply {
+            gravity = Gravity.CENTER
+            isSingleLine = true
+            maxLines = 1
+            minimumHeight = ui.dp(30)
+            setPadding(ui.dp(8), ui.dp(4), ui.dp(8), ui.dp(4))
+            background = ui.pressable(Palette.INSET, 10, Palette.BORDER)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { openYtMusicApp(ui.ctx) }
         }
         private val prevBtn = ctrlBtn("⏮") { prev() }
         private val playBtn = ui.text("▶", 13f, Palette.ON_ACCENT, Ui.Weight.BOLD).apply {
@@ -194,22 +285,24 @@ object MusicControl {
             }
             background = ui.rounded(bg, 18, Palette.BORDER)
             if (floatingOverlay) elevation = ui.dp(4).toFloat()
-            setPadding(ui.dp(12), ui.dp(8), ui.dp(10), ui.dp(8))
+            setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8))
+            addView(ytBadge, LinearLayout.LayoutParams(ui.dp(28), ui.dp(28)).apply { marginEnd = ui.dp(8) })
             addView(
-                ui.text("♪", 15f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
-                    gravity = Gravity.CENTER
-                    setPadding(0, 0, ui.dp(8), 0)
+                ui.vstack(1, titleView, artistView).apply {
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener { openYtMusicApp(ui.ctx) }
                 },
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = ui.dp(6) },
             )
-            addView(
-                ui.vstack(1, titleView, artistView),
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = ui.dp(8) },
-            )
-            addView(prevBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            addView(openYtPill, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 marginEnd = ui.dp(6)
             })
+            addView(prevBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = ui.dp(5)
+            })
             addView(playBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                marginEnd = ui.dp(6)
+                marginEnd = ui.dp(5)
             })
             addView(nextBtn)
         }

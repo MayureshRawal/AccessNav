@@ -26,6 +26,8 @@ object NavText {
         val textIcon: ClusterIcon?,
         /** Maps is recalculating the route ("Rerouting..."). */
         val rerouting: Boolean,
+        val remainingSeconds: Int? = null,
+        val locationHint: String? = null,
     )
 
     private val DISTANCE = Regex("""(\d+(?:[.,]\d+)?)\s*(km|mi|ft|yd|m)\b""", RegexOption.IGNORE_CASE)
@@ -42,18 +44,82 @@ object NavText {
         shortCriticalText: String?,
         now: LocalTime,
         leftHandTraffic: Boolean = true,
+        extraLines: List<String> = emptyList(),
     ): Parsed {
         val (dist, instruction) = splitTitle(title, text, shortCriticalText)
-        val status = subText.orEmpty()
+        val statusParts = (listOfNotNull(subText) + extraLines).filter { it.isNotBlank() }
+        val status = statusParts.joinToString(" · ")
+        val eta = parseEta(status, now)
+        val remSecs = parseDurationSeconds(status) ?: eta?.let { secondsUntilEta(now, it) }
+        val allCandidates = listOfNotNull(title, text, subText) + extraLines
         return Parsed(
             metersToTurn = dist?.let(::toMeters),
             instruction = instruction,
             remainingMeters = DISTANCE.find(status)?.value?.let(::toMeters),
-            eta = parseEta(status, now),
+            eta = eta,
             textIcon = maneuverFromText(listOfNotNull(title, text).joinToString(" "), leftHandTraffic),
             rerouting = REROUTING.containsMatchIn(listOfNotNull(title, text, subText).joinToString(" ")),
+            remainingSeconds = remSecs,
+            locationHint = extractLocationHint(allCandidates, instruction),
         )
     }
+
+    fun parseDurationSeconds(status: String): Int? {
+        if (status.isBlank()) return null
+        val hours = HOURS.find(status)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val mins = MINUTES.find(status)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        if (hours == 0 && mins == 0) return null
+        return (hours * 3600) + (mins * 60)
+    }
+
+    fun secondsUntilEta(now: LocalTime, eta: LocalTime): Int? {
+        val nowMin = now.hour * 60 + now.minute
+        var etaMin = eta.hour * 60 + eta.minute
+        if (etaMin < nowMin - 5) etaMin += 24 * 60
+        val diffMin = etaMin - nowMin
+        return if (diffMin in 1..720) diffMin * 60 else null
+    }
+
+    private val DEST_PREFIX = Regex(
+        """^(?:arriving\s+at|arrive\s+at|destination\s*:\s*|heading\s+to|to)\s+(.+)$""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val ROAD_TARGET = Regex("""\b(?:towards?|onto|into)\s+([^·•|]+)$""", RegexOption.IGNORE_CASE)
+    private val GENERIC_PLACE = Regex("""^(?:navigation|rerouting|recalculating|your destination|destination|google maps)$""", RegexOption.IGNORE_CASE)
+
+    /** Extracts a human-readable destination or target road/place from Maps notification strings. */
+    fun extractLocationHint(candidates: List<String>, instruction: String?): String? {
+        for (raw in candidates) {
+            for (seg in raw.split(SEPARATOR)) {
+                val s = seg.trim()
+                if (s.isBlank()) continue
+                DEST_PREFIX.find(s)?.let { m ->
+                    val p = m.groupValues[1].trim()
+                    if (p.length >= 2 && !CLOCK.containsMatchIn(p) && !DISTANCE_ONLY.matches(p) && !GENERIC_PLACE.matches(p)) {
+                        return p
+                    }
+                }
+            }
+        }
+        // Check trailing/non-metric segments in candidate lines (e.g. "25 min · 9.9 km · 10:11 pm · Thane Station").
+        for (raw in candidates.drop(2)) {
+            for (seg in raw.split(SEPARATOR)) {
+                val s = seg.trim()
+                if (s.length < 3) continue
+                if (DISTANCE_ONLY.matches(s) || CLOCK.containsMatchIn(s) || DURATION_ONLY.matches(s) || REROUTING.containsMatchIn(s)) continue
+                if (!GENERIC_PLACE.matches(s)) return s
+            }
+        }
+        // Fallback: road/target name from current instruction ("Head south toward Waghbil Rd").
+        val inst = instruction?.trim().orEmpty()
+        ROAD_TARGET.find(inst)?.let { m ->
+            val target = m.groupValues[1].trim()
+            if (target.length >= 2 && !GENERIC_PLACE.matches(target)) return target
+        }
+        return null
+    }
+
+    private val DURATION_ONLY = Regex("""^\s*(?:\d+\s*(?:hr|hrs|hour|hours|h)\s*)?(?:\d+\s*(?:min|mins|minute|minutes))?\s*(?:ETA)?\s*$""", RegexOption.IGNORE_CASE)
 
     private val REROUTING = Regex("\\b(rerouting|recalculating|re-routing)\\b", RegexOption.IGNORE_CASE)
 

@@ -1,5 +1,6 @@
 package com.mayureshraval.accessnav.nav
 
+import android.app.PendingIntent
 import android.os.Handler
 import android.os.Looper
 import com.mayureshraval.accessnav.protocol.ClusterIcon
@@ -25,6 +26,8 @@ data class NavSnapshot(
     val destinationHint: String? = null,
     /** Remaining route duration in seconds when provided by the source, or null. */
     val remainingSeconds: Int? = null,
+    /** Detected external Google Maps voice state (0=Mute, 1=Alerts, 2=All), or null if unknown. */
+    val externalVoiceMode: Int? = null,
 ) {
     val isInApp: Boolean get() = iconSource == SOURCE_INAPP
 
@@ -35,8 +38,8 @@ data class NavSnapshot(
 
 object NavRepository {
 
-    /** Maps removes and reposts its notification mid-route; only end guidance if it stays gone. */
-    private const val END_DEBOUNCE_MS = 4_000L
+    /** Maps removes and reposts its notification mid-route or during app switch; debounce generously. */
+    private const val END_DEBOUNCE_MS = 10_000L
     private const val IN_APP_END_HOLD_MS = 6_000L
 
     private val lock = Any()
@@ -66,6 +69,10 @@ object NavRepository {
     @Volatile private var externalHandoffPending: Boolean = false
     @Volatile private var externalDestinationHint: String? = null
     @Volatile private var inAppDestinationHint: String? = null
+    @Volatile private var muteActionIntent: PendingIntent? = null
+    @Volatile private var alertsActionIntent: PendingIntent? = null
+    @Volatile private var unmuteActionIntent: PendingIntent? = null
+    @Volatile private var exitNavActionIntent: PendingIntent? = null
 
     private val listeners = CopyOnWriteArrayList<(NavSnapshot?) -> Unit>()
     private val externalListeners = CopyOnWriteArrayList<(NavSnapshot?) -> Unit>()
@@ -77,6 +84,10 @@ object NavRepository {
             externalOverrideActive = false
             externalDestinationHint = null
             externalHandoffPending = false
+            muteActionIntent = null
+            alertsActionIntent = null
+            unmuteActionIntent = null
+            exitNavActionIntent = null
             if (current?.fromExternalGoogleMaps == true) {
                 current = null
                 clearedCurrent = true
@@ -180,6 +191,39 @@ object NavRepository {
     fun scheduleInAppEnd(holdMs: Long = IN_APP_END_HOLD_MS) {
         main.removeCallbacks(inAppEndRunnable)
         main.postDelayed(inAppEndRunnable, holdMs)
+    }
+
+    /** Stores notification action PendingIntents exposed by Google Maps for 2-way voice/exit control. */
+    fun setExternalActions(
+        muteIntent: PendingIntent?,
+        alertsIntent: PendingIntent?,
+        unmuteIntent: PendingIntent?,
+        exitIntent: PendingIntent?,
+    ) {
+        synchronized(lock) {
+            muteActionIntent = muteIntent
+            alertsActionIntent = alertsIntent
+            unmuteActionIntent = unmuteIntent
+            exitNavActionIntent = exitIntent
+        }
+    }
+
+    /** Sends a stored Google Maps notification sound/mute action if available. */
+    fun sendExternalVoiceAction(targetMode: Int): Boolean {
+        val intent = synchronized(lock) {
+            when (targetMode) {
+                0 -> muteActionIntent
+                1 -> alertsActionIntent ?: muteActionIntent
+                else -> unmuteActionIntent
+            }
+        } ?: return false
+        return runCatching { intent.send(); true }.getOrDefault(false)
+    }
+
+    /** Sends Google Maps' notification "Exit navigation" action if available. */
+    fun sendExternalExitAction(): Boolean {
+        val intent = synchronized(lock) { exitNavActionIntent } ?: return false
+        return runCatching { intent.send(); true }.getOrDefault(false)
     }
 
     /** Clears only the in-app route state, preserving any active external Google Maps session. */

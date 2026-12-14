@@ -23,7 +23,6 @@ import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.text.format.DateFormat
-import android.transition.TransitionManager
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -116,6 +115,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private var navActive = false
     private var externalNavSnap: NavSnapshot? = null
+    private var lastAutoSyncedHint: String? = null
     private var pinDropMode = false
     private var sheetExpanded = true
     private var satelliteOn = false
@@ -260,7 +260,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val voicePopupStrip: LinearLayout
     private val voicePopupButtons: List<Pair<Int, TextView>>
     private val satelliteCircleBtn: LayersButtonView
-    private val musicCircleBtn: TextView
+    private val musicCircleBtn: FrameLayout
     private val recenterPill: TextView
     private val minimalToggleBtn: TextView
     private val tiltBtn: TextView
@@ -638,7 +638,20 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             isFocusable = true
             setOnClickListener { toggleSatellite() }
         }
-        musicCircleBtn = circleTextBtn("♪", "Music controls") { onMusicCircleClick() }
+        val ytIcon = MusicControl.YtMusicIconView(ui.ctx, ui::dp, 26)
+        musicCircleBtn = FrameLayout(ui.ctx).apply {
+            background = ui.rounded(withAlpha(Palette.SHEET, 0xF2), 22, Palette.BORDER)
+            elevation = ui.dp(4).toFloat()
+            contentDescription = "YouTube Music controls (hold to open YT Music)"
+            isClickable = true
+            isFocusable = true
+            addView(ytIcon, FrameLayout.LayoutParams(ui.dp(26), ui.dp(26), Gravity.CENTER))
+            setOnClickListener { onMusicCircleClick() }
+            setOnLongClickListener {
+                MusicControl.openYtMusicApp(host)
+                true
+            }
+        }
 
         rightControlsCol = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -669,7 +682,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         // Drawer controls
         minimalToggleBtn = compactPill("Minimal") { switchToMinimal() }
         tiltBtn = compactPill("3D") { toggle3d() }
-        followBtn = compactPill("Follow") { centerOnScooter() }
+        followBtn = compactPill("Follow") { toggleFollow() }
         trafficBtn = compactPill("Traffic") { toggleTraffic() }
         satelliteBtn = compactPill("Satellite") { toggleSatellite() }
         externalMapsBtn = compactPill("📍 Open in Maps") { openExternalTurnByTurn() }
@@ -838,9 +851,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             addView(voiceDrawerRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = ui.dp(10)
             })
-            addView(musicStrip.view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = ui.dp(10)
-            })
         }
 
         bottomSheet = SheetContainerLayout(
@@ -875,6 +885,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         bottomStack = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
             addView(recenterRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = ui.dp(8)
+            })
+            addView(musicStrip.view, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = ui.dp(8)
             })
             addView(bottomSheet, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -1380,7 +1393,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             hideKeyboard()
             pinDropMode = true
             pinOverlay.visibility = View.VISIBLE
-            TransitionManager.beginDelayedTransition(topStack)
             pinBanner.visibility = View.VISIBLE
             jsEval("setPinMode(true);")
             updateControlPills()
@@ -1391,7 +1403,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (!pinDropMode) return
         pinDropMode = false
         pinOverlay.visibility = View.GONE
-        TransitionManager.beginDelayedTransition(topStack)
         pinBanner.visibility = View.GONE
         jsEval("setPinMode(false);")
         updateControlPills()
@@ -1404,7 +1415,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun setSheetExpanded(expanded: Boolean) {
         if (sheetExpanded == expanded) return
         sheetExpanded = expanded
-        TransitionManager.beginDelayedTransition(bottomStack)
         updateControlPills()
         refresh3dHud()
     }
@@ -1428,6 +1438,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun selectVoiceMode(modeVal: Int, closePopup: Boolean) {
         val clamped = modeVal.coerceIn(Prefs.VOICE_MUTE, Prefs.VOICE_ALL)
         prefs.voiceMode = clamped
+        val ext = if (!navActive) externalNavSnap else null
+        if (ext != null) {
+            voice.reset()
+            val sent = NavRepository.sendExternalVoiceAction(clamped)
+            if (closePopup) voicePopupOpen = false
+            updateControlPills()
+            host.toast(if (sent) "Synced Google Maps voice: ${VoiceGuidance.modeLabel(clamped)}" else "Google Maps voice locked (change in Maps app)")
+            return
+        }
         voice.mode = clamped
         if (closePopup) voicePopupOpen = false
         updateControlPills()
@@ -1442,15 +1461,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun onMusicCircleClick() {
-        if (!prefs.showMusicBar) {
-            prefs.showMusicBar = true
-            setSheetExpanded(true)
-        } else if (!sheetExpanded) {
-            setSheetExpanded(true)
+        val show = !prefs.showMusicBar
+        prefs.showMusicBar = show
+        musicStrip.view.animate().cancel()
+        if (show) {
+            musicStrip.view.alpha = 0f
+            musicStrip.view.visibility = View.VISIBLE
+            musicStrip.view.animate().alpha(1f).setDuration(120L).start()
         } else {
-            prefs.showMusicBar = false
-            TransitionManager.beginDelayedTransition(bottomStack)
-            refresh3dHud()
+            musicStrip.view.visibility = View.GONE
+            musicStrip.view.alpha = 1f
         }
         updateControlPills()
     }
@@ -1458,16 +1478,24 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun onClearOrStopTapped() {
         when {
             navActive -> stopInAppNavigation(clearRouteToo = true)
+            externalNavSnap != null -> {
+                NavRepository.sendExternalExitAction()
+                dismissExternalNav(clearDrawnRoute = true)
+            }
             destPos != null -> clearRoute()
-            externalNavSnap != null -> dismissExternalNav()
         }
     }
 
-    private fun dismissExternalNav() {
+    private fun dismissExternalNav(clearDrawnRoute: Boolean = false) {
         externalNavSnap = null
+        lastAutoSyncedHint = null
         NavRepository.clear()
         sheetExpanded = true
         jsEval("setNavCameraMode(false);")
+        if (clearDrawnRoute && destPos != null) {
+            clearRoute()
+            return
+        }
         updateControlPills()
         refresh3dHud()
     }
@@ -1482,6 +1510,21 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun toggleTraffic() {
         trafficOn = !trafficOn
         jsEval("setTraffic($trafficOn);")
+        updateControlPills()
+    }
+
+    private fun toggleFollow() {
+        followScooter = !followScooter
+        if (followScooter) {
+            if (currentPos == null && !hasLocationPermission()) {
+                host.requestMapLocation()
+                return
+            }
+            seedInitialLocation()
+            updateScooterOnMap(animate = true)
+        } else {
+            host.toast("Follow paused · Tap Follow or Re-centre")
+        }
         updateControlPills()
     }
 
@@ -1514,7 +1557,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             btn.setTextColor(if (active) Palette.ON_ACCENT else Palette.TEXT)
         }
 
-        val currentVoiceMode = prefs.voiceMode
+        val currentVoiceMode = if (!navActive && externalNavSnap?.externalVoiceMode != null) {
+            externalNavSnap!!.externalVoiceMode!!
+        } else {
+            prefs.voiceMode
+        }
         tiltBtn.text = if (is3dTilt) "3D" else "2D"
         trafficBtn.text = if (trafficOn) "Traffic On" else "Traffic"
         satelliteBtn.text = if (satelliteOn) "Satellite On" else "Satellite"
@@ -1529,11 +1576,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         styleCompact(externalMapsBtn, false)
 
         styleCircleText(voiceCircleBtn, voicePopupOpen || currentVoiceMode != Prefs.VOICE_MUTE)
-        styleCircleText(musicCircleBtn, prefs.showMusicBar && sheetExpanded)
+        musicCircleBtn.background = if (prefs.showMusicBar) {
+            ui.rounded(withAlpha(Palette.ACCENT, 0xEC), 22, Palette.ACCENT_MID)
+        } else {
+            ui.rounded(withAlpha(Palette.SHEET, 0xF2), 22, Palette.BORDER)
+        }
         satelliteCircleBtn.setActive(satelliteOn)
         compassBtn.setHeading(mapHeadingDeg, northUpLocked)
 
-        TransitionManager.beginDelayedTransition(rightControlsCol)
         voicePopupStrip.visibility = if (voicePopupOpen) View.VISIBLE else View.GONE
 
         voicePopupButtons.forEach { (modeVal, btn) ->
@@ -1579,6 +1629,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val wasActive = externalNavSnap != null
         externalNavSnap = external
         if (external != null) {
+            voice.reset()
             if (!wasActive) {
                 sheetExpanded = false
                 voicePopupOpen = false
@@ -1593,15 +1644,50 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 seedInitialLocation()
                 startLocationUpdates()
                 updateScooterOnMap(animate = true)
+                if (activeRoutePoints.size >= 2 && destPos != null) {
+                    pushRouteToJs(activeRoutePoints, destPos!!, destLabel ?: "Destination", fitCamera = false)
+                }
             }
+            maybeAutoDrawSyncedRoute(external)
             updateControlPills()
             refresh3dHud()
         } else if (wasActive) {
+            lastAutoSyncedHint = null
             sheetExpanded = true
             jsEval("setNavCameraMode(false);")
             updateControlPills()
             refresh3dHud()
         }
+    }
+
+    private fun maybeAutoDrawSyncedRoute(ext: NavSnapshot) {
+        if (destPos != null && activeRoutePoints.size >= 2) return
+        val hint = ext.destinationHint?.trim()?.takeIf { it.length >= 3 } ?: return
+        if (hint.equals(lastAutoSyncedHint, ignoreCase = true)) return
+        val origin = currentPos ?: return
+        if (prefs.mapsApiUsedToday() >= prefs.mapsDailyLimit) return
+        lastAutoSyncedHint = hint
+        val gen = ++searchGen
+        Thread {
+            val resolved = geocodeDestination(hint) ?: return@Thread
+            val route = fetchRoutesApi(origin, resolved.first)
+            host.runOnUiThread {
+                if (gen != searchGen || navActive || externalNavSnap == null) return@runOnUiThread
+                destPos = resolved.first
+                destLabel = hint
+                if (route != null && route.points.size >= 2) {
+                    activeRoutePoints = route.points
+                    routeDistanceM = route.distanceMeters
+                    routeDurationSec = route.durationSeconds
+                    pushRouteToJs(route.points, resolved.first, hint, fitCamera = false)
+                } else {
+                    val direct = listOf(origin, resolved.first)
+                    activeRoutePoints = direct
+                    pushRouteToJs(direct, resolved.first, hint, fitCamera = false)
+                }
+                refresh3dHud()
+            }
+        }.start()
     }
 
     // ---- Live Search Recommendations + Geocoding --------------------------
@@ -1889,6 +1975,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun setDestination(target: GeoPoint, label: String, keepNavState: Boolean = false) {
         destPos = target
         destLabel = label
+        if (!keepNavState && externalNavSnap == null) {
+            lastAutoSyncedHint = null
+        }
         if (!keepNavState) {
             if (navActive) {
                 navActive = false
@@ -1960,6 +2049,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun toggleInAppNavigation() {
+        if (externalNavSnap != null && !navActive) {
+            openExternalTurnByTurn()
+            return
+        }
         val dest = destPos
         if (dest == null) {
             openExternalTurnByTurn()
@@ -2092,6 +2185,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         destPos = null
         destLabel = null
+        lastAutoSyncedHint = null
         routeSteps = emptyList()
         currentStepIdx = 0
         lastGuidance = null
@@ -2135,10 +2229,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val is24 = DateFormat.is24HourFormat(host)
         val clockFmt = DateTimeFormatter.ofPattern(if (is24) "HH:mm" else "h:mm a", Locale.US)
 
-        TransitionManager.beginDelayedTransition(topStack)
         fixKeyBtn.visibility = if (mapAuthError) View.VISIBLE else View.GONE
         clearBtn.visibility = if (dest != null || navActive || ext != null) View.VISIBLE else View.GONE
-        externalMapsBtn.visibility = View.VISIBLE
+        externalMapsBtn.visibility = if (ext != null) View.GONE else View.VISIBLE
         sheetDrawerContent.visibility = if (sheetExpanded) View.VISIBLE else View.GONE
         musicStrip.view.visibility = if (prefs.showMusicBar) View.VISIBLE else View.GONE
 
@@ -2204,11 +2297,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 if (sheetExpanded) "Google Maps · $liveSpeed km/h" else "Google Maps · Tap or swipe up",
             ).joinToString(" · ")
             metaText.text = listOfNotNull(hint, "Synced live with Google Maps navigation").joinToString(" · ")
-            if (dest != null) {
-                dashNavBtn.text = "Start Nav"
-            } else {
-                dashNavBtn.text = "Open Maps"
-            }
+            dashNavBtn.text = "📍 Open Maps"
             dashNavBtn.background = ui.accentPressable(14)
             dashNavBtn.setTextColor(Palette.ON_ACCENT)
             return
