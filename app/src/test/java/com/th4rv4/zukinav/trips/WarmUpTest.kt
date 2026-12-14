@@ -81,21 +81,21 @@ class WarmUpTest {
         val b = Bike()
         b.go(10.0, 40)
         b.go(1.0, 0)
-        b.keyOff(8.0)
+        b.keyOff(0.75) // 45s key-off -> same ride
         b.go(4.0, 0) // switched back on, sat a while
         b.go(10.0, 40)
         val trip = b.finish()
         assertEquals(1, trip.stops)
         val s = trip.stopList.single()
-        // From coming to rest until moving again.
-        near(13 * 60L, s.seconds, 10)
+        // From coming to rest until moving again (~5m 45s).
+        near(5 * 60L + 45L, s.seconds, 10)
     }
 
     @Test fun coldRestartMidRideShowsInTheStop() {
         val b = Bike()
         b.go(20.0, 40)
         b.go(0.5, 0)
-        b.keyOff(9.0, coolTo = 30.0) // long enough to stay one ride, engine cooled
+        b.keyOff(0.75, coolTo = 30.0) // within 1 min, engine cooled in test
         b.go(3.0, 0) // warming up again, at rest
         b.go(10.0, 40)
         val trip = b.finish()
@@ -109,7 +109,7 @@ class WarmUpTest {
         val b = Bike()
         b.go(20.0, 40) // engine at 90
         b.go(0.5, 0)
-        b.keyOff(3.0)
+        b.keyOff(0.75)
         b.go(3.0, 0) // still hot: no 10 °C rise
         b.go(10.0, 40)
         assertEquals(0L, b.finish().stopList.single().warmUpSeconds)

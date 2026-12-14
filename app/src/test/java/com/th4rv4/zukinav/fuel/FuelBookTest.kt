@@ -104,8 +104,8 @@ class FuelBookTest {
     @Test fun rangeFromTankSizeUntilLearned() {
         val s = FuelState(gaugeBars = 5, lastOdoKm = 1000, segBar = 5, segStartKm = 1000, segClean = true)
         val r = FuelBook.range(s, 1000, access, FuelBook.mileage(emptyList()))!!
-        // 5.3 L at 50 km/l: 265 km total, minus half of top bar (~21.5 km) -> ~243 km.
-        assertTrue(r.km in 240..250)
+        // 5.3 L at 50 km/l: 265 km total, minus half of top bar of 5 (~26.9 km) -> ~238 km.
+        assertTrue(r.km in 235..242)
         assertTrue(r.estimate)
     }
 

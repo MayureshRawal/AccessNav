@@ -131,12 +131,14 @@ class TripRulesTest {
     @Test fun bluetoothBlipChangesNothing() {
         val r = Ride()
         r.ride(10.0, 60)
-        r.now += 40_000 // no readings for 40 s
+        r.now += 40_000 // mid-ride BT dropout (gapWasRiding = true)
+        r.km += 60 * 40.0 / 3600
+        r.t.onReading(BikeData(60, r.km.toInt(), Math.round(r.km * 10) / 10.0, 0.0, 4, null), r.now, r.route.isOpen(r.now), gapWasRiding = true)
         r.ride(10.0, 60)
         r.end()
         val trip = r.saved.single()
         assertEquals(0, trip.stops)
-        assertEquals(20.0, trip.distanceKm, 0.8)
+        assertEquals(20.6, trip.distanceKm, 0.8)
     }
 
     @Test fun stateWithStopsSurvivesARestart() {

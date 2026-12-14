@@ -48,11 +48,11 @@ class ClusterModelTest {
         assertFalse(ClusterModels.looksLikeCluster("Galaxy Buds"))
     }
 
-    /** Icon IDs pass through unchanged; whether a dash draws them is model-specific. */
+    /** Icon IDs pass through unchanged on variants with accessIcons = false. */
     @Test fun rightHandTrafficIconsAreSentAsIs() {
-        val sf = m("SBM21ABCDEFG")
-        assertEquals(ClusterIcon.RAB_CCW_90.id, sf.adjustIcon(ClusterIcon.RAB_CCW_90.id))
-        assertEquals(ClusterIcon.RAB_CCW_45.id, sf.adjustIcon(ClusterIcon.RAB_CCW_45.id))
-        assertEquals(ClusterIcon.FERRY.id, sf.adjustIcon(ClusterIcon.FERRY.id))
+        val model = m("SAS01ABCDEFG")
+        assertEquals(ClusterIcon.RAB_CCW_90.id, model.adjustIcon(ClusterIcon.RAB_CCW_90.id))
+        assertEquals(ClusterIcon.RAB_CCW_45.id, model.adjustIcon(ClusterIcon.RAB_CCW_45.id))
+        assertEquals(ClusterIcon.FERRY.id, model.adjustIcon(ClusterIcon.FERRY.id))
     }
 }

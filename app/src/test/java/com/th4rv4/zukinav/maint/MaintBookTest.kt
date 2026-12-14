@@ -10,7 +10,7 @@ class MaintBookTest {
     private val day = 86_400_000L
 
     private fun oil(s: MaintState) = s.reminders.first { it.id == MaintBook.OIL_ID }
-    private fun on() = MaintState(MaintBook.defaults().map { it.copy(enabled = true) })
+    private fun on() = MaintState(MaintBook.defaults().map { it.copy(enabled = it.id == MaintBook.OIL_ID) })
 
     @Test fun defaultsAreOffAndDontCount() {
         var s = MaintBook.onOdo(MaintState(), 3_000, t0)

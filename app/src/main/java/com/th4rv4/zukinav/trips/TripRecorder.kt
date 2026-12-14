@@ -196,7 +196,7 @@ class TripRecorder {
         /** Longest step between readings that still counts as riding (longer in Zuki Sim at fast-forward). */
         maxStepMs: Long = MAX_STEP_MS,
     ): Trip? {
-        val finished = finishIfIdle(now, routeOpen)
+        val finished = if (gapWasRiding) null else finishIfIdle(now, routeOpen)
         var a = active
         justStarted = a == null
         if (a == null) {
@@ -331,7 +331,7 @@ class TripRecorder {
         const val ROUTE_OFF_LIMIT_MS = 60_000L
 
         /** The key off at least this long (within 1 min) logs a key-off pause in the same ride. */
-        const val KEY_OFF_STOP_MS = 10_000L
+        const val KEY_OFF_STOP_MS = 15_000L
 
         /** At 0 km/h with the key on at least this long is listed as a stop. */
         const val HALT_STOP_MS = 5 * 60_000L
