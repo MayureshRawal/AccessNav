@@ -17,18 +17,26 @@ val localProps = Properties().apply {
 }
 fun signingValue(name: String): String? = System.getenv(name)?.takeIf { it.isNotBlank() } ?: localProps.getProperty(name)
 val releaseStore: String? = signingValue("RELEASE_STORE_FILE")
+val updateRepo: String = (project.findProperty("appRepo") as String?)?.takeIf { it.isNotBlank() }
+    ?: System.getenv("GITHUB_REPOSITORY")?.takeIf { it.isNotBlank() }
+    ?: "local/AccessNav"
 
 android {
     namespace = "com.th4rv4.zukinav"
     compileSdk = 36
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     defaultConfig {
-        applicationId = "com.th4rv4.zukinav"
+        applicationId = "com.mayureshraval.accessnav"
         minSdk = 29
         targetSdk = 35
         // CI passes -PappVersionName / -PappVersionCode from the git tag.
         versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 1
         versionName = (project.findProperty("appVersionName") as String?) ?: "0.1.0"
+        buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
     }
 
     signingConfigs {

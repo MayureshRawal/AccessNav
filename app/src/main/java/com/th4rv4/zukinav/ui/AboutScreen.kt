@@ -32,10 +32,8 @@ class AboutScreen(host: MainActivity) : Screen(host) {
             aboutCard(),
             ui.listCard(
                 linkRow(R.drawable.ic_code, "Source Code", "github.com/${Updater.REPO}", "https://github.com/${Updater.REPO}"),
-                linkRow(R.drawable.ic_globe, "Website", "th4rv4.github.io/Zuki_Nav", WEBSITE),
-                linkRow(R.drawable.ic_bug, "Report A Bug", "Opens GitHub Issues", "https://github.com/${Updater.REPO}/issues"),
+                linkRow(R.drawable.ic_bug, "Releases", "github.com/${Updater.REPO}/releases", Updater.RELEASES_PAGE),
             ),
-            supportCard(),
             ui.text("Unofficial, not affiliated with Suzuki", 12f, Palette.MUTED).apply { gravity = Gravity.CENTER },
         )
     }
@@ -59,10 +57,10 @@ class AboutScreen(host: MainActivity) : Screen(host) {
             iconRow,
             ui.vstack(
                 2,
-                ui.text("Zuki Nav", 18f, Palette.TEXT, Ui.Weight.BOLD).apply { gravity = Gravity.CENTER },
-                ui.text("v${host.versionName()} · Free and open source · MIT licence", 12f, Palette.MUTED).apply { gravity = Gravity.CENTER },
+                ui.text("Access Nav", 18f, Palette.TEXT, Ui.Weight.BOLD).apply { gravity = Gravity.CENTER },
+                ui.text("v${host.versionName()} · Personal privacy-hardened build · MIT licence", 12f, Palette.MUTED).apply { gravity = Gravity.CENTER },
             ),
-            ui.text(DEVELOPER, 13f, Palette.TEXT_SOFT).apply { gravity = Gravity.CENTER },
+            ui.text(ABOUT_NOTE, 13f, Palette.TEXT_SOFT).apply { gravity = Gravity.CENTER },
             gapDp = 10,
             padDp = 18,
         )
@@ -82,52 +80,8 @@ class AboutScreen(host: MainActivity) : Screen(host) {
             setOnClickListener { host.openUrl(url) }
         }
 
-    private fun supportCard(): LinearLayout {
-        val pay = ui.button("Pay With UPI", Ui.Btn.PRIMARY, 46) { payWithUpi() }
-        val copy = ui.button("Copy ID", Ui.Btn.SECONDARY, 46) { copyUpi() }
-        return ui.card(
-            ui.vstack(
-                2,
-                ui.text("Support The Developer", 15f, Palette.TEXT, Ui.Weight.BOLD),
-                ui.text("Zuki Nav is free and always will be. If it made your rides better, a small UPI tip keeps it going.", 12f, Palette.MUTED),
-            ),
-            ui.text(UPI_ID, 16f, Palette.TEXT, Ui.Weight.MEDIUM).apply { setTextIsSelectable(true) },
-            ui.hstack(8, pay, copy, weighted = true),
-            gapDp = 12,
-        ).apply {
-            background = android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
-                intArrayOf(Accents.withAlpha(Palette.ACCENT, 0x24), Accents.withAlpha(Palette.ACCENT_END, 0x24)),
-            ).apply {
-                cornerRadius = ui.dp(20).toFloat()
-                setStroke(ui.dp(1), Accents.withAlpha(Palette.ACCENT_END, 0x45))
-            }
-        }
-    }
-
-    /** Opens any UPI app (GPay, PhonePe, Paytm…) with the ID filled in. */
-    private fun payWithUpi() {
-        val uri = android.net.Uri.parse("upi://pay?pa=$UPI_ID&pn=Zuki%20Nav&cu=INR&tn=Support%20Zuki%20Nav")
-        try {
-            host.startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_VIEW, uri), "Pay With"))
-        } catch (e: Exception) {
-            host.toast("No UPI app found. Copy the ID instead.")
-        }
-    }
-
-    private fun copyUpi() {
-        val cm = host.getSystemService(android.content.ClipboardManager::class.java)
-        cm?.setPrimaryClip(android.content.ClipData.newPlainText("UPI ID", UPI_ID))
-        // Android 13 and up shows its own "Copied" message.
-        if (android.os.Build.VERSION.SDK_INT < 33) host.toast("UPI ID copied")
-    }
-
-
     private companion object {
-        const val UPI_ID = "atharvaagnihotri@upi"
-        const val WEBSITE = "https://th4rv4.github.io/Zuki_Nav/"
-        const val DEVELOPER = "Made by Atharva (th4rv4), a 21-year-old Android developer with a passion for riding, " +
-            "currently rocking his Gixxer SF 250. He built Zuki Nav to get Google Maps directions on his own " +
-            "Ride Connect dash, and kept adding what he wanted on every ride since."
+        const val ABOUT_NOTE = "Personal build based on Zuki Nav (MIT). Updates point only to your own repository, " +
+            "and all SMS and OTP notifications are blocked in code before being read."
     }
 }

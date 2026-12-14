@@ -559,7 +559,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             host, "Messages",
             listOf(
                 ui.listCard(
-                    ui.switchRow("Message Alerts", "New WhatsApp and SMS messages on the dash", prefs.messageAlerts) {
+                    ui.switchRow("Message Alerts", "New WhatsApp messages on the dash (SMS & OTPs blocked)", prefs.messageAlerts) {
                         prefs.messageAlerts = it
                     },
                     ui.switchRow(
@@ -569,9 +569,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                     ) {
                         prefs.messagesSavedOnly = it
                     },
-                    ui.switchRow("Skip Business SMS", "Bank, OTP, government and promo senders, like AD-HPGOVT", prefs.skipBusinessSms) {
-                        prefs.skipBusinessSms = it
-                    },
+                    ui.row("SMS & OTP Protection", "All SMS and OTP notifications are blocked in code before reading"),
                 ),
                 ui.sectionHeader(R.drawable.ic_sec_message, "Unread While Parked"),
                 ui.listCard(

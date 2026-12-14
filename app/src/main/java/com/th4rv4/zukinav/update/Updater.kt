@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.os.Handler
 import android.os.Looper
+import com.th4rv4.zukinav.BuildConfig
 import com.th4rv4.zukinav.util.AppLog
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -28,10 +29,10 @@ data class Release(
  */
 object Updater {
 
-    const val REPO = "th4rv4/Zuki_Nav"
-    private const val LATEST = "https://api.github.com/repos/$REPO/releases/latest"
-    const val RELEASES_PAGE = "https://github.com/$REPO/releases"
-    private const val ALL = "https://api.github.com/repos/$REPO/releases?per_page=30"
+    val REPO: String get() = BuildConfig.UPDATE_REPO
+    private val LATEST: String get() = "https://api.github.com/repos/$REPO/releases/latest"
+    val RELEASES_PAGE: String get() = "https://github.com/$REPO/releases"
+    private val ALL: String get() = "https://api.github.com/repos/$REPO/releases?per_page=30"
 
     sealed interface State {
         data object Idle : State

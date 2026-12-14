@@ -58,7 +58,7 @@ jobs:
         run: |
           chmod +x gradlew
           mkdir -p dist
-          VERSION_ARGS="-PappVersionName=${{ steps.version.outputs.name }} -PappVersionCode=${{ github.run_number }}"
+          VERSION_ARGS="-PappVersionName=${{ steps.version.outputs.name }} -PappVersionCode=${{ github.run_number }} -PappRepo=${{ github.repository }}"
           if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
             echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
             export RELEASE_STORE_FILE="$RUNNER_TEMP/release.jks"
