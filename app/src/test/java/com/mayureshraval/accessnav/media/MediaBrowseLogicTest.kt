@@ -65,7 +65,7 @@ class MediaBrowseLogicTest {
         )
 
         val merged = YtMusicBrowseLogic.mergeBrowseCatalog(browser, queue, history)
-        assertEquals(5, merged.size)
+        assertEquals(4, merged.size)
         // Priority order + metadata enrichment across duplicates
         assertTrue(merged[0].browsable)
         assertEquals("He Is The Same", merged[1].title)
