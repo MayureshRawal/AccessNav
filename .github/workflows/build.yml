@@ -55,6 +55,7 @@ jobs:
           RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
         run: |
           chmod +x gradlew
           mkdir -p dist
@@ -65,6 +66,7 @@ jobs:
             ./gradlew --no-daemon :app:testReleaseUnitTest :app:assembleRelease $VERSION_ARGS
             cp app/build/outputs/apk/release/app-release.apk "dist/mayuresh-access-abs-rc-${{ github.ref_name }}.apk"
             rm -f "$RUNNER_TEMP/release.jks"
+            keytool -printcert -jarfile "dist/mayuresh-access-abs-rc-${{ github.ref_name }}.apk" | grep -E "SHA1:|SHA256:" || true
           else
             echo "::warning::No release key set: building the debug APK"
             ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug $VERSION_ARGS

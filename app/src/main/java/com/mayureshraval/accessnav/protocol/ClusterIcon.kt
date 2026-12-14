@@ -57,7 +57,7 @@ enum class ClusterIcon(val id: Int, val label: String) {
     CURVE_RIGHT(35, "Curve Right"),
     CURVE_SHARP_RIGHT(36, "Curve Sharp Right"),
     CURVE_LEFT(37, "Curve Left"),
-    TAKE_RAMP(38, "Take The Ramp"),
+    TAKE_RAMP(38, "Take Left Ramp"),
     /** U-turn for left-hand traffic (Mappls 41) - the one India uses. */
     U_TURN(39, "U-Turn"),
     HEAD_NORTH(40, "Head North"),

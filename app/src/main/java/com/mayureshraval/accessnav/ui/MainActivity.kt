@@ -166,6 +166,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        (screens["maps"] as? MapsScreen)?.onDestroyMap()
         try { unregisterReceiver(bluetoothReceiver) } catch (_: Exception) {}
         bluetoothSheet?.dismiss()
         Updater.removeListener(launchCheckListener)
@@ -326,7 +327,7 @@ class MainActivity : Activity() {
 
     @Deprecated("Back from Setup returns to the tabs")
     override fun onBackPressed() {
-        if (current is MapsScreen && (current as MapsScreen).goBackInMap()) return
+        if (current is MapsScreen && (current as MapsScreen).clearRouteIfOpen()) return
         if (current is TripDetailScreen) showTab(Tab.TRIPS)
         else if (current is StopsScreen) showTrip((current as StopsScreen).tripId)
         else if (current is DashTestScreen) showSettingsPage(SettingsScreen.PAGE_TROUBLESHOOTING)
@@ -605,8 +606,17 @@ class MainActivity : Activity() {
                 if (hasContactsPermission()) prefs.contactsDenials = 0
                 else if (grantResults.isNotEmpty()) prefs.contactsDenials = prefs.contactsDenials + 1
             }
+            REQ_MAP_LOCATION -> Unit
         }
         current?.onShow()
+    }
+
+    /** Asks foreground location permission for the in-app native 3D map. */
+    fun requestMapLocation() {
+        requestPermissions(
+            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+            REQ_MAP_LOCATION,
+        )
     }
 
     // ---- location for trip places -----------------------------------------
@@ -969,6 +979,7 @@ class MainActivity : Activity() {
         private const val REQ_BACKUP_OPEN = 6
         private const val REQ_WAKE = 7
         private const val REQ_PAPER = 8
+        private const val REQ_MAP_LOCATION = 11
     }
 }
 

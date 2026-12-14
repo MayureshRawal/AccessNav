@@ -182,8 +182,12 @@ class TurnRingView(ctx: Context) : View(ctx) {
             return
         }
         val half = r * 0.62f
-        if (a.roundaboutExitDeg != null || a.roundaboutEnterOnly) {
-            drawRoundabout(canvas, cx, cy, half, a)
+        if (a.shape != TurnArt.Shape.DRAWABLE) {
+            if (a.shape == TurnArt.Shape.ROUNDABOUT) {
+                drawRoundabout(canvas, cx, cy, half, a)
+            } else {
+                drawAccessShape(canvas, cx, cy, half, a)
+            }
             return
         }
         val d = context.getDrawable(a.res)?.mutate() ?: return
@@ -194,6 +198,142 @@ class TurnRingView(ctx: Context) : View(ctx) {
         canvas.rotate(a.rotation, cx, cy)
         if (a.mirrored) canvas.scale(-1f, 1f, cx, cy)
         d.draw(canvas)
+        canvas.restore()
+    }
+
+    private fun drawArrowHead(canvas: Canvas, x: Float, y: Float, angleRad: Double, headLen: Float, paint: Paint) {
+        val w1 = angleRad + Math.toRadians(142.0)
+        val w2 = angleRad - Math.toRadians(142.0)
+        canvas.drawLine(x, y, x + headLen * Math.cos(w1).toFloat(), y + headLen * Math.sin(w1).toFloat(), paint)
+        canvas.drawLine(x, y, x + headLen * Math.cos(w2).toFloat(), y + headLen * Math.sin(w2).toFloat(), paint)
+    }
+
+    /** Crisp vector shapes matching the Suzuki Access 125 LCD dot-matrix icons. */
+    private fun drawAccessShape(canvas: Canvas, cx: Float, cy: Float, half: Float, a: TurnArt.Art) {
+        val s = half * 0.88f
+        val strokeW = maxOf(context.dpf(2.4f), half * 0.15f)
+        val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = strokeW
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            color = withAlpha(Palette.TEXT, 0.30f)
+        }
+        val activePaint = Paint(basePaint).apply { color = Palette.TEXT }
+        val headLen = half * 0.34f
+        canvas.save()
+        canvas.translate(cx, cy)
+        if (a.mirrored) canvas.scale(-1f, 1f)
+        when (a.shape) {
+            TurnArt.Shape.SHARP -> {
+                // Tall stem going up, cutting sharply 135 deg down-right (mirror = Sharp Left).
+                val p = android.graphics.Path().apply {
+                    moveTo(-0.46f * s, 0.85f * s)
+                    lineTo(-0.46f * s, -0.78f * s)
+                    lineTo(0.68f * s, 0.36f * s)
+                }
+                canvas.drawPath(p, activePaint)
+                drawArrowHead(canvas, 0.68f * s, 0.36f * s, Math.toRadians(45.0), headLen, activePaint)
+            }
+            TurnArt.Shape.RAMP -> {
+                // Adjacent straight vertical lane + continuing main road + 45 deg off-ramp branch.
+                canvas.drawLine(-0.56f * s, 0.86f * s, -0.56f * s, -0.84f * s, basePaint)
+                canvas.drawLine(-0.14f * s, 0.86f * s, -0.14f * s, -0.84f * s, basePaint)
+                val p = android.graphics.Path().apply {
+                    moveTo(-0.14f * s, 0.86f * s)
+                    lineTo(-0.14f * s, 0.22f * s)
+                    quadTo(-0.14f * s, -0.02f * s, 0.08f * s, -0.22f * s)
+                    lineTo(0.68f * s, -0.68f * s)
+                }
+                canvas.drawPath(p, activePaint)
+                drawArrowHead(canvas, 0.68f * s, -0.68f * s, Math.toRadians(-38.0), headLen, activePaint)
+            }
+            TurnArt.Shape.BRANCH -> {
+                // Continuous vertical road with a 90 deg side branch mid-trunk.
+                canvas.drawLine(-0.34f * s, 0.86f * s, -0.34f * s, -0.84f * s, basePaint)
+                val p = android.graphics.Path().apply {
+                    moveTo(-0.34f * s, 0.86f * s)
+                    lineTo(-0.34f * s, 0.16f * s)
+                    quadTo(-0.34f * s, -0.04f * s, -0.12f * s, -0.04f * s)
+                    lineTo(0.76f * s, -0.04f * s)
+                }
+                canvas.drawPath(p, activePaint)
+                drawArrowHead(canvas, 0.76f * s, -0.04f * s, 0.0, headLen, activePaint)
+            }
+            TurnArt.Shape.END_OF_ROAD -> {
+                // T-junction: flat horizontal cap extending opposite side, turning 90 deg to exit.
+                canvas.drawLine(-0.72f * s, -0.44f * s, -0.16f * s, -0.44f * s, basePaint)
+                val p = android.graphics.Path().apply {
+                    moveTo(-0.16f * s, 0.86f * s)
+                    lineTo(-0.16f * s, -0.22f * s)
+                    quadTo(-0.16f * s, -0.44f * s, 0.08f * s, -0.44f * s)
+                    lineTo(0.76f * s, -0.44f * s)
+                }
+                canvas.drawPath(p, activePaint)
+                drawArrowHead(canvas, 0.76f * s, -0.44f * s, 0.0, headLen, activePaint)
+            }
+            TurnArt.Shape.KEEP -> {
+                // Continuing vertical road + angled split arrow (Keep Right; mirrored = Keep Left).
+                canvas.drawLine(-0.26f * s, 0.86f * s, -0.26f * s, -0.84f * s, basePaint)
+                val p = android.graphics.Path().apply {
+                    moveTo(-0.26f * s, 0.86f * s)
+                    lineTo(-0.26f * s, 0.24f * s)
+                    lineTo(0.64f * s, -0.66f * s)
+                }
+                canvas.drawPath(p, activePaint)
+                drawArrowHead(canvas, 0.64f * s, -0.66f * s, Math.toRadians(-45.0), headLen, activePaint)
+            }
+            TurnArt.Shape.FORK_SHARP -> {
+                // Full-height vertical road with sharp 135 deg branch down-right (mirror = Fork Sharp Left).
+                canvas.drawLine(-0.46f * s, 0.86f * s, -0.46f * s, -0.84f * s, basePaint)
+                val p = android.graphics.Path().apply {
+                    moveTo(-0.46f * s, 0.86f * s)
+                    lineTo(-0.46f * s, -0.56f * s)
+                    lineTo(0.66f * s, 0.44f * s)
+                }
+                canvas.drawPath(p, activePaint)
+                drawArrowHead(canvas, 0.66f * s, 0.44f * s, Math.toRadians(42.0), headLen, activePaint)
+            }
+            TurnArt.Shape.BEAR -> {
+                // Symmetric Y-fork with active branch arrowhead (Bear Right; mirror = Bear Left).
+                canvas.drawLine(0f, 0.10f * s, -0.54f * s, -0.46f * s, basePaint)
+                val p = android.graphics.Path().apply {
+                    moveTo(0f, 0.86f * s)
+                    lineTo(0f, 0.10f * s)
+                    lineTo(0.58f * s, -0.58f * s)
+                }
+                canvas.drawPath(p, activePaint)
+                drawArrowHead(canvas, 0.58f * s, -0.58f * s, Math.toRadians(-48.0), headLen, activePaint)
+            }
+            TurnArt.Shape.CONTINUE_STRAIGHT -> {
+                // Straight upward arrow crossing horizontal side road bar.
+                canvas.drawLine(-0.74f * s, 0.18f * s, 0.74f * s, 0.18f * s, basePaint)
+                canvas.drawLine(0f, 0.86f * s, 0f, -0.80f * s, activePaint)
+                drawArrowHead(canvas, 0f, -0.80f * s, Math.toRadians(-90.0), headLen, activePaint)
+            }
+            TurnArt.Shape.CURVE_SHARP -> {
+                // Sweeps up and loops tightly to horizontal arrow (Right; mirror = Left).
+                val p = android.graphics.Path().apply {
+                    moveTo(-0.34f * s, 0.82f * s)
+                    cubicTo(-0.72f * s, 0.35f * s, -0.54f * s, -0.78f * s, 0.08f * s, -0.68f * s)
+                    lineTo(0.72f * s, -0.34f * s)
+                }
+                canvas.drawPath(p, activePaint)
+                drawArrowHead(canvas, 0.72f * s, -0.34f * s, Math.toRadians(28.0), headLen, activePaint)
+            }
+            TurnArt.Shape.CURVE -> {
+                // S-curve chicane bending right then pointing straight UP (mirror = Curve Left).
+                val p = android.graphics.Path().apply {
+                    moveTo(-0.42f * s, 0.86f * s)
+                    lineTo(-0.24f * s, 0.28f * s)
+                    lineTo(0.46f * s, 0.04f * s)
+                    lineTo(0.10f * s, -0.78f * s)
+                }
+                canvas.drawPath(p, activePaint)
+                drawArrowHead(canvas, 0.10f * s, -0.78f * s, Math.toRadians(-108.0), headLen, activePaint)
+            }
+            else -> Unit
+        }
         canvas.restore()
     }
 
@@ -208,14 +348,24 @@ class TurnRingView(ctx: Context) : View(ctx) {
             color = withAlpha(Palette.TEXT, 0.30f)
         }
         val activePaint = Paint(basePaint).apply { color = Palette.TEXT }
+        if (a.roundaboutEnterOnly) {
+            // Access LCD Icon 45: circular 3-arrow clockwise roundabout ring.
+            val enterR = half * 0.62f
+            val box = RectF(cx - enterR, cy - enterR, cx + enterR, cy + enterR)
+            val headLen = half * 0.26f
+            for (startDeg in listOf(-80f, 40f, 160f)) {
+                canvas.drawArc(box, startDeg, 78f, false, activePaint)
+                val endRad = Math.toRadians((startDeg + 78f).toDouble())
+                val ax = cx + enterR * Math.cos(endRad).toFloat()
+                val ay = cy + enterR * Math.sin(endRad).toFloat()
+                drawArrowHead(canvas, ax, ay, endRad + Math.PI / 2.0, headLen, activePaint)
+            }
+            return
+        }
         val circleBox = RectF(cx - ringR, cy - ringR, cx + ringR, cy + ringR)
         canvas.drawOval(circleBox, basePaint)
         // Entry stem from bottom (6 o'clock).
         canvas.drawLine(cx, cy + half, cx, cy + ringR, activePaint)
-        if (a.roundaboutEnterOnly) {
-            canvas.drawArc(circleBox, 90f, 180f, false, activePaint)
-            return
-        }
         val deg = a.roundaboutExitDeg ?: 180f
         val sweep = if (a.roundaboutClockwise) deg else -deg
         canvas.drawArc(circleBox, 90f, sweep, false, activePaint)
@@ -227,11 +377,7 @@ class TurnRingView(ctx: Context) : View(ctx) {
         val ex = cx + half * cos
         val ey = cy + half * sin
         canvas.drawLine(sx, sy, ex, ey, activePaint)
-        val headLen = half * 0.28f
-        val wing1 = exitRad + Math.toRadians(145.0)
-        val wing2 = exitRad - Math.toRadians(145.0)
-        canvas.drawLine(ex, ey, ex + headLen * Math.cos(wing1).toFloat(), ey + headLen * Math.sin(wing1).toFloat(), activePaint)
-        canvas.drawLine(ex, ey, ex + headLen * Math.cos(wing2).toFloat(), ey + headLen * Math.sin(wing2).toFloat(), activePaint)
+        drawArrowHead(canvas, ex, ey, exitRad, half * 0.28f, activePaint)
     }
 }
 

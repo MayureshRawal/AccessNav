@@ -17,6 +17,9 @@ val localProps = Properties().apply {
 }
 fun signingValue(name: String): String? = System.getenv(name)?.takeIf { it.isNotBlank() } ?: localProps.getProperty(name)
 val releaseStore: String? = signingValue("RELEASE_STORE_FILE")
+val mapsApiKey: String = (project.findProperty("mapsApiKey") as String?)?.takeIf { it.isNotBlank() }
+    ?: signingValue("MAPS_API_KEY")
+    ?: ""
 val updateRepo: String = (project.findProperty("appRepo") as String?)?.takeIf { it.isNotBlank() }
     ?: System.getenv("GITHUB_REPOSITORY")?.takeIf { it.isNotBlank() }
     ?: "local/AccessNav"
@@ -37,6 +40,8 @@ android {
         versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 1
         versionName = (project.findProperty("appVersionName") as String?) ?: "0.1.0"
         buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
+        buildConfigField("String", "MAPS_API_KEY", "\"$mapsApiKey\"")
+        manifestPlaceholders["MAPS_API_KEY"] = mapsApiKey
     }
 
     signingConfigs {
@@ -91,5 +96,6 @@ android {
 }
 
 dependencies {
+    implementation("com.google.android.gms:play-services-maps:19.0.0")
     testImplementation("junit:junit:4.13.2")
 }
