@@ -1,8 +1,8 @@
 <div align="center">
 
-# 🛵 Mayuresh Access ABS RC
+# 🛵 Suzuki Access Turn By Turn
 
-**Google Maps turn-by-turn navigation, ride diary, and smart fuel tracking on your Suzuki Ride Connect dashboard — hardened for complete privacy.**
+**Mayuresh Access ABS RC — Google Maps turn-by-turn navigation, ride diary, and smart fuel tracking on your Suzuki Ride Connect dashboard, hardened for privacy.**
 
 [![Latest Release](https://img.shields.io/github/v/release/MayureshRawal/AccessNav?label=Latest%20APK&color=2D6BFF&style=for-the-badge)](https://github.com/MayureshRawal/AccessNav/releases/latest)
 [![Build Status](https://img.shields.io/github/actions/workflow/status/MayureshRawal/AccessNav/build.yml?label=Build&style=for-the-badge)](https://github.com/MayureshRawal/AccessNav/actions/workflows/build.yml)

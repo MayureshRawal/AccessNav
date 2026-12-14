@@ -29,7 +29,6 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import com.mayureshraval.accessnav.BuildConfig
 import com.mayureshraval.accessnav.nav.NavRepository
 import com.mayureshraval.accessnav.nav.NavSnapshot
 import com.mayureshraval.accessnav.protocol.SuzukiFrames
@@ -65,7 +64,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     data class GeoPoint(val latitude: Double, val longitude: Double)
 
-    private val hasApiKey = BuildConfig.MAPS_API_KEY.isNotBlank()
+    private val apiKey: String get() = prefs.mapsApiKey.trim()
+    private val hasApiKey: Boolean get() = apiKey.isNotEmpty()
+    private var loadedWithKey: String = ""
     private var mode = Mode.MINIMAL
     private var promptedThisSession = false
     private var quotaDialog: AlertDialog? = null
@@ -446,9 +447,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val used = prefs.mapsApiUsedToday()
         val limit = prefs.mapsDailyLimit
         val over = used >= limit
-        val keyHint = if (!hasApiKey) "\n\n(Note: MAPS_API_KEY secret is not configured in this build yet.)" else ""
+        val keyHint = if (!hasApiKey) "\n\n(No Google Maps API key set on this device yet — add it in Settings › Dash or tap Set Key.)" else ""
         val msg = buildString {
-            append("Loading the Full 3D Rider Map uses your daily Google Maps API limit (100/day free Demo Key limit).\n\n")
+            append("Loading the Full 3D Rider Map uses your daily Google Maps API limit.\n\n")
             append("Today's count: $used / $limit API uses\n")
             append("• Minimal HUD: 0 API uses (live turn-by-turn icons, instruction & ETA from Maps notification)\n")
             append("• Full 3D API Map: 1 use per load + 1 per route search")
@@ -459,7 +460,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             .setTitle(if (over) "Daily API Limit Reached ($used/$limit)" else "Maps View · Quota Guard")
             .setMessage(msg)
             .setPositiveButton("Minimal HUD (0 API)") { _, _ -> switchToMinimal() }
-            .setNeutralButton("Set Limit") { _, _ -> askDailyLimitDialog() }
+            .setNeutralButton(if (hasApiKey) "Set Limit" else "Set API Key") { _, _ ->
+                if (hasApiKey) askDailyLimitDialog() else askApiKeyDialog()
+            }
         if (hasApiKey) {
             b.setNegativeButton(if (over) "Use 3D Anyway" else "Use 3D API Map") { _, _ -> enter3dMode() }
         }
@@ -469,16 +472,52 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun confirmAndEnter3dMode() {
         if (!hasApiKey) {
             AlertDialog.Builder(host, host.dialogTheme)
-                .setTitle("Google Maps 3D Setup Required")
+                .setTitle("Google Maps 3D Setup")
                 .setMessage(
-                    "This APK was built without MAPS_API_KEY. Add your key in GitHub Secrets → Actions and rebuild.",
+                    "Paste your personal Google Maps API / Demo Key on this device to unlock the 3D Map & Routes view.\n\n" +
+                        "The key stays strictly inside your phone (never baked into APKs or backups).",
                 )
-                .setPositiveButton("Stay in Minimal HUD", null)
-                .setNegativeButton("Open Native Google Maps") { _, _ -> host.launchExternalGoogleMaps() }
+                .setPositiveButton("Set API Key") { _, _ -> askApiKeyDialog() }
+                .setNeutralButton("Stay Minimal", null)
+                .setNegativeButton("Open Google Maps") { _, _ -> host.launchExternalGoogleMaps() }
                 .show()
             return
         }
         askQuotaDialog()
+    }
+
+    private fun askApiKeyDialog() {
+        val input = EditText(ui.ctx).apply {
+            hint = "AIza..."
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine(true)
+            setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12))
+        }
+        AlertDialog.Builder(host, host.dialogTheme)
+            .setTitle("Set Google Maps API Key")
+            .setMessage("Stored only locally on this device (Settings › Dash › Google Maps API Key).")
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                prefs.mapsApiKey = input.text.toString().trim()
+                resetWebView()
+                refreshMinimal()
+                if (hasApiKey) {
+                    host.toast("API key saved locally")
+                    askQuotaDialog()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun resetWebView() {
+        webView?.let { wv ->
+            api3dContainer.removeView(wv)
+            wv.destroy()
+        }
+        webView = null
+        mapReady = false
+        loadedWithKey = ""
     }
 
     private fun askDailyLimitDialog() {
@@ -523,20 +562,29 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     // ---- WebView Vector 3D Map (Google Maps JS API + Native GPS Bridge) ----
 
     private fun ensureWebMapCreated() {
-        if (webView != null) return
+        val currentKey = apiKey
+        if (currentKey.isEmpty()) return
+        if (webView != null && loadedWithKey == currentKey) return
+        if (webView != null) resetWebView()
+        loadedWithKey = currentKey
         seedInitialLocation()
         val initLat = currentPos?.latitude ?: 19.0760
         val initLng = currentPos?.longitude ?: 72.8777
         val scheme = if (Palette.isLight) "LIGHT" else "DARK"
 
+        @Suppress("DEPRECATION")
         val wv = WebView(ui.ctx).apply {
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
             setBackgroundColor(if (Palette.isLight) 0xFFF3F5F8.toInt() else 0xFF121622.toInt())
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.allowFileAccessFromFileURLs = false
+            settings.allowUniversalAccessFromFileURLs = false
             settings.loadWithOverviewMode = true
             settings.useWideViewPort = true
-            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             addJavascriptInterface(MapJsBridge(), "AccessBridge")
             webChromeClient = object : WebChromeClient() {
                 override fun onConsoleMessage(msg: ConsoleMessage?): Boolean = true
@@ -551,7 +599,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         webView = wv
         api3dContainer.addView(wv, 0, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        wv.loadDataWithBaseURL("https://localhost/", buildVectorMapHtml(BuildConfig.MAPS_API_KEY, initLat, initLng, scheme), "text/html", "UTF-8", null)
+        wv.loadDataWithBaseURL("https://localhost/", buildVectorMapHtml(currentKey, initLat, initLng, scheme), "text/html", "UTF-8", null)
     }
 
     private inner class MapJsBridge {
@@ -679,7 +727,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         minQuotaStatus.text = if (hasApiKey) {
             "Today's 3D API usage: $used / $limit uses · Switch anytime for raised 3D buildings & 2-wheeler route."
         } else {
-            "Minimal HUD needs 0 API keys. Add MAPS_API_KEY in GitHub Secrets to unlock Full 3D API Map."
+            "Minimal HUD needs 0 API keys. Add your key in Settings › Dash (on-device only) to unlock 3D API Map."
         }
         minSwitch3dBtn.text = if (hasApiKey) "3D API Map ($used/$limit)" else "3D Map Setup"
     }
@@ -828,10 +876,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             }
         } catch (_: Exception) {
         }
-        // Fallback: Google Geocoding Web API (supported by Demo Key).
+        val k = apiKey
+        if (k.isEmpty()) return null
+        // Fallback: Google Geocoding Web API (supported by Demo Key / Google Cloud key).
         return try {
             val q = URLEncoder.encode(query, "UTF-8")
-            val url = URL("https://maps.googleapis.com/maps/api/geocode/json?address=$q&key=${BuildConfig.MAPS_API_KEY}")
+            val url = URL("https://maps.googleapis.com/maps/api/geocode/json?address=$q&key=$k")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 6_000
                 readTimeout = 6_000
@@ -971,6 +1021,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun fetchRoutesWithMode(origin: GeoPoint, dest: GeoPoint, mode: String): ComputedRoute? {
+        val k = apiKey
+        if (k.isEmpty()) return null
         return try {
             val body = JSONObject().apply {
                 put("origin", latLngJson(origin))
@@ -986,7 +1038,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 readTimeout = 8_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                setRequestProperty("X-Goog-Api-Key", BuildConfig.MAPS_API_KEY)
+                setRequestProperty("X-Goog-Api-Key", k)
                 setRequestProperty("X-Goog-FieldMask", "routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline")
             }
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }

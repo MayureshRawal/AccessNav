@@ -109,6 +109,11 @@ class Prefs(context: Context) {
         get() = sp.getFloat(K_SCOOTER_VOLTS, 0f)
         set(v) = sp.edit().putFloat(K_SCOOTER_VOLTS, v).apply()
 
+    /** Personal Google Maps API / Demo key saved only on this device (never baked into APKs or backups). */
+    var mapsApiKey: String
+        get() = sp.getString(K_MAPS_API_KEY, "") ?: ""
+        set(v) = sp.edit().putString(K_MAPS_API_KEY, v.trim()).apply()
+
     /** Soft daily cap on Google Maps SDK / Routes API uses to protect the free tier. */
     var mapsDailyLimit: Int
         get() = sp.getInt(K_MAPS_DAILY_LIMIT, 25).coerceIn(1, 500)
@@ -459,6 +464,7 @@ class Prefs(context: Context) {
         private const val K_ENGINE_HOT = "engine_hot_c"
         private const val K_ENGINE_BAR_MODE = "engine_bar_mode"
         private const val K_SCOOTER_VOLTS = "scooter_battery_volts"
+        const val K_MAPS_API_KEY = "maps_api_key"
         private const val K_MAPS_DAILY_LIMIT = "maps_daily_limit"
         private const val K_MAPS_API_DATE = "maps_api_date"
         private const val K_MAPS_API_COUNT = "maps_api_count"

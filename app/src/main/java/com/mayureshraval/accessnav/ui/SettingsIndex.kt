@@ -33,11 +33,13 @@ object SettingsIndex {
     val entries: List<Entry> = listOf(
         // Rider
         Entry("Rider Name", "Shown on the dash when it connects", "Settings › Rider", page(SettingsKeys.RIDER), "name profile me avatar photo picture"),
-        Entry("Change Bike", "Pick a different bike or pair again", "Settings › Rider", page(SettingsKeys.RIDER), "model pair scan gixxer access burgman avenis vstrom"),
-        // Dash
+        Entry("Change Bike", "Pick a different bike or pair again", "Settings › Rider", page(SettingsKeys.RIDER), "model pair scan suzuki access"),
+        // Dash & Maps
         Entry("Speed Alert", "The dash warns above a speed", "Settings › Dash", page(SettingsKeys.DASH), "overspeed limit fast warning kmh"),
         Entry("Startup Animation", "Spins the arrow after Welcome", "Settings › Dash", page(SettingsKeys.DASH), "welcome spin intro boot"),
         Entry("Startup Greeting", "Your text on the dash at switch-on", "Settings › Dash", page(SettingsKeys.DASH), "welcome hello name caller message"),
+        Entry("Google Maps API Key", "On-device key for 3D map & routes", "Settings › Dash", page(SettingsKeys.DASH), "maps api key demo google routes 3d"),
+        Entry("Maps Daily Limit", "Soft daily limit for 3D API uses", "Settings › Dash", page(SettingsKeys.DASH), "maps quota limit daily api"),
         // Calls
         Entry("Missed Calls From Saved Contacts Only", "Missed calls from unsaved numbers stay on the phone", "Settings › Calls", page(SettingsKeys.CALLS), "unknown unsaved number stranger missed contacts only"),
         Entry("Call Alerts", "Incoming and missed calls on the dash", "Settings › Calls", page(SettingsKeys.CALLS), "phone ring caller whatsapp missed incoming"),
@@ -78,7 +80,7 @@ object SettingsIndex {
         Entry("Ask At Refill", "Litres and amount after a refill", "Bike › Fuel", Target.Bike(BIKE_FUEL), "fuel petrol refill pump price cost amount"),
         Entry("Low Range Warning", "Warns on the Ride tab below some km", "Bike › Fuel", Target.Bike(BIKE_FUEL), "fuel petrol range low empty warning"),
         Entry("Mileage", "km/l, cost per km and range", "Bike › Fuel", Target.Bike(BIKE_FUEL), "fuel petrol economy kmpl average bars"),
-        Entry("Service Reminders", "Chain, service and your own jobs", "Bike › Service", Target.Bike(BIKE_SERVICE), "maintenance chain lube oil service reminder"),
+        Entry("Service Reminders", "Engine oil, service, gear oil and belt reminders", "Bike › Service", Target.Bike(BIKE_SERVICE), "maintenance oil service gear belt filter reminder"),
         Entry("Papers", "PUC, insurance and licence, with expiry reminders", "Bike › Service", Target.Bike(BIKE_SERVICE), "documents puc pollution insurance licence license dl rc expiry"),
         // Trips tab
         Entry("Record Trips", "Save each ride", "Trips", Target.Trips, "ride history log record"),

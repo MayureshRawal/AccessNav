@@ -389,6 +389,47 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         val greetingTime = ui.durationRow(prefs.greetingSeconds) { prefs.greetingSeconds = it }.apply {
             visibility = if (prefs.startupGreeting.isNotBlank()) View.VISIBLE else View.GONE
         }
+        val keyStatus = ui.text("", 13f, Palette.MUTED)
+        fun refreshKeyStatus() {
+            val k = prefs.mapsApiKey.trim()
+            if (k.isEmpty()) {
+                keyStatus.text = "Not set (Minimal HUD)"
+                keyStatus.setTextColor(Palette.MUTED)
+            } else {
+                val tail = if (k.length >= 4) k.takeLast(4) else k
+                keyStatus.text = "Saved (••••$tail)"
+                keyStatus.setTextColor(Palette.OK)
+            }
+        }
+        fun askMapsApiKey() {
+            val input = android.widget.EditText(ui.ctx).apply {
+                hint = "AIza..."
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                setSingleLine(true)
+                setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12))
+            }
+            val b = android.app.AlertDialog.Builder(host, host.dialogTheme)
+                .setTitle("Google Maps API Key")
+                .setMessage(
+                    "Stored only on this phone (excluded from backups and APKs). Leave empty to keep Minimal HUD (0 API calls).",
+                )
+                .setView(input)
+                .setPositiveButton("Save") { _, _ ->
+                    prefs.mapsApiKey = input.text.toString().trim()
+                    refreshKeyStatus()
+                    host.toast(if (prefs.mapsApiKey.isBlank()) "API key cleared" else "Maps API key saved on device")
+                }
+                .setNegativeButton("Cancel", null)
+            if (prefs.mapsApiKey.isNotBlank()) {
+                b.setNeutralButton("Clear Key") { _, _ ->
+                    prefs.mapsApiKey = ""
+                    refreshKeyStatus()
+                    host.toast("Maps API key removed")
+                }
+            }
+            b.show()
+        }
+        refreshKeyStatus()
         return SettingsPage(
             host, "Dash",
             listOf(
@@ -413,7 +454,23 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                         }),
                     greetingTime,
                 ),
+                ui.sectionHeader(R.drawable.ic_turn_right, "In-App 3D Maps"),
+                ui.listCard(
+                    ui.row("Google Maps API Key", "On-device only · never in APKs or backups", keyStatus).apply {
+                        isClickable = true
+                        isFocusable = true
+                        background = android.graphics.drawable.RippleDrawable(
+                            android.content.res.ColorStateList.valueOf(Palette.RIPPLE), null, ui.rounded(android.graphics.Color.WHITE, 8),
+                        )
+                        setOnClickListener { askMapsApiKey() }
+                    },
+                    ui.row("Maps Daily Limit", "Soft cap per day for 3D Map + Routes API",
+                        ui.input(prefs.mapsDailyLimit.toString(), "25", numeric = true) {
+                            it.toIntOrNull()?.let { v -> prefs.mapsDailyLimit = v }
+                        }),
+                ),
             ),
+            showHook = { refreshKeyStatus() },
         )
     }
 
