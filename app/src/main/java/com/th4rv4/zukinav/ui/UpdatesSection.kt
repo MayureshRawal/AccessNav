@@ -88,7 +88,7 @@ class UpdatesSection(private val host: MainActivity) {
     }
 
     private fun available(r: Release) {
-        card.addView(ui.text("Zuki Nav v${r.version}", 17f, Palette.TEXT, Ui.Weight.BOLD))
+        card.addView(ui.text("Mayuresh Access ABS RC v${r.version}", 17f, Palette.TEXT, Ui.Weight.BOLD))
         val size = if (r.apkSize > 0) " · ${mb(r.apkSize)} MB" else ""
         card.addView(ui.text("You have v$installed$size", 13f, Palette.MUTED))
         if (r.notes.isNotBlank()) {

@@ -119,7 +119,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 menuRow(PAGE_TROUBLESHOOTING, R.drawable.ic_sec_wrench, "Troubleshooting"),
                 menuRow(null, R.drawable.ic_heart, "About & Support") { host.showAbout() },
             ),
-            ui.text("Zuki Nav ${host.versionName()} · Unofficial, not affiliated with Suzuki", 12f, Palette.MUTED)
+            ui.text("Mayuresh Access ABS RC ${host.versionName()} · Unofficial, not affiliated with Suzuki", 12f, Palette.MUTED)
                 .apply { gravity = Gravity.CENTER },
         )
         (noResults.parent as? android.view.ViewGroup)?.let { box ->

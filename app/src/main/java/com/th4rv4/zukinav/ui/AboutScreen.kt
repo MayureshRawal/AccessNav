@@ -57,7 +57,7 @@ class AboutScreen(host: MainActivity) : Screen(host) {
             iconRow,
             ui.vstack(
                 2,
-                ui.text("Access Nav", 18f, Palette.TEXT, Ui.Weight.BOLD).apply { gravity = Gravity.CENTER },
+                ui.text("Mayuresh Access ABS RC", 18f, Palette.TEXT, Ui.Weight.BOLD).apply { gravity = Gravity.CENTER },
                 ui.text("v${host.versionName()} · Personal privacy-hardened build · MIT licence", 12f, Palette.MUTED).apply { gravity = Gravity.CENTER },
             ),
             ui.text(ABOUT_NOTE, 13f, Palette.TEXT_SOFT).apply { gravity = Gravity.CENTER },

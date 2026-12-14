@@ -63,18 +63,18 @@ jobs:
             echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
             export RELEASE_STORE_FILE="$RUNNER_TEMP/release.jks"
             ./gradlew --no-daemon :app:testReleaseUnitTest :app:assembleRelease $VERSION_ARGS
-            cp app/build/outputs/apk/release/app-release.apk "dist/zuki-nav-${{ github.ref_name }}.apk"
+            cp app/build/outputs/apk/release/app-release.apk "dist/mayuresh-access-abs-rc-${{ github.ref_name }}.apk"
             rm -f "$RUNNER_TEMP/release.jks"
           else
             echo "::warning::No release key set: building the debug APK"
             ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug $VERSION_ARGS
-            cp app/build/outputs/apk/debug/app-debug.apk "dist/zuki-nav-${{ github.ref_name }}.apk"
+            cp app/build/outputs/apk/debug/app-debug.apk "dist/mayuresh-access-abs-rc-${{ github.ref_name }}.apk"
           fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: zuki-nav-${{ github.ref_name }}
+          name: mayuresh-access-abs-rc-${{ github.ref_name }}
           path: dist/*.apk
 
       - name: Upload test reports
@@ -139,6 +139,6 @@ jobs:
         if: github.ref_type == 'tag'
         uses: softprops/action-gh-release@v2
         with:
-          name: Zuki Nav ${{ github.ref_name }}
+          name: Mayuresh Access ABS RC ${{ github.ref_name }}
           body_path: release-notes.md
           files: dist/*.apk

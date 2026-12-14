@@ -181,7 +181,7 @@ class MainActivity : Activity() {
             when (s) {
                 is Updater.State.Available -> {
                     launchCheckPending = false
-                    toast("Zuki Nav v${s.release.version} is available. See Settings > Updates.")
+                    toast("Mayuresh Access ABS RC v${s.release.version} is available. See Settings > Updates.")
                 }
                 is Updater.State.UpToDate, is Updater.State.Failed -> launchCheckPending = false
                 else -> Unit
