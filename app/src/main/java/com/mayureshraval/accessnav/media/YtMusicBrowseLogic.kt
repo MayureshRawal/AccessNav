@@ -145,6 +145,30 @@ object YtMusicBrowseLogic {
         return "art_" + Integer.toUnsignedString(hash, 16) + ".jpg"
     }
 
+    fun buildYtMusicWatchUrl(videoId: String): String =
+        "https://music.youtube.com/watch?v=${enc(videoId.trim())}"
+
+    fun buildYtMusicChannelUrl(browseId: String): String =
+        "https://music.youtube.com/channel/${enc(browseId.trim())}"
+
+    fun buildYtMusicSearchUrl(query: String): String =
+        "https://music.youtube.com/search?q=${enc(query.trim())}"
+
+    fun filterLocalMatches(
+        query: String,
+        queueItems: List<TrackEntry>,
+        historyItems: List<TrackEntry>,
+        limit: Int = 4,
+    ): List<TrackEntry> {
+        val q = query.trim().lowercase(Locale.US)
+        if (q.length < 2) return emptyList()
+        val combined = mergeBrowseCatalog(emptyList(), queueItems, historyItems, maxItems = 48)
+        return combined.filter { item ->
+            item.title.lowercase(Locale.US).contains(q) ||
+                item.artist.lowercase(Locale.US).contains(q)
+        }.take(limit)
+    }
+
     fun serializeHistory(items: List<TrackEntry>): String {
         val sb = StringBuilder()
         for (item in items) {

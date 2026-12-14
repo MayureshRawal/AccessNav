@@ -114,4 +114,23 @@ class MediaBrowseLogicTest {
         assertEquals(sample[0].updatedAtMs, decoded[0].updatedAtMs)
         assertEquals("CCM Tetema", decoded[1].title)
     }
+
+    @Test fun buildsYtMusicDeepLinksAndFiltersLocalMatches() {
+        assertEquals("https://music.youtube.com/watch?v=w_gK0chm8MA", YtMusicBrowseLogic.buildYtMusicWatchUrl(" w_gK0chm8MA "))
+        assertEquals("https://music.youtube.com/channel/UCMXDyVR", YtMusicBrowseLogic.buildYtMusicChannelUrl("UCMXDyVR"))
+        assertEquals("https://music.youtube.com/search?q=chris+brown", YtMusicBrowseLogic.buildYtMusicSearchUrl("chris brown"))
+
+        val q = listOf(
+            TrackEntry(id = "q1", title = "Under The Influence", artist = "Chris Brown", queueId = 1L, source = MediaSource.SESSION_QUEUE),
+            TrackEntry(id = "q2", title = "Pal Pal", artist = "Afusic", queueId = 2L, source = MediaSource.SESSION_QUEUE),
+        )
+        val h = listOf(
+            TrackEntry(id = "h1", title = "Forever", artist = "Chris Brown", source = MediaSource.RECENT_HISTORY),
+        )
+        val matches = YtMusicBrowseLogic.filterLocalMatches("chris brown", q, h)
+        assertEquals(2, matches.size)
+        assertEquals("Under The Influence", matches[0].title)
+        assertEquals("Forever", matches[1].title)
+        assertTrue(YtMusicBrowseLogic.filterLocalMatches("c", q, h).isEmpty())
+    }
 }

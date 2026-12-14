@@ -445,44 +445,32 @@ object YtMusicBrowser {
         query: String,
         titleHint: String? = null,
         artistHint: String? = null,
-        activeCtrl: MediaController? = null,
+        @Suppress("UNUSED_PARAMETER") activeCtrl: MediaController? = null,
     ) {
         val clean = query.trim()
         if (clean.isEmpty()) return
+        val appCtx = context.applicationContext
 
-        // Try MediaController transport playFromSearch when YT Music owns the active session.
-        if (activeCtrl != null && activeCtrl.packageName == MusicControl.YT_MUSIC_PKG) {
-            val extras = Bundle().apply {
-                putString(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/audio")
-                if (!titleHint.isNullOrBlank()) putString(MediaStore.EXTRA_MEDIA_TITLE, titleHint)
-                if (!artistHint.isNullOrBlank()) putString(MediaStore.EXTRA_MEDIA_ARTIST, artistHint)
+        io.execute {
+            val match = runCatching { YtMusicSearchClient.searchSongs(clean).firstOrNull() }.getOrNull()
+            main.post {
+                val vid = match?.videoId?.trim()?.takeIf { it.isNotEmpty() }
+                if (vid != null) {
+                    YtMusicSearchClient.openYtUri(context, YtMusicBrowseLogic.buildYtMusicWatchUrl(vid))
+                    return@post
+                }
+                val searchIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                    setPackage(MusicControl.YT_MUSIC_PKG)
+                    putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/audio")
+                    putExtra("query", clean)
+                    if (!titleHint.isNullOrBlank()) putExtra(MediaStore.EXTRA_MEDIA_TITLE, titleHint)
+                    if (!artistHint.isNullOrBlank()) putExtra(MediaStore.EXTRA_MEDIA_ARTIST, artistHint)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                }
+                if (runCatching { context.startActivity(searchIntent); true }.getOrDefault(false)) return@post
+                YtMusicSearchClient.openYtUri(appCtx, YtMusicBrowseLogic.buildYtMusicSearchUrl(clean))
             }
-            val started = runCatching {
-                activeCtrl.transportControls.playFromSearch(clean, extras)
-                true
-            }.getOrDefault(false)
-            if (started) return
         }
-
-        // Launch Android's standard media search action straight into YouTube Music.
-        val searchIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
-            setPackage(MusicControl.YT_MUSIC_PKG)
-            putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/audio")
-            putExtra("query", clean)
-            if (!titleHint.isNullOrBlank()) putExtra(MediaStore.EXTRA_MEDIA_TITLE, titleHint)
-            if (!artistHint.isNullOrBlank()) putExtra(MediaStore.EXTRA_MEDIA_ARTIST, artistHint)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        }
-        if (runCatching { context.startActivity(searchIntent); true }.getOrDefault(false)) return
-
-        val encoded = URLEncoder.encode(clean, "UTF-8")
-        val deep = Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com/search?q=$encoded")).apply {
-            setPackage(MusicControl.YT_MUSIC_PKG)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        if (runCatching { context.startActivity(deep); true }.getOrDefault(false)) return
-
-        MusicControl.openYtMusicApp(context)
     }
 
     private fun subscribeFolder(

@@ -6,15 +6,20 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.drawable.ColorDrawable
+import android.os.Handler
+import android.os.Looper
+import android.text.Editable
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.Window
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -24,19 +29,29 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.mayureshraval.accessnav.media.YtMusicBrowseLogic.MediaSource
 import com.mayureshraval.accessnav.media.YtMusicBrowseLogic.TrackEntry
+import com.mayureshraval.accessnav.media.YtMusicSearchClient.SearchItem
 import com.mayureshraval.accessnav.ui.Palette
 import com.mayureshraval.accessnav.ui.Ui
+import java.util.concurrent.Executors
 
 /**
- * 3-column YouTube Music browse sheet matching the in-navigation grid drawer:
- * top "Open YouTube Music" button, quick play-search input, live MediaBrowser /
- * MediaSession Queue / Recent tracks with album artwork tiles, and a circular close button.
+ * 3-column YouTube Music browse drawer + live YouTube Music search with album
+ * artwork suggestions and instant Song playback (`music.youtube.com/watch?v=...`).
  */
 class YtMusicBrowseSheet(
     private val context: Context,
     private val ui: Ui,
 ) {
+    private val main = Handler(Looper.getMainLooper())
+    private val netExec = Executors.newSingleThreadExecutor()
     private var dialog: Dialog? = null
+    private var searchGen = 0
+    private var debounceRunnable: Runnable? = null
+    private var suppressWatch = false
+    private var inSearchMode = false
+
+    private lateinit var searchInput: EditText
+    private lateinit var searchClearBtn: TextView
     private lateinit var statusLine: TextView
     private lateinit var folderBarScroll: HorizontalScrollView
     private lateinit var folderBar: LinearLayout
@@ -73,43 +88,74 @@ class YtMusicBrowseSheet(
             )
         }
 
-        val searchInput = EditText(context).apply {
-            hint = "Play song or artist on YT Music…"
+        val searchIcon = MagnifierView(context, ui::dp, Palette.MUTED)
+        searchInput = EditText(context).apply {
+            hint = "Search songs, artists on YT Music…"
             setHintTextColor(Palette.MUTED)
             setTextColor(Palette.TEXT)
-            textSize = 13.5f
+            textSize = 14f
             isSingleLine = true
-            imeOptions = EditorInfo.IME_ACTION_GO
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
             background = null
-            setPadding(ui.dp(12), ui.dp(8), ui.dp(6), ui.dp(8))
+            setPadding(ui.dp(8), ui.dp(9), ui.dp(4), ui.dp(9))
         }
-        fun launchSearch() {
-            val q = searchInput.text?.toString()?.trim().orEmpty()
-            if (q.isEmpty()) return
-            dlg.dismiss()
-            YtMusicBrowser.playQueryInYtMusic(context, q, activeCtrl = MusicControl.activeController())
+        searchClearBtn = ui.text("✕", 14f, Palette.MUTED, Ui.Weight.BOLD).apply {
+            setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8))
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            setOnClickListener {
+                suppressWatch = true
+                searchInput.setText("")
+                suppressWatch = false
+                searchClearBtn.visibility = View.GONE
+                cancelPendingSearch()
+                inSearchMode = false
+                renderCatalog()
+            }
+        }
+        val searchGoBtn = ui.text("Search", 12.5f, Color.WHITE, Ui.Weight.BOLD).apply {
+            background = ui.pressable(Color.parseColor("#E5192D"), 12)
+            setPadding(ui.dp(13), ui.dp(8), ui.dp(13), ui.dp(8))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                val q = searchInput.text?.toString()?.trim().orEmpty()
+                if (q.isEmpty()) {
+                    searchInput.requestFocus()
+                } else {
+                    runFullSongSearch(q)
+                }
+            }
         }
         searchInput.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_SEARCH) {
-                launchSearch()
+            if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_GO) {
+                val q = searchInput.text?.toString()?.trim().orEmpty()
+                if (q.isNotEmpty()) runFullSongSearch(q)
                 true
             } else {
                 false
             }
         }
-        val searchGoBtn = ui.text("Play", 12.5f, Color.WHITE, Ui.Weight.BOLD).apply {
-            background = ui.pressable(Color.parseColor("#E5192D"), 12)
-            setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(8))
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { launchSearch() }
-        }
+        searchInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                val q = s?.toString().orEmpty()
+                searchClearBtn.visibility = if (q.isNotEmpty()) View.VISIBLE else View.GONE
+                if (suppressWatch) return
+                onSearchQueryTyped(q)
+            }
+        })
+
         val searchBox = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = ui.rounded(Palette.INSET, 16, Palette.BORDER)
-            setPadding(ui.dp(4), ui.dp(3), ui.dp(4), ui.dp(3))
+            setPadding(ui.dp(10), ui.dp(3), ui.dp(4), ui.dp(3))
+            addView(searchIcon, LinearLayout.LayoutParams(ui.dp(18), ui.dp(18)))
             addView(searchInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(searchClearBtn)
             addView(searchGoBtn)
         }
 
@@ -128,7 +174,7 @@ class YtMusicBrowseSheet(
             addView(folderBar)
         }
 
-        gridHost = ui.vstack(14)
+        gridHost = ui.vstack(12)
         val gridScroll = ScrollView(context).apply {
             isVerticalScrollBarEnabled = false
             addView(gridHost, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -141,12 +187,12 @@ class YtMusicBrowseSheet(
             setOnClickListener { dlg.dismiss() }
         }
         val closeWrap = FrameLayout(context).apply {
-            addView(closeBtn, FrameLayout.LayoutParams(ui.dp(46), ui.dp(46), Gravity.CENTER))
+            addView(closeBtn, FrameLayout.LayoutParams(ui.dp(44), ui.dp(44), Gravity.CENTER))
         }
 
         val sheet = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(ui.dp(18), ui.dp(10), ui.dp(18), ui.dp(18))
+            setPadding(ui.dp(18), ui.dp(10), ui.dp(18), ui.dp(14))
             background = android.graphics.drawable.GradientDrawable().apply {
                 setColor(Palette.SHEET)
                 val r = ui.dp(26).toFloat()
@@ -154,34 +200,50 @@ class YtMusicBrowseSheet(
             }
             addView(grab, LinearLayout.LayoutParams(ui.dp(38), ui.dp(4)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = ui.dp(14)
+                bottomMargin = ui.dp(12)
             })
             addView(topBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = ui.dp(12)
+                bottomMargin = ui.dp(10)
             })
             addView(searchBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = ui.dp(8)
             })
             addView(statusLine, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = ui.dp(8)
+                bottomMargin = ui.dp(6)
             })
             addView(folderBarScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = ui.dp(10)
+                bottomMargin = ui.dp(8)
             })
-            val maxGridHeight = (context.resources.displayMetrics.heightPixels * 0.50f).toInt()
-            addView(gridScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxGridHeight).apply {
-                bottomMargin = ui.dp(14)
+            addView(gridScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f).apply {
+                bottomMargin = ui.dp(10)
             })
             addView(closeWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
 
-        dlg.setContentView(sheet)
-        dlg.window?.apply {
-            setBackgroundDrawable(ColorDrawable(0))
-            setGravity(Gravity.BOTTOM)
-            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val topScrim = View(context).apply {
+                isClickable = true
+                setOnClickListener { dlg.dismiss() }
+            }
+            val topScrimHeight = (context.resources.displayMetrics.heightPixels * 0.14f).toInt()
+            addView(topScrim, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, topScrimHeight).apply {
+                weight = 0f
+            })
+            addView(sheet, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         }
-        dlg.setOnDismissListener { dialog = null }
+
+        dlg.setContentView(root)
+        dlg.window?.apply {
+            setBackgroundDrawable(ColorDrawable(0x88000000.toInt()))
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            @Suppress("DEPRECATION")
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN)
+        }
+        dlg.setOnDismissListener {
+            cancelPendingSearch()
+            dialog = null
+        }
         renderCatalog()
         dlg.show()
 
@@ -189,13 +251,328 @@ class YtMusicBrowseSheet(
             context = context,
             preferredPkg = MusicControl.activeController()?.packageName,
         ) {
-            if (dlg.isShowing) renderCatalog()
+            if (dlg.isShowing && !inSearchMode) renderCatalog()
+        }
+    }
+
+    private fun cancelPendingSearch() {
+        searchGen++
+        debounceRunnable?.let { main.removeCallbacks(it) }
+        debounceRunnable = null
+    }
+
+    private fun hideKeyboard() {
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(searchInput.windowToken, 0)
+    }
+
+    private fun onSearchQueryTyped(raw: String) {
+        cancelPendingSearch()
+        val q = raw.trim()
+        if (q.isEmpty()) {
+            inSearchMode = false
+            renderCatalog()
+            return
+        }
+        inSearchMode = true
+        folderBarScroll.visibility = View.GONE
+        val localMatches = findLocalMatches(q)
+        renderSuggestionsView(
+            query = q,
+            localMatches = localMatches,
+            bundle = null,
+            loading = q.length >= 2,
+        )
+        if (q.length < 2) return
+
+        val gen = ++searchGen
+        val task = Runnable {
+            netExec.execute {
+                val bundle = YtMusicSearchClient.fetchSuggestions(q)
+                main.post {
+                    if (dialog?.isShowing != true || gen != searchGen || !inSearchMode) return@post
+                    renderSuggestionsView(
+                        query = q,
+                        localMatches = localMatches,
+                        bundle = bundle,
+                        loading = false,
+                    )
+                }
+            }
+        }
+        debounceRunnable = task
+        main.postDelayed(task, 180L)
+    }
+
+    private fun runFullSongSearch(rawQuery: String) {
+        val query = rawQuery.trim()
+        if (query.isEmpty()) return
+        hideKeyboard()
+        cancelPendingSearch()
+        inSearchMode = true
+        folderBarScroll.visibility = View.GONE
+        suppressWatch = true
+        searchInput.setText(query)
+        searchInput.setSelection(query.length)
+        suppressWatch = false
+        searchClearBtn.visibility = View.VISIBLE
+
+        val localMatches = findLocalMatches(query)
+        statusLine.text = "Searching YouTube Music songs for \"$query\"…"
+        gridHost.removeAllViews()
+        localMatches.forEach { addLocalMatchRow(it) }
+
+        val gen = ++searchGen
+        netExec.execute {
+            val songs = YtMusicSearchClient.searchSongs(query)
+            main.post {
+                if (dialog?.isShowing != true || gen != searchGen || !inSearchMode) return@post
+                renderFullSongResults(query, localMatches, songs)
+            }
+        }
+    }
+
+    private fun findLocalMatches(query: String): List<TrackEntry> {
+        val ctrl = MusicControl.activeController()
+        val snap = YtMusicBrowser.snapshotCatalog(context, ctrl)
+        val queue = YtMusicBrowser.readQueueTracks(ctrl)
+        return YtMusicBrowseLogic.filterLocalMatches(query, queue, snap.items, limit = 3)
+    }
+
+    private fun renderSuggestionsView(
+        query: String,
+        localMatches: List<TrackEntry>,
+        bundle: YtMusicSearchClient.SuggestionBundle?,
+        loading: Boolean,
+    ) {
+        statusLine.text = when {
+            loading -> "Searching YouTube Music for \"$query\"…"
+            bundle != null && (bundle.items.isNotEmpty() || bundle.textQueries.isNotEmpty()) ->
+                "Tap a song to play in YouTube Music, or a query to view all songs"
+            localMatches.isNotEmpty() -> "Matching tracks in Queue / Recent · Tap Search for YT Music"
+            else -> "Tap Search to find songs on YouTube Music"
+        }
+
+        gridHost.removeAllViews()
+        localMatches.forEach { addLocalMatchRow(it) }
+
+        if (bundle != null) {
+            bundle.items.forEach { item ->
+                addSearchResultRow(item)
+            }
+            bundle.textQueries.forEach { sug ->
+                addTextSuggestionRow(sug)
+            }
+        }
+
+        addOpenYtSearchFallbackRow(query)
+    }
+
+    private fun renderFullSongResults(
+        query: String,
+        localMatches: List<TrackEntry>,
+        songs: List<SearchItem>,
+    ) {
+        statusLine.text = if (songs.isNotEmpty()) {
+            "Songs for \"$query\" · Tap any song to play in YouTube Music"
+        } else {
+            "No direct song results found — tap below to search in YouTube Music app"
+        }
+        gridHost.removeAllViews()
+        localMatches.forEach { addLocalMatchRow(it) }
+        songs.forEach { addSearchResultRow(it) }
+        addOpenYtSearchFallbackRow(query)
+    }
+
+    private fun addLocalMatchRow(entry: TrackEntry) {
+        val dlg = dialog ?: return
+        val row = buildResultRowShell(
+            artKey = entry.id,
+            artUri = entry.artUri,
+            artFileKey = entry.artFileKey,
+            title = entry.title,
+            subtitle = listOfNotNull(
+                if (entry.source == MediaSource.SESSION_QUEUE) "In Queue" else "Recent",
+                entry.artist.takeIf { it.isNotBlank() && !it.startsWith("com.") },
+            ).joinToString(" · "),
+            actionGlyph = "▶",
+            accentAction = entry.source == MediaSource.SESSION_QUEUE,
+        ) {
+            val active = MusicControl.activeController()
+            YtMusicBrowser.playEntry(context, entry, active)
+            dlg.dismiss()
+        }
+        gridHost.addView(row)
+    }
+
+    private fun addSearchResultRow(item: SearchItem) {
+        val dlg = dialog ?: return
+        val row = buildResultRowShell(
+            artKey = item.id,
+            artUri = item.thumbUrl,
+            artFileKey = YtMusicBrowseLogic.safeArtFileKey(item.title, item.subtitle),
+            title = item.title,
+            subtitle = item.subtitle.ifBlank { if (item.isArtist) "Artist" else "Song · YouTube Music" },
+            actionGlyph = if (item.videoId != null) "▶" else "›",
+            accentAction = item.videoId != null,
+        ) {
+            if (item.videoId != null) {
+                YtMusicSearchClient.playSearchItem(context, item)
+                dlg.dismiss()
+            } else if (item.isArtist) {
+                runFullSongSearch(item.title)
+            } else {
+                YtMusicSearchClient.playSearchItem(context, item)
+                dlg.dismiss()
+            }
+        }
+        gridHost.addView(row)
+    }
+
+    private fun addTextSuggestionRow(suggestion: String) {
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = ui.pressable(Palette.INSET, 12, Palette.BORDER)
+            setPadding(ui.dp(12), ui.dp(10), ui.dp(10), ui.dp(10))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { runFullSongSearch(suggestion) }
+        }
+        val icon = MagnifierView(context, ui::dp, Palette.MUTED)
+        val label = ui.text(suggestion, 13.5f, Palette.TEXT, Ui.Weight.MEDIUM).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val fillArrow = ui.text("↖", 16f, Palette.MUTED, Ui.Weight.BOLD).apply {
+            setPadding(ui.dp(10), ui.dp(4), ui.dp(8), ui.dp(4))
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Fill search query"
+            setOnClickListener {
+                searchInput.setText(suggestion)
+                searchInput.setSelection(suggestion.length)
+                searchInput.requestFocus()
+            }
+        }
+        row.addView(icon, LinearLayout.LayoutParams(ui.dp(18), ui.dp(18)).apply { marginEnd = ui.dp(12) })
+        row.addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(fillArrow)
+        gridHost.addView(row)
+    }
+
+    private fun addOpenYtSearchFallbackRow(query: String) {
+        val dlg = dialog ?: return
+        val btn = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = ui.pressable(Palette.ACCENT_BG, 14)
+            setPadding(ui.dp(14), ui.dp(11), ui.dp(14), ui.dp(11))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                YtMusicSearchClient.openYtUri(context, YtMusicBrowseLogic.buildYtMusicSearchUrl(query))
+                dlg.dismiss()
+            }
+            addView(
+                MusicControl.YtMusicIconView(context, ui::dp, 20),
+                LinearLayout.LayoutParams(ui.dp(20), ui.dp(20)).apply { marginEnd = ui.dp(8) },
+            )
+            addView(
+                ui.text("Search \"$query\" inside YouTube Music ↗", 12.5f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                },
+            )
+        }
+        gridHost.addView(btn)
+    }
+
+    private fun buildResultRowShell(
+        artKey: String,
+        artUri: String?,
+        artFileKey: String?,
+        title: String,
+        subtitle: String,
+        actionGlyph: String,
+        accentAction: Boolean,
+        onClick: () -> Unit,
+    ): LinearLayout {
+        val sidePx = ui.dp(48)
+        val radiusPx = ui.dp(10).toFloat()
+        val artFrame = FrameLayout(context).apply {
+            background = ui.rounded(Palette.INSET, 10, Palette.BORDER)
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
+                }
+            }
+            clipToOutline = true
+        }
+        val placeholder = NoteTilePlaceholderView(context).apply {
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        val artView = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            visibility = View.GONE
+            tag = artKey
+        }
+        artFrame.addView(placeholder)
+        artFrame.addView(artView)
+
+        YtMusicBrowser.loadArtAsync(
+            context = context,
+            artKey = artKey,
+            inlineBitmap = null,
+            artUri = artUri,
+            artFileKey = artFileKey,
+        ) { bmp ->
+            if (bmp != null && !bmp.isRecycled && artView.tag == artKey) {
+                artView.setImageBitmap(bmp)
+                artView.visibility = View.VISIBLE
+                placeholder.visibility = View.GONE
+            }
+        }
+
+        val textCol = ui.vstack(
+            2,
+            ui.text(title, 14f, Palette.TEXT, Ui.Weight.BOLD).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            },
+            ui.text(subtitle, 12f, Palette.MUTED).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            },
+        )
+        val badge = ui.text(
+            actionGlyph,
+            13f,
+            if (accentAction) Color.WHITE else Palette.TEXT_SOFT,
+            Ui.Weight.BOLD,
+        ).apply {
+            gravity = Gravity.CENTER
+            background = ui.rounded(if (accentAction) Color.parseColor("#E5192D") else Palette.INSET, 999)
+        }
+
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = ui.pressable(Palette.SURFACE, 14, Palette.BORDER)
+            setPadding(ui.dp(10), ui.dp(8), ui.dp(12), ui.dp(8))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+            addView(artFrame, LinearLayout.LayoutParams(sidePx, sidePx).apply { marginEnd = ui.dp(12) })
+            addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = ui.dp(10) })
+            addView(badge, LinearLayout.LayoutParams(ui.dp(30), ui.dp(30)))
         }
     }
 
     private fun renderCatalog() {
         val dlg = dialog ?: return
-        if (!dlg.isShowing) return
+        if (!dlg.isShowing || inSearchMode) return
         val ctrl = MusicControl.activeController()
         val snap = YtMusicBrowser.snapshotCatalog(context, ctrl)
 
@@ -207,11 +584,11 @@ class YtMusicBrowseSheet(
             }
             snap.queueCount > 0 -> "Live YT Music Queue (${snap.queueCount}) · Tap any song to play"
             snap.historyCount > 0 && snap.browserRejected ->
-                "Recent YT Music (${snap.historyCount}) · YT Music restricts direct library sync to Google apps"
+                "Recent YT Music (${snap.historyCount}) · Search above to play any song"
             snap.historyCount > 0 ->
-                "Recent YT Music (${snap.historyCount}) · Play a mix in YT Music for live Queue"
+                "Recent YT Music (${snap.historyCount}) · Play a mix or search above"
             else ->
-                "Play any song or mix in YouTube Music once to fill covers & Queue"
+                "Search any song above or play YouTube Music to fill covers & Queue"
         }
 
         folderBar.removeAllViews()
@@ -237,9 +614,9 @@ class YtMusicBrowseSheet(
         if (items.isEmpty()) {
             gridHost.addView(
                 ui.card(
-                    ui.text("No YT Music tracks cached yet", 14.5f, Palette.TEXT, Ui.Weight.BOLD),
+                    ui.text("Search or Play YouTube Music", 14.5f, Palette.TEXT, Ui.Weight.BOLD),
                     ui.text(
-                        "Tap Open YouTube Music above or type a song name to start playback — every track & album cover will appear right here.",
+                        "Type a song or artist above for instant YT Music search results, or start playing a mix in YT Music to mirror its live Queue here.",
                         12.5f,
                         Palette.MUTED,
                     ),
@@ -366,6 +743,25 @@ class YtMusicBrowseSheet(
                 marginEnd = ui.dp(8)
             }
         }
+
+    private class MagnifierView(ctx: Context, private val dp: (Int) -> Int, color: Int) : View(ctx) {
+        private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val s = minOf(width, height).toFloat()
+            stroke.strokeWidth = dp(2).toFloat().coerceAtLeast(2f)
+            val r = s * 0.30f
+            val cx = s * 0.42f
+            val cy = s * 0.42f
+            canvas.drawCircle(cx, cy, r, stroke)
+            val off = r * 0.72f
+            canvas.drawLine(cx + off, cy + off, s * 0.86f, s * 0.86f, stroke)
+        }
+    }
 
     private class NoteTilePlaceholderView(ctx: Context) : View(ctx) {
         private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.TILE }
