@@ -41,7 +41,6 @@ android {
         versionName = (project.findProperty("appVersionName") as String?) ?: "0.1.0"
         buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
         buildConfigField("String", "MAPS_API_KEY", "\"$mapsApiKey\"")
-        manifestPlaceholders["MAPS_API_KEY"] = mapsApiKey
     }
 
     signingConfigs {
@@ -96,6 +95,5 @@ android {
 }
 
 dependencies {
-    implementation("com.google.android.gms:play-services-maps:19.0.0")
     testImplementation("junit:junit:4.13.2")
 }

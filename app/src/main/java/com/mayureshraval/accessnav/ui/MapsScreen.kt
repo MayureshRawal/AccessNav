@@ -5,42 +5,30 @@ import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.Path
 import android.location.Geocoder
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.net.Uri
-import android.os.Build
 import android.os.Looper
 import android.text.TextUtils
+import android.text.format.DateFormat
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.webkit.ConsoleMessage
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import com.google.android.gms.maps.CameraUpdateFactory
-import com.google.android.gms.maps.GoogleMap
-import com.google.android.gms.maps.MapView
-import com.google.android.gms.maps.MapsInitializer
-import com.google.android.gms.maps.model.BitmapDescriptor
-import com.google.android.gms.maps.model.BitmapDescriptorFactory
-import com.google.android.gms.maps.model.CameraPosition
-import com.google.android.gms.maps.model.LatLng
-import com.google.android.gms.maps.model.LatLngBounds
-import com.google.android.gms.maps.model.MapStyleOptions
-import com.google.android.gms.maps.model.Marker
-import com.google.android.gms.maps.model.MarkerOptions
-import com.google.android.gms.maps.model.Polyline
-import com.google.android.gms.maps.model.PolylineOptions
 import com.mayureshraval.accessnav.BuildConfig
 import com.mayureshraval.accessnav.nav.NavRepository
 import com.mayureshraval.accessnav.nav.NavSnapshot
@@ -51,8 +39,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.security.MessageDigest
-import android.text.format.DateFormat
+import java.net.URLEncoder
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -60,42 +47,41 @@ import java.util.Locale
 /**
  * In-app Maps tab inside [MainActivity] with an API-quota guard:
  *
- * 1. Prompts before initializing the Google Maps SDK / Routes API so the rider
- *    can choose whether to spend daily quota for the full 3D raised-buildings
- *    rider view, OR stay in **Minimal HUD** (0 API quota, mirrors live turn
- *    icons, distance, instruction, and ETA directly from Google Maps
- *    notifications).
- * 2. When 3D API mode is chosen, lazily boots Google Maps SDK (`MapView`) with
- *    raised 3D buildings, tilted camera, live scooter puck, destination search
- *    / long-press routing (`TWO_WHEELER`), and Swiggy/Zomato-style ETA card.
+ * 1. Prompts before initializing the Google Maps API so the rider can choose
+ *    whether to spend daily quota for the **3D Vector Rider View**, OR stay in
+ *    **Minimal HUD** (0 API uses: mirrors live turn icons, distance,
+ *    instruction, and ETA directly from Google Maps notifications).
+ * 2. When 3D API mode is chosen, renders a hardware-accelerated Google Maps
+ *    JavaScript Vector 3D map (`DEMO_MAP_ID`, raised 3D buildings, tilted
+ *    camera, dark/light colorScheme, NO "Open the Google Maps app?" web
+ *    overlay), fed directly by Android's native [LocationManager] GPS into a
+ *    rotating scooter puck, plus Google Routes API v2 two-wheeler routing and
+ *    a Swiggy/Zomato-style live ETA/speed HUD.
  */
+@SuppressLint("SetJavaScriptEnabled")
 class MapsScreen(host: MainActivity) : Screen(host) {
 
     enum class Mode { MINIMAL, API_3D }
+
+    data class GeoPoint(val latitude: Double, val longitude: Double)
 
     private val hasApiKey = BuildConfig.MAPS_API_KEY.isNotBlank()
     private var mode = Mode.MINIMAL
     private var promptedThisSession = false
     private var quotaDialog: AlertDialog? = null
 
-    // Lazy 3D MapView (never created unless user picks API_3D, so minimal mode uses 0 map loads!)
-    private var mapView: MapView? = null
-    private var mapStarted = false
-    private var googleMap: GoogleMap? = null
+    private var webView: WebView? = null
+    private var mapReady = false
 
-    private var scooterMarker: Marker? = null
-    private var destMarker: Marker? = null
-    private var routeOuterLine: Polyline? = null
-    private var routeInnerLine: Polyline? = null
-
-    private var currentPos: LatLng? = null
+    private var currentPos: GeoPoint? = null
     private var currentBearing = 0f
     private var currentSpeedKmh = 0
-    private var destPos: LatLng? = null
+    private var destPos: GeoPoint? = null
     private var destLabel: String? = null
     private var routeDistanceM: Int? = null
     private var routeDurationSec: Int? = null
     private var routeStatusNote: String? = null
+    private var activeRoutePoints: List<GeoPoint> = emptyList()
 
     private var followScooter = true
     private var is3dTilt = true
@@ -167,7 +153,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     override val view: View
 
     init {
-        // ---- Build Minimal HUD page (0 API calls) ----
+        // ---- Build Minimal HUD page (0 API uses) ----
         val minQuotaChip = ui.text("0 API USED", 10f, Palette.OK, Ui.Weight.BOLD).apply {
             background = ui.rounded(Palette.OK_BG, 8)
             setPadding(ui.dp(8), ui.dp(3), ui.dp(8), ui.dp(3))
@@ -229,7 +215,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             confirmAndEnter3dMode()
         }
         val quotaCard = ui.card(
-            ui.text("Daily API Protection", 14f, Palette.TEXT, Ui.Weight.BOLD),
+            ui.text("Daily API Protection (100/day Demo Key)", 14f, Palette.TEXT, Ui.Weight.BOLD),
             minQuotaStatus,
             ui.hstack(
                 8,
@@ -248,7 +234,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             quotaCard,
         )
 
-        // ---- Prepare 3D API Map HUD widgets (MapView instantiated lazily!) ----
+        // ---- Prepare 3D Vector Map HUD widgets (WebView created lazily on API_3D!) ----
         searchInput = EditText(ui.ctx).apply {
             hint = "Search destination or long-press map"
             setHintTextColor(Palette.MUTED)
@@ -328,7 +314,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             addView(followBtn)
         }
 
-        badgeText = ui.text("LIVE 3D RIDER MAP", 10f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
+        badgeText = ui.text("3D RIDER MAP", 10f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
             background = ui.rounded(Palette.ACCENT_BG, 8)
             setPadding(ui.dp(8), ui.dp(3), ui.dp(8), ui.dp(3))
         }
@@ -441,10 +427,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     fun onDestroyMap() {
         stopLocationUpdates()
         quotaDialog?.dismiss()
-        mapView?.onDestroy()
-        mapView = null
-        mapStarted = false
-        googleMap = null
+        webView?.destroy()
+        webView = null
+        mapReady = false
     }
 
     fun clearRouteIfOpen(): Boolean {
@@ -455,7 +440,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         return false
     }
 
-    // ---- Mode switching & daily API limit guard ---------------------------
+    // ---- Quota Guard & Mode Switching -------------------------------------
 
     private fun askQuotaDialog() {
         val used = prefs.mapsApiUsedToday()
@@ -463,11 +448,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val over = used >= limit
         val keyHint = if (!hasApiKey) "\n\n(Note: MAPS_API_KEY secret is not configured in this build yet.)" else ""
         val msg = buildString {
-            append("Loading the Full 3D Rider Map uses your daily Google Maps API limit.\n\n")
+            append("Loading the Full 3D Rider Map uses your daily Google Maps API limit (100/day free Demo Key limit).\n\n")
             append("Today's count: $used / $limit API uses\n")
             append("• Minimal HUD: 0 API uses (live turn-by-turn icons, instruction & ETA from Maps notification)\n")
             append("• Full 3D API Map: 1 use per load + 1 per route search")
-            if (over) append("\n\nDaily limit reached ($used/$limit). Minimal HUD keeps your free tier safe.")
+            if (over) append("\n\nDaily limit reached ($used/$limit). Recommend staying in Minimal HUD.")
             append(keyHint)
         }
         val b = AlertDialog.Builder(host, host.dialogTheme)
@@ -486,8 +471,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             AlertDialog.Builder(host, host.dialogTheme)
                 .setTitle("Google Maps 3D Setup Required")
                 .setMessage(
-                    "This APK was built without a MAPS_API_KEY secret.\n\n" +
-                        "Add your Google Cloud Maps API key (Maps SDK for Android + Routes API) as the MAPS_API_KEY secret in GitHub Settings → Secrets → Actions, then rebuild.",
+                    "This APK was built without MAPS_API_KEY. Add your key in GitHub Secrets → Actions and rebuild.",
                 )
                 .setPositiveButton("Stay in Minimal HUD", null)
                 .setNegativeButton("Open Native Google Maps") { _, _ -> host.launchExternalGoogleMaps() }
@@ -506,7 +490,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         AlertDialog.Builder(host, host.dialogTheme)
             .setTitle("Daily Google Maps API Limit")
-            .setMessage("Soft daily limit for 3D Map loads + Route searches (today: ${prefs.mapsApiUsedToday()} used).")
+            .setMessage("Soft daily limit for 3D Map loads + Route searches (today: ${prefs.mapsApiUsedToday()} used; Demo Key caps free at 100/day).")
             .setView(input)
             .setPositiveButton("Save") { _, _ ->
                 input.text.toString().toIntOrNull()?.let { prefs.mapsDailyLimit = it }
@@ -530,60 +514,130 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         mode = Mode.API_3D
         minimalPage.visibility = View.GONE
         api3dContainer.visibility = View.VISIBLE
-        ensureMapViewCreated()
+        ensureWebMapCreated()
         resume3dMap()
         refresh3dHud()
         host.toast("3D API Map · Today $newUsed/${prefs.mapsDailyLimit} uses")
     }
 
-    private fun ensureMapViewCreated() {
-        if (mapView != null) return
-        try {
-            MapsInitializer.initialize(host.applicationContext)
-            val mv = MapView(host).apply {
-                onCreate(null)
-                mapStarted = true
+    // ---- WebView Vector 3D Map (Google Maps JS API + Native GPS Bridge) ----
+
+    private fun ensureWebMapCreated() {
+        if (webView != null) return
+        seedInitialLocation()
+        val initLat = currentPos?.latitude ?: 19.0760
+        val initLng = currentPos?.longitude ?: 72.8777
+        val scheme = if (Palette.isLight) "LIGHT" else "DARK"
+
+        val wv = WebView(ui.ctx).apply {
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            setBackgroundColor(if (Palette.isLight) 0xFFF3F5F8.toInt() else 0xFF121622.toInt())
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.loadWithOverviewMode = true
+            settings.useWideViewPort = true
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            addJavascriptInterface(MapJsBridge(), "AccessBridge")
+            webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(msg: ConsoleMessage?): Boolean = true
             }
-            mapView = mv
-            api3dContainer.addView(mv, 0, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            mv.getMapAsync { map -> setupMap(map) }
-        } catch (e: Exception) {
-            host.toast("Couldn't start 3D Google Map: ${e.message ?: "check API key"}")
-            switchToMinimal()
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    val u = request?.url?.toString().orEmpty()
+                    if (u.startsWith("https://localhost")) return false
+                    return true
+                }
+            }
+        }
+        webView = wv
+        api3dContainer.addView(wv, 0, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        wv.loadDataWithBaseURL("https://localhost/", buildVectorMapHtml(BuildConfig.MAPS_API_KEY, initLat, initLng, scheme), "text/html", "UTF-8", null)
+    }
+
+    private inner class MapJsBridge {
+        @JavascriptInterface
+        fun onMapReady() {
+            host.runOnUiThread {
+                mapReady = true
+                updateScooterOnMap(animate = true)
+                if (activeRoutePoints.size >= 2 && destPos != null) {
+                    pushRouteToJs(activeRoutePoints, destPos!!, destLabel ?: "Destination")
+                }
+                jsEval("setTilt(${if (is3dTilt) 48 else 0}); setTraffic($trafficOn);")
+            }
+        }
+
+        @JavascriptInterface
+        fun onUserPan() {
+            host.runOnUiThread {
+                followScooter = false
+                updateControlPills()
+            }
+        }
+
+        @JavascriptInterface
+        fun onLongPress(lat: Double, lng: Double) {
+            host.runOnUiThread {
+                setDestination(GeoPoint(lat, lng), "Pinned Destination")
+            }
+        }
+
+        @JavascriptInterface
+        fun onMapError(msg: String) {
+            host.runOnUiThread {
+                routeStatusNote = msg
+                refresh3dHud()
+                host.toast(msg)
+            }
         }
     }
 
-    private fun resume3dMap() {
-        val mv = mapView ?: return
-        if (mapStarted) {
-            mv.onStart()
-            mv.onResume()
+    private fun jsEval(script: String) {
+        val wv = webView ?: return
+        if (!mapReady) return
+        wv.evaluateJavascript(script, null)
+    }
+
+    private fun updateScooterOnMap(animate: Boolean) {
+        val pos = currentPos ?: return
+        val lock = if (animate && followScooter) "true" else "false"
+        val tiltDeg = if (is3dTilt) 48 else 0
+        jsEval("updateScooter(${pos.latitude}, ${pos.longitude}, $currentBearing, $lock, $tiltDeg);")
+    }
+
+    private fun pushRouteToJs(points: List<GeoPoint>, dest: GeoPoint, label: String) {
+        val arr = JSONArray()
+        for (p in points) {
+            arr.put(JSONObject().put("lat", p.latitude).put("lng", p.longitude))
         }
+        val escaped = JSONObject.quote(label)
+        jsEval("setRoute(${arr}, ${dest.latitude}, ${dest.longitude}, $escaped);")
+    }
+
+    private fun resume3dMap() {
+        webView?.onResume()
         val hasLoc = hasLocationPermission()
         permissionBanner.visibility = if (hasLoc) View.GONE else View.VISIBLE
         if (hasLoc) {
             startLocationUpdates()
             seedInitialLocation()
-            updateScooterMarker(animate = true)
+            updateScooterOnMap(animate = true)
         } else if (currentPos == null) {
             Parking.get(host)?.let { p ->
-                currentPos = LatLng(p.lat, p.lng)
-                updateScooterMarker(animate = true)
+                currentPos = GeoPoint(p.lat, p.lng)
+                updateScooterOnMap(animate = true)
             }
         }
+        updateControlPills()
         refresh3dHud()
     }
 
     private fun pause3dMap() {
         stopLocationUpdates()
-        val mv = mapView ?: return
-        if (mapStarted) {
-            mv.onPause()
-            mv.onStop()
-        }
+        webView?.onPause()
     }
 
-    // ---- Minimal HUD rendering (0 API quota) ------------------------------
+    // ---- Minimal HUD rendering (0 API uses) -------------------------------
 
     private fun refreshMinimal() {
         val nav = NavRepository.current
@@ -623,7 +677,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val used = prefs.mapsApiUsedToday()
         val limit = prefs.mapsDailyLimit
         minQuotaStatus.text = if (hasApiKey) {
-            "Today's 3D API usage: $used / $limit uses · Switch anytime to see 3D buildings & in-app route map."
+            "Today's 3D API usage: $used / $limit uses · Switch anytime for raised 3D buildings & 2-wheeler route."
         } else {
             "Minimal HUD needs 0 API keys. Add MAPS_API_KEY in GitHub Secrets to unlock Full 3D API Map."
         }
@@ -633,36 +687,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun formatDist(m: Double): String =
         if (m < 1000) "${(m / 10).toInt() * 10} m" else String.format(Locale.US, "%.1f km", m / 1000.0)
 
-    // ---- Full 3D Google Maps SDK implementation ---------------------------
-
-    private fun setupMap(map: GoogleMap) {
-        googleMap = map
-        map.isBuildingsEnabled = true
-        map.isTrafficEnabled = trafficOn
-        map.uiSettings.apply {
-            isCompassEnabled = true
-            isMapToolbarEnabled = false
-            isMyLocationButtonEnabled = false
-            isRotateGesturesEnabled = true
-            isTiltGesturesEnabled = true
-            isZoomControlsEnabled = false
-        }
-        if (!Palette.isLight) {
-            runCatching { map.setMapStyle(MapStyleOptions(DARK_MAP_STYLE)) }
-        }
-        map.setOnCameraMoveStartedListener { reason ->
-            if (reason == GoogleMap.OnCameraMoveStartedListener.REASON_GESTURE) {
-                followScooter = false
-                updateControlPills()
-            }
-        }
-        map.setOnMapLongClickListener { latLng ->
-            setDestination(latLng, "Pinned Destination")
-        }
-        seedInitialLocation()
-        updateScooterMarker(animate = true)
-        updateControlPills()
-    }
+    // ---- Native GPS + Map Controls + Routes API ---------------------------
 
     private fun hasLocationPermission(): Boolean =
         host.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
@@ -672,7 +697,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun seedInitialLocation() {
         if (!hasLocationPermission()) {
             if (currentPos == null) {
-                Parking.get(host)?.let { currentPos = LatLng(it.lat, it.lng) }
+                Parking.get(host)?.let { currentPos = GeoPoint(it.lat, it.lng) }
             }
             return
         }
@@ -681,10 +706,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             .mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }
             .maxByOrNull { it.time }
         if (best != null) {
-            currentPos = LatLng(best.latitude, best.longitude)
+            currentPos = GeoPoint(best.latitude, best.longitude)
             if (best.hasBearing()) currentBearing = best.bearing
         } else if (currentPos == null) {
-            Parking.get(host)?.let { currentPos = LatLng(it.lat, it.lng) }
+            Parking.get(host)?.let { currentPos = GeoPoint(it.lat, it.lng) }
         }
     }
 
@@ -708,59 +733,24 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun onGpsLocation(loc: Location) {
-        currentPos = LatLng(loc.latitude, loc.longitude)
+        currentPos = GeoPoint(loc.latitude, loc.longitude)
         if (loc.hasBearing() && loc.bearing != 0f) currentBearing = loc.bearing
         currentSpeedKmh = if (loc.hasSpeed()) (loc.speed * 3.6f).toInt() else 0
         if (mode == Mode.API_3D) {
-            updateScooterMarker(animate = followScooter)
+            updateScooterOnMap(animate = followScooter)
             refresh3dHud()
-        }
-    }
-
-    private fun updateScooterMarker(animate: Boolean) {
-        val map = googleMap ?: return
-        val pos = currentPos ?: return
-        if (scooterMarker == null) {
-            scooterMarker = map.addMarker(
-                MarkerOptions()
-                    .position(pos)
-                    .anchor(0.5f, 0.5f)
-                    .flat(true)
-                    .rotation(currentBearing)
-                    .icon(scooterDescriptor())
-                    .title("Access 125 ABS"),
-            )
-        } else {
-            scooterMarker?.position = pos
-            scooterMarker?.rotation = currentBearing
-        }
-        if (animate) {
-            val cam = CameraPosition.Builder()
-                .target(pos)
-                .zoom(if (destPos != null) 16.5f else 17.2f)
-                .tilt(if (is3dTilt) 48f else 0f)
-                .bearing(if (followScooter && destPos != null) currentBearing else map.cameraPosition.bearing)
-                .build()
-            map.animateCamera(CameraUpdateFactory.newCameraPosition(cam), 500, null)
         }
     }
 
     private fun toggle3d() {
         is3dTilt = !is3dTilt
-        val map = googleMap
-        val pos = currentPos ?: map?.cameraPosition?.target
-        if (map != null && pos != null) {
-            val cam = CameraPosition.Builder(map.cameraPosition)
-                .tilt(if (is3dTilt) 48f else 0f)
-                .build()
-            map.animateCamera(CameraUpdateFactory.newCameraPosition(cam), 400, null)
-        }
+        jsEval("setTilt(${if (is3dTilt) 48 else 0});")
         updateControlPills()
     }
 
     private fun toggleTraffic() {
         trafficOn = !trafficOn
-        googleMap?.isTrafficEnabled = trafficOn
+        jsEval("setTraffic($trafficOn);")
         updateControlPills()
     }
 
@@ -771,7 +761,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             return
         }
         seedInitialLocation()
-        updateScooterMarker(animate = true)
+        updateScooterOnMap(animate = true)
         updateControlPills()
     }
 
@@ -815,8 +805,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }.start()
     }
 
-    private fun geocodeDestination(query: String): Pair<LatLng, String>? {
-        return try {
+    private fun geocodeDestination(query: String): Pair<GeoPoint, String>? {
+        // First try Android built-in Geocoder (0 API quota cost).
+        try {
             val g = Geocoder(host, Locale.getDefault())
             val cur = currentPos
             @Suppress("DEPRECATION")
@@ -827,35 +818,45 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             } else {
                 g.getFromLocationName(query, 1)
             }
-            val addr = list?.firstOrNull() ?: return null
-            val name = listOfNotNull(addr.featureName, addr.subLocality ?: addr.locality)
-                .distinct()
-                .joinToString(", ")
-                .ifBlank { query }
-            LatLng(addr.latitude, addr.longitude) to name
+            val addr = list?.firstOrNull()
+            if (addr != null) {
+                val name = listOfNotNull(addr.featureName, addr.subLocality ?: addr.locality)
+                    .distinct()
+                    .joinToString(", ")
+                    .ifBlank { query }
+                return GeoPoint(addr.latitude, addr.longitude) to name
+            }
+        } catch (_: Exception) {
+        }
+        // Fallback: Google Geocoding Web API (supported by Demo Key).
+        return try {
+            val q = URLEncoder.encode(query, "UTF-8")
+            val url = URL("https://maps.googleapis.com/maps/api/geocode/json?address=$q&key=${BuildConfig.MAPS_API_KEY}")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 6_000
+                readTimeout = 6_000
+            }
+            if (conn.responseCode !in 200..299) return null
+            val res = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                .optJSONArray("results")?.optJSONObject(0) ?: return null
+            val loc = res.optJSONObject("geometry")?.optJSONObject("location") ?: return null
+            val name = res.optString("formatted_address").ifBlank { query }
+            GeoPoint(loc.getDouble("lat"), loc.getDouble("lng")) to name
         } catch (_: Exception) {
             null
         }
     }
 
-    private fun setDestination(target: LatLng, label: String) {
+    private fun setDestination(target: GeoPoint, label: String) {
         destPos = target
         destLabel = label
         routeDistanceM = null
         routeDurationSec = null
         routeStatusNote = "Calculating 2-wheeler route…"
-        destMarker?.remove()
-        destMarker = googleMap?.addMarker(
-            MarkerOptions()
-                .position(target)
-                .title(label)
-                .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_AZURE)),
-        )
-        clearPolyline()
         val origin = currentPos
         if (origin == null) {
             routeStatusNote = "Waiting for GPS to draw route"
-            googleMap?.animateCamera(CameraUpdateFactory.newLatLngZoom(target, 16f))
+            jsEval("setDestOnly(${target.latitude}, ${target.longitude}, ${JSONObject.quote(label)});")
             refresh3dHud()
             return
         }
@@ -865,14 +866,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
         val used = prefs.recordMapsApiUse()
         if (used > prefs.mapsDailyLimit) {
-            host.toast("Daily API limit reached ($used/${prefs.mapsDailyLimit}) — showing direct estimate")
+            host.toast("Daily limit reached ($used/${prefs.mapsDailyLimit}) — showing direct estimate")
             val direct = listOf(origin, target)
+            activeRoutePoints = direct
             val meters = distanceMeters(origin, target).toInt()
             routeDistanceM = meters
             routeDurationSec = ((meters / 1000.0) / 28.0 * 3600.0).toInt().coerceAtLeast(60)
             routeStatusNote = "Daily limit ($used/${prefs.mapsDailyLimit}) · Direct estimate"
-            drawRoute(direct)
-            fitRoute(origin, target, direct)
+            pushRouteToJs(direct, target, label)
             refresh3dHud()
             return
         }
@@ -883,19 +884,19 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             host.runOnUiThread {
                 if (gen != searchGen || destPos != target) return@runOnUiThread
                 if (route != null && route.points.size >= 2) {
+                    activeRoutePoints = route.points
                     routeDistanceM = route.distanceMeters
                     routeDurationSec = route.durationSeconds
                     routeStatusNote = null
-                    drawRoute(route.points)
-                    fitRoute(origin, target, route.points)
+                    pushRouteToJs(route.points, target, label)
                 } else {
                     val direct = listOf(origin, target)
+                    activeRoutePoints = direct
                     val meters = distanceMeters(origin, target).toInt()
                     routeDistanceM = meters
                     routeDurationSec = ((meters / 1000.0) / 28.0 * 3600.0).toInt().coerceAtLeast(60)
-                    routeStatusNote = "Direct estimate (enable Routes API for turn path)"
-                    drawRoute(direct)
-                    fitRoute(origin, target, direct)
+                    routeStatusNote = "Direct estimate (Demo Key limit or offline)"
+                    pushRouteToJs(direct, target, label)
                 }
                 refresh3dHud()
             }
@@ -909,50 +910,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         routeDistanceM = null
         routeDurationSec = null
         routeStatusNote = null
-        destMarker?.remove()
-        destMarker = null
-        clearPolyline()
+        activeRoutePoints = emptyList()
+        jsEval("clearRoute();")
         followScooter = true
-        updateScooterMarker(animate = true)
+        updateScooterOnMap(animate = true)
         updateControlPills()
         refresh3dHud()
-    }
-
-    private fun clearPolyline() {
-        routeOuterLine?.remove()
-        routeOuterLine = null
-        routeInnerLine?.remove()
-        routeInnerLine = null
-    }
-
-    private fun drawRoute(points: List<LatLng>) {
-        clearPolyline()
-        val map = googleMap ?: return
-        routeOuterLine = map.addPolyline(
-            PolylineOptions()
-                .addAll(points)
-                .width(ui.dp(10).toFloat())
-                .color(0xCC0D1B3E.toInt())
-                .geodesic(true)
-                .zIndex(1f),
-        )
-        routeInnerLine = map.addPolyline(
-            PolylineOptions()
-                .addAll(points)
-                .width(ui.dp(6).toFloat())
-                .color(Palette.ACCENT)
-                .geodesic(true)
-                .zIndex(2f),
-        )
-    }
-
-    private fun fitRoute(origin: LatLng, dest: LatLng, points: List<LatLng>) {
-        val map = googleMap ?: return
-        val b = LatLngBounds.Builder().include(origin).include(dest)
-        points.forEach { b.include(it) }
-        runCatching {
-            map.animateCamera(CameraUpdateFactory.newLatLngBounds(b.build(), ui.dp(72)), 650, null)
-        }
     }
 
     private fun refresh3dHud() {
@@ -1000,14 +963,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         host.launchExternalGoogleMaps(uri)
     }
 
-    private data class ComputedRoute(val distanceMeters: Int, val durationSeconds: Int, val points: List<LatLng>)
+    private data class ComputedRoute(val distanceMeters: Int, val durationSeconds: Int, val points: List<GeoPoint>)
 
-    private fun fetchRoutesApi(origin: LatLng, dest: LatLng): ComputedRoute? {
+    private fun fetchRoutesApi(origin: GeoPoint, dest: GeoPoint): ComputedRoute? {
         return fetchRoutesWithMode(origin, dest, "TWO_WHEELER")
             ?: fetchRoutesWithMode(origin, dest, "DRIVE")
     }
 
-    private fun fetchRoutesWithMode(origin: LatLng, dest: LatLng, mode: String): ComputedRoute? {
+    private fun fetchRoutesWithMode(origin: GeoPoint, dest: GeoPoint, mode: String): ComputedRoute? {
         return try {
             val body = JSONObject().apply {
                 put("origin", latLngJson(origin))
@@ -1025,8 +988,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 setRequestProperty("X-Goog-Api-Key", BuildConfig.MAPS_API_KEY)
                 setRequestProperty("X-Goog-FieldMask", "routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline")
-                setRequestProperty("X-Android-Package", host.packageName)
-                signingSha1Hex()?.let { setRequestProperty("X-Android-Cert", it) }
             }
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             if (conn.responseCode !in 200..299) return null
@@ -1045,63 +1006,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
     }
 
-    private fun latLngJson(ll: LatLng): JSONObject = JSONObject().put(
+    private fun latLngJson(ll: GeoPoint): JSONObject = JSONObject().put(
         "location",
         JSONObject().put(
             "latLng",
             JSONObject().put("latitude", ll.latitude).put("longitude", ll.longitude),
         ),
     )
-
-    private fun signingSha1Hex(): String? {
-        return try {
-            val info = if (Build.VERSION.SDK_INT >= 28) {
-                host.packageManager.getPackageInfo(host.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-                    .signingInfo?.apkContentsSigners?.firstOrNull()
-            } else {
-                @Suppress("DEPRECATION")
-                host.packageManager.getPackageInfo(host.packageName, PackageManager.GET_SIGNATURES)
-                    .signatures?.firstOrNull()
-            } ?: return null
-            val digest = MessageDigest.getInstance("SHA-1").digest(info.toByteArray())
-            digest.joinToString("") { "%02x".format(it) }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    /** Creates the custom glowing scooter puck with forward heading cone. */
-    private fun scooterDescriptor(): BitmapDescriptor {
-        val sz = ui.dp(42)
-        val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        val cx = sz / 2f
-        val cy = sz / 2f
-        val halo = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(Palette.ACCENT, 0x44) }
-        val puck = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.ACCENT }
-        val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = ui.dp(3).toFloat()
-            color = Color.WHITE
-        }
-        val arrow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            style = Paint.Style.FILL
-        }
-        c.drawCircle(cx, cy, sz * 0.45f, halo)
-        c.drawCircle(cx, cy, sz * 0.28f, puck)
-        c.drawCircle(cx, cy, sz * 0.28f, rim)
-        val tip = sz * 0.14f
-        val p = Path().apply {
-            moveTo(cx, cy - tip * 1.15f)
-            lineTo(cx + tip * 0.85f, cy + tip * 0.85f)
-            lineTo(cx, cy + tip * 0.40f)
-            lineTo(cx - tip * 0.85f, cy + tip * 0.85f)
-            close()
-        }
-        c.drawPath(p, arrow)
-        return BitmapDescriptorFactory.fromBitmap(bmp)
-    }
 
     private fun hideKeyboard() {
         val imm = host.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
@@ -1111,10 +1022,159 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun withAlpha(color: Int, alpha: Int): Int =
         (color and 0x00FFFFFF) or (alpha shl 24)
 
+    private fun buildVectorMapHtml(apiKey: String, lat: Double, lng: Double, scheme: String): String {
+        val safeKey = JSONObject.quote(apiKey).trim('"')
+        return """
+            <!doctype html>
+            <html>
+            <head>
+              <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+              <style>
+                html, body, #map { margin:0; padding:0; width:100%; height:100%; background:#121622; overflow:hidden; }
+              </style>
+            </head>
+            <body>
+              <div id="map"></div>
+              <script>
+                let map, scooterMarker, destMarker, outerLine, innerLine, trafficLayer;
+                let pressTimer = null;
+
+                window.gm_authFailure = function() {
+                  AccessBridge.onMapError('Google Maps API key rejected or daily limit reached.');
+                };
+
+                function scooterSvg(deg) {
+                  return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="52" height="52" viewBox="0 0 52 52">' +
+                    '<circle cx="26" cy="26" r="22" fill="#4f7cff" fill-opacity="0.28"/>' +
+                    '<circle cx="26" cy="26" r="13" fill="#4f7cff" stroke="#ffffff" stroke-width="3"/>' +
+                    '<g transform="rotate(' + deg + ' 26 26)">' +
+                    '<polygon points="26,15 32,31 26,27 20,31" fill="#ffffff"/>' +
+                    '</g></svg>'
+                  );
+                }
+
+                async function initMap() {
+                  try {
+                    const { Map, RenderingType } = await google.maps.importLibrary('maps');
+                    const { ColorScheme } = await google.maps.importLibrary('core');
+                    map = new Map(document.getElementById('map'), {
+                      center: { lat: $lat, lng: $lng },
+                      zoom: 17.2,
+                      tilt: 48,
+                      heading: 0,
+                      mapId: 'DEMO_MAP_ID',
+                      renderingType: RenderingType.VECTOR,
+                      colorScheme: ColorScheme['$scheme'] || ColorScheme.DARK,
+                      disableDefaultUI: true,
+                      tiltInteractionEnabled: true,
+                      headingInteractionEnabled: true,
+                      gestureHandling: 'greedy'
+                    });
+
+                    trafficLayer = new google.maps.TrafficLayer();
+                    scooterMarker = new google.maps.Marker({
+                      position: { lat: $lat, lng: $lng },
+                      map: map,
+                      title: 'Access 125 ABS',
+                      icon: {
+                        url: scooterSvg(0),
+                        scaledSize: new google.maps.Size(44, 44),
+                        anchor: new google.maps.Point(22, 22)
+                      },
+                      zIndex: 999
+                    });
+
+                    map.addListener('dragstart', () => AccessBridge.onUserPan());
+                    map.addListener('contextmenu', (e) => {
+                      if (e && e.latLng) AccessBridge.onLongPress(e.latLng.lat(), e.latLng.lng());
+                    });
+
+                    const mapDiv = document.getElementById('map');
+                    let lastLatLng = null;
+                    map.addListener('mousedown', (e) => {
+                      lastLatLng = e.latLng;
+                      clearTimeout(pressTimer);
+                      pressTimer = setTimeout(() => {
+                        if (lastLatLng) AccessBridge.onLongPress(lastLatLng.lat(), lastLatLng.lng());
+                      }, 650);
+                    });
+                    mapDiv.addEventListener('touchmove', () => clearTimeout(pressTimer), { passive: true });
+                    mapDiv.addEventListener('touchend', () => clearTimeout(pressTimer), { passive: true });
+
+                    AccessBridge.onMapReady();
+                  } catch (e) {
+                    AccessBridge.onMapError('3D Map load failed: ' + (e && e.message ? e.message : e));
+                  }
+                }
+
+                window.updateScooter = function(lat, lng, heading, recenter, tiltDeg) {
+                  if (!map || !scooterMarker) return;
+                  const pos = { lat: lat, lng: lng };
+                  scooterMarker.setPosition(pos);
+                  scooterMarker.setIcon({
+                    url: scooterSvg(heading || 0),
+                    scaledSize: new google.maps.Size(44, 44),
+                    anchor: new google.maps.Point(22, 22)
+                  });
+                  if (recenter) {
+                    map.moveCamera({
+                      center: pos,
+                      tilt: tiltDeg,
+                      heading: outerLine ? (heading || 0) : map.getHeading()
+                    });
+                  }
+                };
+
+                window.setTilt = function(deg) {
+                  if (map) map.setTilt(deg);
+                };
+
+                window.setTraffic = function(on) {
+                  if (map && trafficLayer) trafficLayer.setMap(on ? map : null);
+                };
+
+                window.setDestOnly = function(lat, lng, label) {
+                  if (!map) return;
+                  clearRoute();
+                  const dest = { lat: lat, lng: lng };
+                  destMarker = new google.maps.Marker({ position: dest, map: map, title: label });
+                  map.panTo(dest);
+                };
+
+                window.setRoute = function(points, dLat, dLng, label) {
+                  if (!map) return;
+                  clearRoute();
+                  const dest = { lat: dLat, lng: dLng };
+                  destMarker = new google.maps.Marker({ position: dest, map: map, title: label });
+                  outerLine = new google.maps.Polyline({
+                    path: points, geodesic: true, strokeColor: '#0D1B3E', strokeOpacity: 0.85, strokeWeight: 10, map: map, zIndex: 10
+                  });
+                  innerLine = new google.maps.Polyline({
+                    path: points, geodesic: true, strokeColor: '#4F7CFF', strokeOpacity: 1.0, strokeWeight: 6, map: map, zIndex: 11
+                  });
+                  const bounds = new google.maps.LatLngBounds();
+                  points.forEach(p => bounds.extend(p));
+                  bounds.extend(dest);
+                  map.fitBounds(bounds, { top: 90, bottom: 170, left: 40, right: 60 });
+                };
+
+                window.clearRoute = function() {
+                  if (destMarker) { destMarker.setMap(null); destMarker = null; }
+                  if (outerLine) { outerLine.setMap(null); outerLine = null; }
+                  if (innerLine) { innerLine.setMap(null); innerLine = null; }
+                };
+              </script>
+              <script async src="https://maps.googleapis.com/maps/api/js?key=$safeKey&v=weekly&libraries=maps,core&callback=initMap"></script>
+            </body>
+            </html>
+        """.trimIndent()
+    }
+
     companion object {
-        /** Decodes Google Encoded Polyline Algorithm format into LatLng points. */
-        fun decodePolyline(encoded: String): List<LatLng> {
-            val poly = ArrayList<LatLng>()
+        /** Decodes Google Encoded Polyline Algorithm format into [GeoPoint]s. */
+        fun decodePolyline(encoded: String): List<GeoPoint> {
+            val poly = ArrayList<GeoPoint>()
             var index = 0
             val len = encoded.length
             var lat = 0
@@ -1138,30 +1198,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     if (b < 0x20) break
                 }
                 lng += if ((result and 1) != 0) (result shr 1).inv() else (result shr 1)
-                poly.add(LatLng(lat / 1e5, lng / 1e5))
+                poly.add(GeoPoint(lat / 1e5, lng / 1e5))
             }
             return poly
         }
 
-        private fun distanceMeters(a: LatLng, b: LatLng): Double {
+        private fun distanceMeters(a: GeoPoint, b: GeoPoint): Double {
             val out = FloatArray(1)
             Location.distanceBetween(a.latitude, a.longitude, b.latitude, b.longitude, out)
             return out[0].toDouble()
         }
-
-        private const val DARK_MAP_STYLE = """
-            [
-              {"elementType":"geometry","stylers":[{"color":"#121622"}]},
-              {"elementType":"labels.text.fill","stylers":[{"color":"#8a94a6"}]},
-              {"elementType":"labels.text.stroke","stylers":[{"color":"#121622"}]},
-              {"featureType":"administrative","elementType":"geometry","stylers":[{"color":"#2b3245"}]},
-              {"featureType":"poi","elementType":"geometry","stylers":[{"color":"#181d2b"}]},
-              {"featureType":"poi.park","elementType":"geometry","stylers":[{"color":"#142220"}]},
-              {"featureType":"road","elementType":"geometry","stylers":[{"color":"#242c3f"}]},
-              {"featureType":"road.arterial","elementType":"geometry","stylers":[{"color":"#2d374e"}]},
-              {"featureType":"road.highway","elementType":"geometry","stylers":[{"color":"#394867"}]},
-              {"featureType":"water","elementType":"geometry","stylers":[{"color":"#0b111d"}]}
-            ]
-        """
     }
 }
