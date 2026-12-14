@@ -19,6 +19,7 @@ import com.mayureshraval.accessnav.alerts.CallFilter
 import com.mayureshraval.accessnav.alerts.ContactNames
 import com.mayureshraval.accessnav.alerts.Notice
 import com.mayureshraval.accessnav.ble.ClusterLink
+import com.mayureshraval.accessnav.media.MusicControl
 import com.mayureshraval.accessnav.protocol.ClusterIcon
 import com.mayureshraval.accessnav.protocol.SuzukiFrames
 import com.mayureshraval.accessnav.service.DashService
@@ -107,6 +108,13 @@ class MapsNavListener : NotificationListenerService() {
         if (isMapsGuidance(sbn)) {
             handle(sbn)
             return
+        }
+        val pkg = sbn.packageName
+        if (pkg != packageName &&
+            (pkg == MusicControl.YT_MUSIC_PKG ||
+                sbn.notification.extras?.containsKey(Notification.EXTRA_MEDIA_SESSION) == true)
+        ) {
+            MusicControl.onMediaNotification(this, pkg, sbn.notification)
         }
         if (!isAllowedAlertSource(sbn)) return
         val n = notice(sbn)

@@ -295,6 +295,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val voiceDrawerButtons: List<Pair<Int, TextView>>
     private val travelModeDrawerButtons: List<Pair<Int, TextView>>
     private val listenerBanner: LinearLayout
+    private val minMusicStrip = MusicControl.Strip(ui, floatingOverlay = false)
     private val musicStrip = MusicControl.Strip(ui, floatingOverlay = false)
 
     private val bottomSheet: SheetContainerLayout
@@ -576,6 +577,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             minSuggestionsCard,
             turnCard,
             minOpenMapsBtn,
+            minMusicStrip.view,
             quotaCard,
         )
 
@@ -1201,6 +1203,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         NavRepository.addExternalListener(externalNavListener)
         DashService.addStateListener(dashListener)
         MusicControl.startListening(host, musicStrip.listener)
+        MusicControl.startListening(host, minMusicStrip.listener)
         MapsNavListener.refreshActive(host)
         voice.mode = prefs.voiceMode
         if (navActive && NavRepository.shouldYieldInAppToExternal()) {
@@ -1225,6 +1228,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         NavRepository.removeExternalListener(externalNavListener)
         DashService.removeStateListener(dashListener)
         MusicControl.stopListening(musicStrip.listener)
+        MusicControl.stopListening(minMusicStrip.listener)
         quotaDialog?.dismiss()
         quotaDialog = null
         pause3dMap()
@@ -1664,6 +1668,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             "Minimal HUD needs 0 API keys. Add your key in Settings › Dash (on-device only) to unlock 3D API Map."
         }
         minSwitch3dBtn.text = if (hasApiKey) "3D API Map ($used/$limit)" else "3D Map Setup"
+        minMusicStrip.view.visibility = if (prefs.showMusicBar) View.VISIBLE else View.GONE
         updateSearchBarsState()
     }
 
