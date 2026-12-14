@@ -711,11 +711,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             setOnClickListener { toggleCompassMode() }
         }
 
-        val voiceModes = listOf(
-            Prefs.VOICE_MUTE to "🔇 Mute",
-            Prefs.VOICE_ALERTS to "🔔 Alerts",
-            Prefs.VOICE_ALL to "🔊 All",
-        )
         voicePopupButtons = voiceModes.map { (modeVal, label) ->
             val btn = ui.text(label, 12f, Palette.TEXT, Ui.Weight.BOLD).apply {
                 gravity = Gravity.CENTER
