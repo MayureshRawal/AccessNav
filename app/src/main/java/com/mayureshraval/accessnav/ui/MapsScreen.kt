@@ -1124,7 +1124,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             val out = ArrayList<SearchSuggestion>(arr.length())
             for (i in 0 until arr.length()) {
                 val pred = arr.optJSONObject(i)?.optJSONObject("placePrediction") ?: continue
-                val pid = pred.optString("placeId").ifBlank { continue }
+                val pid = pred.optString("placeId")
+                if (pid.isBlank()) continue
                 val fmt = pred.optJSONObject("structuredFormat")
                 val main = fmt?.optJSONObject("mainText")?.optString("text").orEmpty()
                     .ifBlank { pred.optJSONObject("text")?.optString("text").orEmpty() }
