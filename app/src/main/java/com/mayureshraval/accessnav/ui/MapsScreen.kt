@@ -6,6 +6,7 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.hardware.Sensor
@@ -39,6 +40,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.mayureshraval.accessnav.media.MusicControl
@@ -46,6 +48,7 @@ import com.mayureshraval.accessnav.nav.MapsNavListener
 import com.mayureshraval.accessnav.nav.NavRepository
 import com.mayureshraval.accessnav.nav.NavSnapshot
 import com.mayureshraval.accessnav.nav.RouteNavigator
+import com.mayureshraval.accessnav.nav.RouteTrafficLogic
 import com.mayureshraval.accessnav.nav.VoiceGuidance
 import com.mayureshraval.accessnav.protocol.ClusterIcon
 import com.mayureshraval.accessnav.protocol.SuzukiFrames
@@ -103,6 +106,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private var webView: WebView? = null
     private var mapReady = false
+    private var apiUseCountedForWebView = false
 
     private var currentPos: GeoPoint? = null
     private var currentBearing = 0f
@@ -115,7 +119,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var routeDurationSec: Int? = null
     private var routeStatusNote: String? = null
     private var activeRoutePoints: List<GeoPoint> = emptyList()
+    private var activeTrafficIntervals: List<RouteTrafficLogic.TrafficInterval> = emptyList()
     private var routeSteps: List<RouteNavigator.RouteStep> = emptyList()
+    private var routeOptions: List<ComputedRoute> = emptyList()
+    private var selectedRouteIndex: Int = 0
+    private var dismissedFasterAltKey: String? = null
+    private var lastAltCheckAtMs: Long = 0L
 
     private var navActive = false
     private var externalNavSnap: NavSnapshot? = null
@@ -262,6 +271,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     // 3D API Map HUD widgets
     private val navBannerCard: LinearLayout
+    private val fasterAltBanner: LinearLayout
+    private val fasterAltText: TextView
+    private val fasterAltSwitchBtn: TextView
+    private val altRoutesStrip: HorizontalScrollView
+    private val altRoutesRow: LinearLayout
     private val navTurnRing = TurnRingView(ui.ctx)
     private val navStatusBadge: TextView
     private val navDistText: TextView
@@ -619,6 +633,46 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     }
                 }
             }
+        }
+
+        fasterAltText = ui.text("", 12.5f, Color.WHITE, Ui.Weight.BOLD).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        fasterAltSwitchBtn = ui.text("Switch", 11.5f, 0xFF064E3B.toInt(), Ui.Weight.BOLD).apply {
+            background = ui.rounded(0xFFA7F3D0.toInt(), 10)
+            setPadding(ui.dp(10), ui.dp(5), ui.dp(10), ui.dp(5))
+            isClickable = true
+            isFocusable = true
+        }
+        val fasterAltCloseBtn = ui.text("✕", 12.5f, 0xFFD1FAE5.toInt(), Ui.Weight.BOLD).apply {
+            setPadding(ui.dp(8), ui.dp(5), ui.dp(6), ui.dp(5))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                val faster = currentFasterAlternative()
+                if (faster != null) {
+                    dismissedFasterAltKey = "${faster.index}:${faster.summary.durationSeconds}"
+                }
+                fasterAltBanner.visibility = View.GONE
+                updateRightControlsTopMargin(navActive || externalNavSnap != null)
+            }
+        }
+        fasterAltBanner = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = ui.rounded(0xEE065F46.toInt(), 14, 0xFF34D399.toInt())
+            elevation = ui.dp(5).toFloat()
+            setPadding(ui.dp(12), ui.dp(7), ui.dp(8), ui.dp(7))
+            visibility = View.GONE
+            addView(ui.text("⚡", 14f, 0xFFFDE047.toInt(), Ui.Weight.BOLD).apply {
+                setPadding(0, 0, ui.dp(8), 0)
+            })
+            addView(fasterAltText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = ui.dp(8)
+            })
+            addView(fasterAltSwitchBtn)
+            addView(fasterAltCloseBtn)
         }
 
         searchInput = EditText(ui.ctx).apply {
@@ -1132,6 +1186,17 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             })
         }
 
+        altRoutesRow = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        altRoutesStrip = HorizontalScrollView(ui.ctx).apply {
+            isHorizontalScrollBarEnabled = false
+            visibility = View.GONE
+            setPadding(0, ui.dp(6), 0, ui.dp(2))
+            addView(altRoutesRow)
+        }
+
         bottomSheet = SheetContainerLayout(
             ui.ctx,
             isExpanded = { sheetExpanded },
@@ -1143,6 +1208,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             setPadding(ui.dp(14), ui.dp(4), ui.dp(14), ui.dp(12))
             addView(sheetHandleWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(sheetPeekRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(altRoutesStrip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(sheetDrawerContent, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
 
@@ -1150,6 +1216,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             orientation = LinearLayout.VERTICAL
             setPadding(ui.dp(12), ui.dp(12), ui.dp(12), 0)
             addView(navBannerCard)
+            addView(fasterAltBanner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ui.dp(6)
+            })
             addView(searchBar)
             addView(pinBanner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = ui.dp(6)
@@ -1186,6 +1255,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
         rootContainer.addView(minimalPage, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         rootContainer.addView(api3dContainer, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        restoreSavedNavSession()
+        if (prefs.mapsView3d && hasApiKey) {
+            mode = Mode.API_3D
+            minimalPage.visibility = View.GONE
+            api3dContainer.visibility = View.VISIBLE
+            promptedThisSession = true
+        }
         view = rootContainer
     }
 
@@ -1212,9 +1288,23 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             val ext = NavRepository.latestExternal ?: NavRepository.current?.takeIf { it.fromExternalGoogleMaps }
             syncWithExternalNav(ext, fromShow = true)
         }
+        if (prefs.mapsView3d && hasApiKey && mode != Mode.API_3D) {
+            mode = Mode.API_3D
+            minimalPage.visibility = View.GONE
+            api3dContainer.visibility = View.VISIBLE
+        }
         refreshMinimal()
         if (mode == Mode.API_3D) {
+            if (!hasApiKey) {
+                switchToMinimal()
+                return
+            }
+            ensureWebMapCreated()
             resume3dMap()
+            if (navActive) {
+                NavRepository.beginInAppSession(destLabel)
+                updateInAppGuidance()
+            }
         } else if (!promptedThisSession && quotaDialog?.isShowing != true) {
             promptedThisSession = true
             askQuotaDialog()
@@ -1231,15 +1321,19 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         MusicControl.stopListening(minMusicStrip.listener)
         quotaDialog?.dismiss()
         quotaDialog = null
+        saveActiveNavState()
         pause3dMap()
     }
 
     fun onDestroyMap() {
         suggestRunnable?.let { uiHandler.removeCallbacks(it) }
         minSuggestRunnable?.let { uiHandler.removeCallbacks(it) }
+        saveActiveNavState()
         voice.shutdown()
-        if (navActive) NavRepository.clearInApp()
-        navActive = false
+        if (!navActive || !prefs.mapsView3d) {
+            NavRepository.clearInApp()
+            navActive = false
+        }
         externalNavSnap = null
         stopLocationUpdates()
         stopCompassUpdates()
@@ -1250,6 +1344,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     fun clearRouteIfOpen(): Boolean {
+        if (mode == Mode.API_3D && navActive) {
+            host.showTab(MainActivity.Tab.RIDE)
+            host.toast("3D Navigation active · Tap Maps tab to return")
+            return true
+        }
         if (mode == Mode.API_3D && destPos != null) {
             clearRoute()
             return true
@@ -1360,6 +1459,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun switchToMinimal() {
+        prefs.mapsView3d = false
         mode = Mode.MINIMAL
         pause3dMap()
         api3dContainer.visibility = View.GONE
@@ -1369,14 +1469,18 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun enter3dMode() {
         if (!hasApiKey) return
-        val newUsed = prefs.recordMapsApiUse()
+        prefs.mapsView3d = true
+        promptedThisSession = true
         mode = Mode.API_3D
         minimalPage.visibility = View.GONE
         api3dContainer.visibility = View.VISIBLE
+        val createdFresh = webView == null
         ensureWebMapCreated()
         resume3dMap()
         refresh3dHud()
-        host.toast("3D API Map · Today $newUsed/${prefs.mapsDailyLimit} uses")
+        if (createdFresh) {
+            host.toast("3D API Map · Today ${prefs.mapsApiUsedToday()}/${prefs.mapsDailyLimit} uses")
+        }
     }
 
     // ---- WebView Vector 3D Map (Google Maps JS API + Native GPS Bridge) ----
@@ -1385,7 +1489,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val currentKey = apiKey
         if (currentKey.isEmpty()) return
         if (webView != null && loadedWithKey == currentKey) return
-        if (webView != null) resetWebView()
+        if (webView != null) {
+            apiUseCountedForWebView = false
+            resetWebView()
+        }
+        if (!apiUseCountedForWebView) {
+            apiUseCountedForWebView = true
+            prefs.recordMapsApiUse()
+        }
         loadedWithKey = currentKey
         seedInitialLocation()
         val initLat = currentPos?.latitude ?: 19.0760
@@ -1447,6 +1558,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     pushRouteToJs(activeRoutePoints, destPos!!, destLabel ?: "Destination", fitCamera = !isNav)
                 }
                 jsEval("setTilt(${if (is3dTilt) (if (isNav) 56 else 48) else 0}); setTraffic($trafficOn); setSatellite($satelliteOn); setTravelMode(${prefs.travelMode}); setNavCameraMode($isNav); setPinMode($pinDropMode);")
+            }
+        }
+
+        @JavascriptInterface
+        fun onSelectAltRoute(idx: Int) {
+            host.runOnUiThread {
+                if (idx in routeOptions.indices && idx != selectedRouteIndex) {
+                    selectRouteOption(idx)
+                }
             }
         }
 
@@ -1524,14 +1644,53 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         jsEval("updateScooter(${pos.latitude}, ${pos.longitude}, $currentBearing, $lock, $tiltDeg, $navFlag, $northFlag);")
     }
 
-    private fun pushRouteToJs(points: List<GeoPoint>, dest: GeoPoint, label: String, fitCamera: Boolean = !navActive) {
+    private fun pushRouteToJs(
+        points: List<GeoPoint>,
+        dest: GeoPoint,
+        label: String,
+        fitCamera: Boolean = !navActive,
+        trafficIntervals: List<RouteTrafficLogic.TrafficInterval> = activeTrafficIntervals,
+        alts: List<ComputedRoute> = routeOptions,
+        chosenIndex: Int = selectedRouteIndex,
+    ) {
         val arr = JSONArray()
         for (p in points) {
             arr.put(JSONObject().put("lat", p.latitude).put("lng", p.longitude))
         }
+        val spans = RouteTrafficLogic.buildColoredSpans(points.size, trafficIntervals)
+        val spansArr = JSONArray()
+        for (sp in spans) {
+            val code = when (sp.speed) {
+                RouteTrafficLogic.TrafficSpeed.SLOW -> 1
+                RouteTrafficLogic.TrafficSpeed.TRAFFIC_JAM -> 2
+                else -> 0
+            }
+            if (code != 0) {
+                spansArr.put(
+                    JSONObject()
+                        .put("s", sp.startIdx)
+                        .put("e", sp.endIdx)
+                        .put("c", code),
+                )
+            }
+        }
+        val altsArr = JSONArray()
+        alts.forEachIndexed { idx, r ->
+            if (idx != chosenIndex && r.points.size >= 2) {
+                val rPts = JSONArray()
+                for (p in r.points) {
+                    rPts.put(JSONObject().put("lat", p.latitude).put("lng", p.longitude))
+                }
+                altsArr.put(
+                    JSONObject()
+                        .put("idx", idx)
+                        .put("pts", rPts),
+                )
+            }
+        }
         val escaped = JSONObject.quote(label)
         val fitFlag = if (fitCamera) "true" else "false"
-        jsEval("setRoute(${arr}, ${dest.latitude}, ${dest.longitude}, $escaped, $fitFlag);")
+        jsEval("setRoute(${arr}, ${spansArr}, ${altsArr}, ${dest.latitude}, ${dest.longitude}, $escaped, $fitFlag);")
     }
 
     private fun resume3dMap() {
@@ -2173,22 +2332,29 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 ?: if (!isRoadOnly && prefs.mapsApiUsedToday() < prefs.mapsDailyLimit) geocodeDestination(hint) else null
             if (resolved == null) return@Thread
             if (isRoadOnly && distanceMeters(origin, resolved.first) > 25_000.0) return@Thread
-            val route = if (prefs.mapsApiUsedToday() < prefs.mapsDailyLimit) {
+            val routes = if (prefs.mapsApiUsedToday() < prefs.mapsDailyLimit) {
                 prefs.recordMapsApiUse()
                 fetchRoutesApi(origin, resolved.first)
             } else {
-                null
+                emptyList()
             }
+            val route = routes.firstOrNull()
             host.runOnUiThread {
                 if (gen != searchGen || navActive || externalNavSnap == null) return@runOnUiThread
                 destPos = resolved.first
                 destLabel = if (isRoadOnly) "Toward $hint" else hint
                 if (route != null && route.points.size >= 2) {
+                    routeOptions = routes
+                    selectedRouteIndex = 0
                     activeRoutePoints = route.points
+                    activeTrafficIntervals = route.trafficIntervals
                     routeDistanceM = route.distanceMeters
                     routeDurationSec = route.durationSeconds
                     pushRouteToJs(route.points, resolved.first, destLabel ?: hint, fitCamera = false)
                 } else {
+                    routeOptions = emptyList()
+                    selectedRouteIndex = 0
+                    activeTrafficIntervals = emptyList()
                     val direct = listOf(origin, resolved.first)
                     activeRoutePoints = direct
                     pushRouteToJs(direct, resolved.first, destLabel ?: hint, fitCamera = false)
@@ -2503,16 +2669,21 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val gen = ++searchGen
                 prefs.recordMapsApiUse()
                 Thread {
-                    val route = fetchRoutesApi(origin, target)
+                    val routes = fetchRoutesApi(origin, target)
+                    val route = routes.firstOrNull()
                     host.runOnUiThread {
                         if (gen != searchGen || destPos != target || route == null || route.points.size < 2) return@runOnUiThread
+                        routeOptions = routes
+                        selectedRouteIndex = 0
                         activeRoutePoints = route.points
+                        activeTrafficIntervals = route.trafficIntervals
                         routeSteps = route.steps
                         currentStepIdx = 0
                         routeDistanceM = route.distanceMeters
                         routeDurationSec = route.durationSeconds
                         routeStatusNote = "Tap Open Google Maps or Start Nav in 3D Map"
                         pushRouteToJs(route.points, target, label, fitCamera = true)
+                        saveActiveNavState()
                         refreshMinimal()
                         refresh3dHud()
                     }
@@ -2903,6 +3074,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             sheetExpanded = true
         }
         val modeName = travelModeShortLabel(prefs.travelMode).lowercase()
+        routeOptions = emptyList()
+        selectedRouteIndex = 0
+        dismissedFasterAltKey = null
+        activeTrafficIntervals = emptyList()
         routeSteps = emptyList()
         routeDistanceM = null
         routeDurationSec = null
@@ -2911,6 +3086,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (origin == null) {
             routeStatusNote = "Waiting for GPS to draw route"
             jsEval("setDestOnly(${target.latitude}, ${target.longitude}, ${JSONObject.quote(label)});")
+            saveActiveNavState()
             refresh3dHud()
             return
         }
@@ -2932,22 +3108,33 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             routeStatusNote = "Daily limit ($used/${prefs.mapsDailyLimit}) · Direct estimate"
             pushRouteToJs(direct, target, label, fitCamera = !keepNavState)
             if (navActive) updateInAppGuidance()
+            saveActiveNavState()
             refresh3dHud()
             return
         }
 
         val gen = ++searchGen
         Thread {
-            val route = fetchRoutesApi(origin, target)
+            val routes = fetchRoutesApi(origin, target)
+            val route = routes.firstOrNull()
             host.runOnUiThread {
                 if (gen != searchGen || destPos != target) return@runOnUiThread
                 if (route != null && route.points.size >= 2) {
+                    routeOptions = routes
+                    selectedRouteIndex = 0
                     activeRoutePoints = route.points
+                    activeTrafficIntervals = route.trafficIntervals
                     routeSteps = route.steps
                     currentStepIdx = 0
                     routeDistanceM = route.distanceMeters
                     routeDurationSec = route.durationSeconds
                     routeStatusNote = null
+                    lastAltCheckAtMs = System.currentTimeMillis()
+                    if (route.trafficIntervals.isNotEmpty() && !trafficOn) {
+                        trafficOn = true
+                        jsEval("setTraffic(true);")
+                        updateControlPills()
+                    }
                     pushRouteToJs(route.points, target, label, fitCamera = !keepNavState)
                 } else {
                     val direct = listOf(origin, target)
@@ -2960,6 +3147,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     pushRouteToJs(direct, target, label, fitCamera = !keepNavState)
                 }
                 if (navActive) updateInAppGuidance()
+                saveActiveNavState()
                 refresh3dHud()
                 refreshMinimal()
             }
@@ -3004,11 +3192,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             jsEval("setTraffic(true);")
         }
         NavRepository.beginInAppSession(destLabel)
+        lastAltCheckAtMs = System.currentTimeMillis()
         voice.mode = prefs.voiceMode
         voice.initIfNeeded()
         jsEval("setNavCameraMode(true);")
         updateInAppGuidance()
         voice.onNavigationStarted(destLabel ?: "Destination", lastGuidance)
+        saveActiveNavState()
         updateScooterOnMap(animate = true)
         updateControlPills()
         refresh3dHud()
@@ -3027,6 +3217,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             clearRoute()
             return
         }
+        saveActiveNavState()
         followScooter = true
         updateScooterOnMap(animate = true)
         updateControlPills()
@@ -3078,19 +3269,103 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             host.toast("Arrived at $label")
             navActive = false
             sheetExpanded = true
+            prefs.activeNavJson = ""
             NavRepository.scheduleInAppEnd(6_000L)
             jsEval("setNavCameraMode(false);")
             refresh3dHud()
             return
         }
 
+        val nowMs = System.currentTimeMillis()
         if (guidance.offRoute) {
-            val nowMs = System.currentTimeMillis()
             if (nowMs - lastRerouteAtMs >= 15_000L && dest != null && prefs.mapsApiUsedToday() < prefs.mapsDailyLimit) {
                 lastRerouteAtMs = nowMs
                 setDestination(dest, label, keepNavState = true, placeId = destPlaceId, queryText = destQueryText)
             }
+        } else if (nowMs - lastAltCheckAtMs >= 240_000L && dest != null && hasApiKey && prefs.mapsApiUsedToday() < prefs.mapsDailyLimit) {
+            lastAltCheckAtMs = nowMs
+            checkAlternativesDuringNav(pos, dest)
         }
+    }
+
+    private fun selectRouteOption(idx: Int) {
+        val chosen = routeOptions.getOrNull(idx) ?: return
+        val dest = destPos ?: return
+        selectedRouteIndex = idx
+        dismissedFasterAltKey = null
+        activeRoutePoints = chosen.points
+        activeTrafficIntervals = chosen.trafficIntervals
+        routeSteps = chosen.steps
+        currentStepIdx = 0
+        routeDistanceM = chosen.distanceMeters
+        routeDurationSec = chosen.durationSeconds
+        routeStatusNote = chosen.description.takeIf { it.isNotBlank() }?.let { "Via $it" }
+        pushRouteToJs(
+            points = chosen.points,
+            dest = dest,
+            label = destLabel ?: "Destination",
+            fitCamera = !navActive,
+            trafficIntervals = chosen.trafficIntervals,
+            alts = routeOptions,
+            chosenIndex = idx,
+        )
+        if (navActive) {
+            updateInAppGuidance()
+            host.toast("Switched route${chosen.description.takeIf { it.isNotBlank() }?.let { " via $it" } ?: ""}")
+        }
+        saveActiveNavState()
+        refresh3dHud()
+    }
+
+    private fun checkAlternativesDuringNav(origin: GeoPoint, dest: GeoPoint) {
+        val gen = searchGen
+        prefs.recordMapsApiUse()
+        Thread {
+            val freshRoutes = fetchRoutesApi(origin, dest)
+            if (freshRoutes.size < 2) return@Thread
+            host.runOnUiThread {
+                if (gen != searchGen || !navActive || destPos != dest) return@runOnUiThread
+                val currentSummary = routeOptions.getOrNull(selectedRouteIndex) ?: ComputedRoute(
+                    distanceMeters = routeDistanceM ?: freshRoutes[0].distanceMeters,
+                    durationSeconds = routeDurationSec ?: freshRoutes[0].durationSeconds,
+                    description = "Current route",
+                    points = activeRoutePoints,
+                    trafficIntervals = activeTrafficIntervals,
+                    steps = routeSteps,
+                )
+                val updatedList = ArrayList<ComputedRoute>(1 + freshRoutes.size)
+                updatedList += currentSummary
+                freshRoutes.forEach { r ->
+                    val diffDist = kotlin.math.abs(r.distanceMeters - currentSummary.distanceMeters)
+                    if (diffDist > 250 || !r.description.equals(currentSummary.description, ignoreCase = true)) {
+                        updatedList += r
+                    }
+                }
+                if (updatedList.size >= 2) {
+                    routeOptions = updatedList.take(3)
+                    selectedRouteIndex = 0
+                    dismissedFasterAltKey = null
+                    pushRouteToJs(
+                        points = activeRoutePoints,
+                        dest = dest,
+                        label = destLabel ?: "Destination",
+                        fitCamera = false,
+                        trafficIntervals = activeTrafficIntervals,
+                        alts = routeOptions,
+                        chosenIndex = 0,
+                    )
+                    refresh3dHud()
+                }
+            }
+        }.start()
+    }
+
+    private fun currentFasterAlternative(): RouteTrafficLogic.AltEvaluation? {
+        if (routeOptions.size < 2) return null
+        val summaries = routeOptions.mapIndexed { idx, r ->
+            RouteTrafficLogic.RouteSummary(idx, r.distanceMeters, r.durationSeconds, r.description)
+        }
+        return RouteTrafficLogic.fastestFasterAlternative(selectedRouteIndex, summaries, fasterThresholdSec = 60)
     }
 
     private fun clearRoute() {
@@ -3108,6 +3383,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         clearSearchInputsOnly()
         lastAutoSyncedHint = null
         lastAutoSyncedWasRoadOnly = false
+        routeOptions = emptyList()
+        selectedRouteIndex = 0
+        dismissedFasterAltKey = null
+        activeTrafficIntervals = emptyList()
         routeSteps = emptyList()
         currentStepIdx = 0
         lastGuidance = null
@@ -3116,6 +3395,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         routeStatusNote = null
         activeRoutePoints = emptyList()
         sheetExpanded = true
+        prefs.activeNavJson = ""
         jsEval("clearRoute();")
         followScooter = true
         updateScooterOnMap(animate = true)
@@ -3127,12 +3407,17 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun updateRightControlsTopMargin(isNav: Boolean) {
         val lp = rightControlsCol.layoutParams as? FrameLayout.LayoutParams ?: return
         val targetMargin = if (isNav) {
-            val bannerBottom = if (navBannerCard.visibility == View.VISIBLE && navBannerCard.height > 0) {
-                topStack.paddingTop + navBannerCard.height + ui.dp(12)
+            val extraAlt = if (fasterAltBanner.visibility == View.VISIBLE) {
+                (fasterAltBanner.height.takeIf { it > 0 } ?: ui.dp(46)) + ui.dp(6)
             } else {
-                ui.dp(172)
+                0
             }
-            maxOf(ui.dp(172), bannerBottom)
+            val bannerBottom = if (navBannerCard.visibility == View.VISIBLE && navBannerCard.height > 0) {
+                topStack.paddingTop + navBannerCard.height + extraAlt + ui.dp(12)
+            } else {
+                ui.dp(172) + extraAlt
+            }
+            maxOf(ui.dp(172) + extraAlt, bannerBottom)
         } else {
             ui.dp(84)
         }
@@ -3212,8 +3497,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             }
         } else {
             navBannerCard.visibility = View.GONE
+            fasterAltBanner.visibility = View.GONE
             searchBar.visibility = View.VISIBLE
         }
+        refreshRouteAlternativesUi(isNav)
         syncBottomChrome()
         updateRightControlsTopMargin(isNav)
 
@@ -3306,32 +3593,294 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         host.launchExternalGoogleMaps(Uri.parse(url))
     }
 
+    private fun refreshRouteAlternativesUi(isNav: Boolean) {
+        val dest = destPos
+        if (dest == null || externalNavSnap != null || routeOptions.size < 2) {
+            fasterAltBanner.visibility = View.GONE
+            altRoutesStrip.visibility = View.GONE
+            altRoutesRow.removeAllViews()
+            return
+        }
+
+        val summaries = routeOptions.mapIndexed { idx, r ->
+            RouteTrafficLogic.RouteSummary(idx, r.distanceMeters, r.durationSeconds, r.description)
+        }
+        val evals = RouteTrafficLogic.evaluateAlternatives(selectedRouteIndex, summaries)
+        val faster = if (navActive && isNav) {
+            RouteTrafficLogic.fastestFasterAlternative(selectedRouteIndex, summaries)
+        } else {
+            null
+        }
+        val fasterKey = faster?.let { "${it.index}:${it.summary.durationSeconds}" }
+        if (faster != null && fasterKey != dismissedFasterAltKey) {
+            val via = faster.summary.description.takeIf { it.isNotBlank() }?.let { " via $it" } ?: ""
+            fasterAltText.text = "${faster.label}$via"
+            fasterAltSwitchBtn.setOnClickListener { selectRouteOption(faster.index) }
+            fasterAltBanner.visibility = View.VISIBLE
+        } else {
+            fasterAltBanner.visibility = View.GONE
+        }
+
+        altRoutesRow.removeAllViews()
+        altRoutesStrip.visibility = View.VISIBLE
+        routeOptions.forEachIndexed { idx, opt ->
+            val selected = idx == selectedRouteIndex
+            val ev = evals.firstOrNull { it.index == idx }
+            val durStr = RouteNavigator.formatDuration(opt.durationSeconds)
+            val distStr = formatDist(opt.distanceMeters.toDouble())
+            val via = opt.description.takeIf { it.isNotBlank() }
+            val chipLabel = when {
+                selected && via != null -> "✓ $durStr · $distStr ($via)"
+                selected -> "✓ $durStr · $distStr"
+                ev != null && ev.isFaster && via != null -> "⚡ $durStr · ${ev.label} ($via)"
+                ev != null && ev.isFaster -> "⚡ $durStr · ${ev.label}"
+                ev != null && via != null -> "$durStr (${ev.label}) · $via"
+                ev != null -> "$durStr (${ev.label}) · $distStr"
+                else -> "$durStr · $distStr"
+            }
+            val chip = ui.text(
+                chipLabel,
+                11.5f,
+                when {
+                    selected -> Palette.ON_ACCENT
+                    ev?.isFaster == true -> 0xFF6EE7B7.toInt()
+                    else -> Palette.TEXT_SOFT
+                },
+                Ui.Weight.BOLD,
+            ).apply {
+                isSingleLine = true
+                maxLines = 1
+                setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6))
+                background = when {
+                    selected -> ui.accentPressable(12)
+                    ev?.isFaster == true -> ui.pressable(0x2810B981, 12, 0xFF34D399.toInt())
+                    else -> ui.pressable(Palette.INSET, 12, Palette.BORDER)
+                }
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    if (idx != selectedRouteIndex) selectRouteOption(idx)
+                }
+            }
+            altRoutesRow.addView(
+                chip,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    if (idx > 0) marginStart = ui.dp(6)
+                },
+            )
+        }
+    }
+
+    private fun saveActiveNavState() {
+        val dest = destPos
+        if (dest == null) {
+            if (prefs.activeNavJson.isNotEmpty()) prefs.activeNavJson = ""
+            return
+        }
+        try {
+            val routesJson = JSONArray()
+            val listToSave = if (routeOptions.isNotEmpty()) {
+                routeOptions
+            } else if (activeRoutePoints.size >= 2) {
+                listOf(
+                    ComputedRoute(
+                        distanceMeters = routeDistanceM ?: 0,
+                        durationSeconds = routeDurationSec ?: 0,
+                        description = "",
+                        points = activeRoutePoints,
+                        trafficIntervals = activeTrafficIntervals,
+                        steps = routeSteps,
+                    ),
+                )
+            } else {
+                emptyList()
+            }
+            for (r in listToSave) {
+                val ptsArr = JSONArray()
+                for (p in r.points) {
+                    ptsArr.put(p.latitude).put(p.longitude)
+                }
+                val stepsArr = JSONArray()
+                for (s in r.steps) {
+                    val sPts = JSONArray()
+                    for (sp in s.points) sPts.put(sp.lat).put(sp.lng)
+                    stepsArr.put(
+                        JSONObject()
+                            .put("m", s.maneuver)
+                            .put("i", s.instruction)
+                            .put("d", s.distanceMeters)
+                            .put("t", s.durationSeconds)
+                            .put("slat", s.start.lat)
+                            .put("slng", s.start.lng)
+                            .put("elat", s.end.lat)
+                            .put("elng", s.end.lng)
+                            .put("pts", sPts),
+                    )
+                }
+                routesJson.put(
+                    JSONObject()
+                        .put("dist", r.distanceMeters)
+                        .put("dur", r.durationSeconds)
+                        .put("desc", r.description)
+                        .put("pts", ptsArr)
+                        .put("trf", RouteTrafficLogic.serializeIntervals(r.trafficIntervals))
+                        .put("steps", stepsArr),
+                )
+            }
+            val root = JSONObject()
+                .put("dLat", dest.latitude)
+                .put("dLng", dest.longitude)
+                .put("label", destLabel ?: "Destination")
+                .put("pid", destPlaceId ?: "")
+                .put("q", destQueryText ?: "")
+                .put("nav", navActive)
+                .put("mode", prefs.travelMode)
+                .put("dist", routeDistanceM ?: 0)
+                .put("dur", routeDurationSec ?: 0)
+                .put("sel", selectedRouteIndex)
+                .put("routes", routesJson)
+            prefs.activeNavJson = root.toString()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun restoreSavedNavSession() {
+        val raw = prefs.activeNavJson
+        if (raw.isBlank()) return
+        try {
+            val root = JSONObject(raw)
+            val dLat = root.optDouble("dLat", Double.NaN)
+            val dLng = root.optDouble("dLng", Double.NaN)
+            if (dLat.isNaN() || dLng.isNaN()) return
+            destPos = GeoPoint(dLat, dLng)
+            destLabel = root.optString("label").takeIf { it.isNotBlank() } ?: "Destination"
+            destPlaceId = root.optString("pid").takeIf { it.isNotBlank() }
+            destQueryText = root.optString("q").takeIf { it.isNotBlank() }
+            routeDistanceM = root.optInt("dist", 0).takeIf { it > 0 }
+            routeDurationSec = root.optInt("dur", 0).takeIf { it > 0 }
+
+            val routesArr = root.optJSONArray("routes")
+            val parsedRoutes = ArrayList<ComputedRoute>()
+            if (routesArr != null) {
+                for (i in 0 until routesArr.length()) {
+                    val r = routesArr.optJSONObject(i) ?: continue
+                    val ptsArr = r.optJSONArray("pts") ?: continue
+                    val pts = ArrayList<GeoPoint>(ptsArr.length() / 2)
+                    var k = 0
+                    while (k + 1 < ptsArr.length()) {
+                        pts += GeoPoint(ptsArr.getDouble(k), ptsArr.getDouble(k + 1))
+                        k += 2
+                    }
+                    if (pts.size < 2) continue
+                    val stepsArr = r.optJSONArray("steps")
+                    val parsedSteps = ArrayList<RouteNavigator.RouteStep>()
+                    if (stepsArr != null) {
+                        for (j in 0 until stepsArr.length()) {
+                            val st = stepsArr.optJSONObject(j) ?: continue
+                            val sPtsArr = st.optJSONArray("pts")
+                            val sPts = ArrayList<RouteNavigator.LatLngPoint>()
+                            if (sPtsArr != null) {
+                                var p = 0
+                                while (p + 1 < sPtsArr.length()) {
+                                    sPts += RouteNavigator.LatLngPoint(sPtsArr.getDouble(p), sPtsArr.getDouble(p + 1))
+                                    p += 2
+                                }
+                            }
+                            parsedSteps += RouteNavigator.RouteStep(
+                                maneuver = st.optString("m"),
+                                instruction = st.optString("i"),
+                                distanceMeters = st.optInt("d"),
+                                durationSeconds = st.optInt("t"),
+                                start = RouteNavigator.LatLngPoint(st.optDouble("slat"), st.optDouble("slng")),
+                                end = RouteNavigator.LatLngPoint(st.optDouble("elat"), st.optDouble("elng")),
+                                points = sPts,
+                            )
+                        }
+                    }
+                    parsedRoutes += ComputedRoute(
+                        distanceMeters = r.optInt("dist"),
+                        durationSeconds = r.optInt("dur"),
+                        description = r.optString("desc"),
+                        points = pts,
+                        trafficIntervals = RouteTrafficLogic.deserializeIntervals(r.optString("trf")),
+                        steps = parsedSteps,
+                    )
+                }
+            }
+            if (parsedRoutes.isNotEmpty()) {
+                val sel = root.optInt("sel", 0).coerceIn(0, parsedRoutes.lastIndex)
+                routeOptions = parsedRoutes
+                selectedRouteIndex = sel
+                val chosen = parsedRoutes[sel]
+                activeRoutePoints = chosen.points
+                activeTrafficIntervals = chosen.trafficIntervals
+                routeSteps = chosen.steps
+                if (chosen.trafficIntervals.isNotEmpty()) trafficOn = true
+            }
+            val wasNavigating = root.optBoolean("nav", false)
+            if (wasNavigating && activeRoutePoints.size >= 2) {
+                navActive = true
+                sheetExpanded = false
+                followScooter = true
+                is3dTilt = true
+                trafficOn = true
+            }
+        } catch (_: Exception) {
+            prefs.activeNavJson = ""
+        }
+    }
+
     private data class ComputedRoute(
         val distanceMeters: Int,
         val durationSeconds: Int,
+        val description: String,
         val points: List<GeoPoint>,
+        val trafficIntervals: List<RouteTrafficLogic.TrafficInterval>,
         val steps: List<RouteNavigator.RouteStep>,
     )
 
-    private fun fetchRoutesApi(origin: GeoPoint, dest: GeoPoint): ComputedRoute? {
+    private fun fetchRoutesApi(origin: GeoPoint, dest: GeoPoint): List<ComputedRoute> {
         return when (prefs.travelMode) {
             Prefs.TRAVEL_CAR -> fetchRoutesWithMode(origin, dest, "DRIVE")
             Prefs.TRAVEL_WALK -> fetchRoutesWithMode(origin, dest, "WALK")
             else -> fetchRoutesWithMode(origin, dest, "TWO_WHEELER")
-                ?: fetchRoutesWithMode(origin, dest, "DRIVE")
+                .ifEmpty { fetchRoutesWithMode(origin, dest, "DRIVE") }
         }
     }
 
-    private fun fetchRoutesWithMode(origin: GeoPoint, dest: GeoPoint, mode: String): ComputedRoute? {
+    private fun fetchRoutesWithMode(origin: GeoPoint, dest: GeoPoint, mode: String): List<ComputedRoute> {
         val k = apiKey
-        if (k.isEmpty()) return null
+        if (k.isEmpty()) return emptyList()
+        val withTraffic = mode != "WALK"
+        val primary = executeComputeRoutes(k, origin, dest, mode, requestTraffic = withTraffic, requestAlternatives = true)
+        if (primary.isNotEmpty()) return primary
+        if (withTraffic) {
+            val noExtraTraffic = executeComputeRoutes(k, origin, dest, mode, requestTraffic = false, requestAlternatives = true)
+            if (noExtraTraffic.isNotEmpty()) return noExtraTraffic
+        }
+        return executeComputeRoutes(k, origin, dest, mode, requestTraffic = false, requestAlternatives = false)
+    }
+
+    private fun executeComputeRoutes(
+        key: String,
+        origin: GeoPoint,
+        dest: GeoPoint,
+        mode: String,
+        requestTraffic: Boolean,
+        requestAlternatives: Boolean,
+    ): List<ComputedRoute> {
         return try {
             val body = JSONObject().apply {
                 put("origin", latLngJson(origin))
                 put("destination", latLngJson(dest))
                 put("travelMode", mode)
-                if (mode == "DRIVE") put("routingPreference", "TRAFFIC_AWARE")
-                put("computeAlternativeRoutes", false)
+                if (mode == "DRIVE" || (mode == "TWO_WHEELER" && requestTraffic)) {
+                    put("routingPreference", "TRAFFIC_AWARE")
+                }
+                put("computeAlternativeRoutes", requestAlternatives)
+                if (requestTraffic) {
+                    put("extraComputations", JSONArray().put("TRAFFIC_ON_POLYLINE"))
+                }
                 put("languageCode", "en")
                 put("units", "METRIC")
             }
@@ -3342,63 +3891,82 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 readTimeout = 8_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                setRequestProperty("X-Goog-Api-Key", k)
+                setRequestProperty("X-Goog-Api-Key", key)
                 setRequestProperty(
                     "X-Goog-FieldMask",
-                    "routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline," +
+                    "routes.duration,routes.distanceMeters,routes.description,routes.polyline.encodedPolyline," +
+                        "routes.travelAdvisory.speedReadingIntervals," +
                         "routes.legs.steps.distanceMeters,routes.legs.steps.staticDuration," +
                         "routes.legs.steps.navigationInstruction,routes.legs.steps.startLocation," +
                         "routes.legs.steps.endLocation,routes.legs.steps.polyline.encodedPolyline",
                 )
             }
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-            if (conn.responseCode !in 200..299) return null
+            if (conn.responseCode !in 200..299) return emptyList()
             val text = conn.inputStream.bufferedReader().use { it.readText() }
-            val routes: JSONArray = JSONObject(text).optJSONArray("routes") ?: return null
-            if (routes.length() == 0) return null
-            val r = routes.getJSONObject(0)
-            val dist = r.optInt("distanceMeters", -1).takeIf { it >= 0 } ?: return null
-            val durStr = r.optString("duration", "")
-            val durSec = durStr.trimEnd('s').toDoubleOrNull()?.toInt() ?: return null
-            val enc = r.optJSONObject("polyline")?.optString("encodedPolyline").orEmpty()
-            val pts = decodePolyline(enc)
-            if (pts.size < 2) return null
+            val routes: JSONArray = JSONObject(text).optJSONArray("routes") ?: return emptyList()
+            val out = ArrayList<ComputedRoute>(routes.length())
+            for (rIdx in 0 until minOf(routes.length(), 3)) {
+                val r = routes.getJSONObject(rIdx)
+                val dist = r.optInt("distanceMeters", -1).takeIf { it >= 0 } ?: continue
+                val durStr = r.optString("duration", "")
+                val durSec = durStr.trimEnd('s').toDoubleOrNull()?.toInt() ?: continue
+                val desc = r.optString("description", "").trim()
+                val enc = r.optJSONObject("polyline")?.optString("encodedPolyline").orEmpty()
+                val pts = decodePolyline(enc)
+                if (pts.size < 2) continue
 
-            val parsedSteps = ArrayList<RouteNavigator.RouteStep>()
-            val legs = r.optJSONArray("legs")
-            val stepsJson = legs?.optJSONObject(0)?.optJSONArray("steps")
-            if (stepsJson != null) {
-                for (i in 0 until stepsJson.length()) {
-                    val s = stepsJson.optJSONObject(i) ?: continue
-                    val navInst = s.optJSONObject("navigationInstruction")
-                    val maneuver = navInst?.optString("maneuver").orEmpty()
-                    val instr = navInst?.optString("instructions").orEmpty().replace(Regex("""\s+"""), " ").trim()
-                    val sDist = s.optInt("distanceMeters", 0)
-                    val sDur = s.optString("staticDuration", "").trimEnd('s').toDoubleOrNull()?.toInt() ?: 0
-                    val sLoc = s.optJSONObject("startLocation")?.optJSONObject("latLng")
-                    val eLoc = s.optJSONObject("endLocation")?.optJSONObject("latLng")
-                    val stepPts = decodePolyline(s.optJSONObject("polyline")?.optString("encodedPolyline").orEmpty())
-                        .map { it.toNav() }
-                    val startPt = if (sLoc != null) {
-                        RouteNavigator.LatLngPoint(sLoc.optDouble("latitude"), sLoc.optDouble("longitude"))
-                    } else stepPts.firstOrNull() ?: pts.first().toNav()
-                    val endPt = if (eLoc != null) {
-                        RouteNavigator.LatLngPoint(eLoc.optDouble("latitude"), eLoc.optDouble("longitude"))
-                    } else stepPts.lastOrNull() ?: pts.last().toNav()
-                    parsedSteps += RouteNavigator.RouteStep(
-                        maneuver = maneuver,
-                        instruction = instr,
-                        distanceMeters = sDist,
-                        durationSeconds = sDur,
-                        start = startPt,
-                        end = endPt,
-                        points = stepPts,
-                    )
+                val intervals = ArrayList<RouteTrafficLogic.TrafficInterval>()
+                val advisoryArr = r.optJSONObject("travelAdvisory")?.optJSONArray("speedReadingIntervals")
+                if (advisoryArr != null) {
+                    for (ivIdx in 0 until advisoryArr.length()) {
+                        val iv = advisoryArr.optJSONObject(ivIdx) ?: continue
+                        val startI = iv.optInt("startPolylinePointIndex", -1)
+                        val endI = iv.optInt("endPolylinePointIndex", -1)
+                        val spd = RouteTrafficLogic.parseTrafficSpeed(iv.optString("speed"))
+                        if (startI >= 0 && endI > startI && spd != RouteTrafficLogic.TrafficSpeed.NORMAL) {
+                            intervals += RouteTrafficLogic.TrafficInterval(startI, endI, spd)
+                        }
+                    }
                 }
+
+                val parsedSteps = ArrayList<RouteNavigator.RouteStep>()
+                val legs = r.optJSONArray("legs")
+                val stepsJson = legs?.optJSONObject(0)?.optJSONArray("steps")
+                if (stepsJson != null) {
+                    for (i in 0 until stepsJson.length()) {
+                        val s = stepsJson.optJSONObject(i) ?: continue
+                        val navInst = s.optJSONObject("navigationInstruction")
+                        val maneuver = navInst?.optString("maneuver").orEmpty()
+                        val instr = navInst?.optString("instructions").orEmpty().replace(Regex("""\s+"""), " ").trim()
+                        val sDist = s.optInt("distanceMeters", 0)
+                        val sDur = s.optString("staticDuration", "").trimEnd('s').toDoubleOrNull()?.toInt() ?: 0
+                        val sLoc = s.optJSONObject("startLocation")?.optJSONObject("latLng")
+                        val eLoc = s.optJSONObject("endLocation")?.optJSONObject("latLng")
+                        val stepPts = decodePolyline(s.optJSONObject("polyline")?.optString("encodedPolyline").orEmpty())
+                            .map { it.toNav() }
+                        val startPt = if (sLoc != null) {
+                            RouteNavigator.LatLngPoint(sLoc.optDouble("latitude"), sLoc.optDouble("longitude"))
+                        } else stepPts.firstOrNull() ?: pts.first().toNav()
+                        val endPt = if (eLoc != null) {
+                            RouteNavigator.LatLngPoint(eLoc.optDouble("latitude"), eLoc.optDouble("longitude"))
+                        } else stepPts.lastOrNull() ?: pts.last().toNav()
+                        parsedSteps += RouteNavigator.RouteStep(
+                            maneuver = maneuver,
+                            instruction = instr,
+                            distanceMeters = sDist,
+                            durationSeconds = sDur,
+                            start = startPt,
+                            end = endPt,
+                            points = stepPts,
+                        )
+                    }
+                }
+                out += ComputedRoute(dist, durSec, desc, pts, intervals, parsedSteps)
             }
-            ComputedRoute(dist, durSec, pts, parsedSteps)
+            out.sortedBy { it.durationSeconds }
         } catch (_: Exception) {
-            null
+            emptyList()
         }
     }
 
@@ -3455,10 +4023,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
               <div id="map"></div>
               <script>
                 let map, scooterMarker, destMarker, outerLine, innerLine, trafficLayer;
+                let trafficLines = [];
+                let altLines = [];
                 let pressTimer = null;
                 let currentTravelMode = ${prefs.travelMode};
                 let lastRelDeg = 0;
                 let lastRoute = null;
+                let lastSpans = [];
+                let lastAlts = [];
 
                 window.gm_authFailure = function() {
                   AccessBridge.onMapError('Google Maps API key rejected or daily limit reached.');
@@ -3622,10 +4194,35 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   return { outerColor: '#0D1B3E', innerColor: '#4F7CFF', dotted: false };
                 }
 
-                function drawRouteLines(points) {
+                function clearRouteLinesOnly() {
                   if (outerLine) { outerLine.setMap(null); outerLine = null; }
                   if (innerLine) { innerLine.setMap(null); innerLine = null; }
+                  trafficLines.forEach(l => l.setMap(null));
+                  trafficLines = [];
+                  altLines.forEach(l => l.setMap(null));
+                  altLines = [];
+                }
+
+                function drawRouteLines(points, spans, alts) {
+                  clearRouteLinesOnly();
                   if (!map || !points || points.length < 2) return;
+
+                  if (alts && alts.length > 0) {
+                    alts.forEach(alt => {
+                      if (!alt || !alt.pts || alt.pts.length < 2) return;
+                      const altCasing = new google.maps.Polyline({
+                        path: alt.pts, geodesic: true, strokeColor: '#1E293B', strokeOpacity: 0.72, strokeWeight: 9, map: map, zIndex: 5, clickable: true
+                      });
+                      const altCore = new google.maps.Polyline({
+                        path: alt.pts, geodesic: true, strokeColor: '#94A3B8', strokeOpacity: 0.88, strokeWeight: 5.5, map: map, zIndex: 6, clickable: true
+                      });
+                      const handler = () => AccessBridge.onSelectAltRoute(alt.idx);
+                      altCasing.addListener('click', handler);
+                      altCore.addListener('click', handler);
+                      altLines.push(altCasing, altCore);
+                    });
+                  }
+
                   const st = routeStyle(currentTravelMode);
                   if (st.dotted) {
                     innerLine = new google.maps.Polyline({
@@ -3654,6 +4251,22 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     innerLine = new google.maps.Polyline({
                       path: points, geodesic: true, strokeColor: st.innerColor, strokeOpacity: 1.0, strokeWeight: 6, map: map, zIndex: 11
                     });
+                    if (spans && spans.length > 0) {
+                      spans.forEach(sp => {
+                        const segPts = points.slice(sp.s, sp.e + 1);
+                        if (segPts.length < 2) return;
+                        const color = sp.c === 2 ? '#EF4444' : '#FBBF24';
+                        const casingColor = sp.c === 2 ? '#7F1D1D' : '#78350F';
+                        const z = sp.c === 2 ? 13 : 12;
+                        const tCasing = new google.maps.Polyline({
+                          path: segPts, geodesic: true, strokeColor: casingColor, strokeOpacity: 0.9, strokeWeight: 9.5, map: map, zIndex: z
+                        });
+                        const tCore = new google.maps.Polyline({
+                          path: segPts, geodesic: true, strokeColor: color, strokeOpacity: 1.0, strokeWeight: 6.2, map: map, zIndex: z + 0.5
+                        });
+                        trafficLines.push(tCasing, tCore);
+                      });
+                    }
                   }
                 }
 
@@ -3667,7 +4280,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     });
                   }
                   if (lastRoute && lastRoute.length >= 2) {
-                    drawRouteLines(lastRoute);
+                    drawRouteLines(lastRoute, lastSpans, lastAlts);
                   }
                 };
 
@@ -3723,13 +4336,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   map.panTo(dest);
                 };
 
-                window.setRoute = function(points, dLat, dLng, label, fitCamera) {
+                window.setRoute = function(points, spans, alts, dLat, dLng, label, fitCamera) {
                   if (!map) return;
                   clearRoute();
                   const dest = { lat: dLat, lng: dLng };
                   destMarker = new google.maps.Marker({ position: dest, map: map, title: label });
                   lastRoute = points;
-                  drawRouteLines(points);
+                  lastSpans = spans || [];
+                  lastAlts = alts || [];
+                  drawRouteLines(points, lastSpans, lastAlts);
                   if (fitCamera !== false) {
                     const bounds = new google.maps.LatLngBounds();
                     points.forEach(p => bounds.extend(p));
@@ -3740,9 +4355,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
                 window.clearRoute = function() {
                   lastRoute = null;
+                  lastSpans = [];
+                  lastAlts = [];
                   if (destMarker) { destMarker.setMap(null); destMarker = null; }
-                  if (outerLine) { outerLine.setMap(null); outerLine = null; }
-                  if (innerLine) { innerLine.setMap(null); innerLine = null; }
+                  clearRouteLinesOnly();
                 };
               </script>
               <script async src="https://maps.googleapis.com/maps/api/js?key=$safeKey&v=weekly&loading=async&language=en&region=IN&libraries=maps,core&callback=initMap"></script>

@@ -450,6 +450,16 @@ class Prefs(context: Context) {
         get() = sp.getInt(K_TRAVEL_MODE, TRAVEL_BIKE).coerceIn(TRAVEL_BIKE, TRAVEL_WALK)
         set(v) = sp.edit().putInt(K_TRAVEL_MODE, v.coerceIn(TRAVEL_BIKE, TRAVEL_WALK)).apply()
 
+    /** Remembers whether user stayed in 3D API Map mode across tab switches / restarts. */
+    var mapsView3d: Boolean
+        get() = sp.getBoolean(K_MAPS_VIEW_3D, false)
+        set(v) = sp.edit().putBoolean(K_MAPS_VIEW_3D, v).apply()
+
+    /** Saved 3D active route & turn-by-turn navigation JSON for state restoration. */
+    var activeNavJson: String
+        get() = sp.getString(K_ACTIVE_NAV_JSON, "") ?: ""
+        set(v) = sp.edit().putString(K_ACTIVE_NAV_JSON, v).apply()
+
     /** Clusters this phone has already said hello to (decides 'F' vs 'R'). */
     fun isFirstPairing(clusterName: String): Boolean =
         !(sp.getStringSet(K_SEEN, emptySet()) ?: emptySet()).contains(clusterName)
@@ -552,6 +562,8 @@ class Prefs(context: Context) {
         const val VOICE_ALL = 2
         private const val K_SHOW_MUSIC_BAR = "show_music_bar"
         private const val K_TRAVEL_MODE = "maps_travel_mode"
+        private const val K_MAPS_VIEW_3D = "maps_view_3d"
+        private const val K_ACTIVE_NAV_JSON = "maps_active_nav"
         const val TRAVEL_BIKE = 0
         const val TRAVEL_CAR = 1
         const val TRAVEL_WALK = 2
