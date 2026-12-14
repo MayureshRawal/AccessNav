@@ -3703,17 +3703,17 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val stepsArr = JSONArray()
                 for (s in r.steps) {
                     val sPts = JSONArray()
-                    for (sp in s.points) sPts.put(sp.lat).put(sp.lng)
+                    for (sp in s.points) sPts.put(sp.latitude).put(sp.longitude)
                     stepsArr.put(
                         JSONObject()
                             .put("m", s.maneuver)
                             .put("i", s.instruction)
                             .put("d", s.distanceMeters)
                             .put("t", s.durationSeconds)
-                            .put("slat", s.start.lat)
-                            .put("slng", s.start.lng)
-                            .put("elat", s.end.lat)
-                            .put("elng", s.end.lng)
+                            .put("slat", s.start.latitude)
+                            .put("slng", s.start.longitude)
+                            .put("elat", s.end.latitude)
+                            .put("elng", s.end.longitude)
                             .put("pts", sPts),
                     )
                 }
