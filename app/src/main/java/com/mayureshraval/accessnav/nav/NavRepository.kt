@@ -28,6 +28,8 @@ data class NavSnapshot(
     val remainingSeconds: Int? = null,
     /** Detected external Google Maps voice state (0=Mute, 1=Alerts, 2=All), or null if unknown. */
     val externalVoiceMode: Int? = null,
+    /** Upcoming target road name when no final destination name is present in notifications. */
+    val roadHint: String? = null,
 ) {
     val isInApp: Boolean get() = iconSource == SOURCE_INAPP
 

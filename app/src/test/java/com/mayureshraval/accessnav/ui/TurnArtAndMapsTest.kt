@@ -65,4 +65,18 @@ class TurnArtAndMapsTest {
         assertEquals("🔔", MapsScreen.voiceModeShortIcon(Prefs.VOICE_ALERTS))
         assertEquals("🔊", MapsScreen.voiceModeShortIcon(Prefs.VOICE_ALL))
     }
+
+    @Test fun mapsTravelModesToIconsLabelsAndGmapsParams() {
+        assertEquals("🏍", MapsScreen.travelModeIcon(Prefs.TRAVEL_BIKE))
+        assertEquals("🚗", MapsScreen.travelModeIcon(Prefs.TRAVEL_CAR))
+        assertEquals("🚶", MapsScreen.travelModeIcon(Prefs.TRAVEL_WALK))
+
+        assertEquals("two-wheeler", MapsScreen.travelModeGmapsQueryParam(Prefs.TRAVEL_BIKE))
+        assertEquals("driving", MapsScreen.travelModeGmapsQueryParam(Prefs.TRAVEL_CAR))
+        assertEquals("walking", MapsScreen.travelModeGmapsQueryParam(Prefs.TRAVEL_WALK))
+
+        assertEquals("Car", MapsScreen.travelModeShortLabel(Prefs.TRAVEL_CAR))
+        assertEquals("Walk", MapsScreen.travelModeShortLabel(Prefs.TRAVEL_WALK))
+        assertEquals(5.0, MapsScreen.travelModeSpeedKmh(Prefs.TRAVEL_WALK), 0.01)
+    }
 }

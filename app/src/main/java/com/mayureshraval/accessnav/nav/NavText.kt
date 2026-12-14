@@ -28,6 +28,7 @@ object NavText {
         val rerouting: Boolean,
         val remainingSeconds: Int? = null,
         val locationHint: String? = null,
+        val destinationName: String? = null,
     )
 
     private val DISTANCE = Regex("""(\d+(?:[.,]\d+)?)\s*(km|mi|ft|yd|m)\b""", RegexOption.IGNORE_CASE)
@@ -52,6 +53,7 @@ object NavText {
         val eta = parseEta(status, now)
         val remSecs = parseDurationSeconds(status) ?: eta?.let { secondsUntilEta(now, it) }
         val allCandidates = listOfNotNull(title, text, subText) + extraLines
+        val destOnly = extractDestinationName(allCandidates)
         return Parsed(
             metersToTurn = dist?.let(::toMeters),
             instruction = instruction,
@@ -60,7 +62,8 @@ object NavText {
             textIcon = maneuverFromText(listOfNotNull(title, text).joinToString(" "), leftHandTraffic),
             rerouting = REROUTING.containsMatchIn(listOfNotNull(title, text, subText).joinToString(" ")),
             remainingSeconds = remSecs,
-            locationHint = extractLocationHint(allCandidates, instruction),
+            locationHint = destOnly ?: extractRoadHint(instruction),
+            destinationName = destOnly,
         )
     }
 
@@ -87,8 +90,8 @@ object NavText {
     private val ROAD_TARGET = Regex("""\b(?:towards?|onto|into)\s+([^·•|]+)$""", RegexOption.IGNORE_CASE)
     private val GENERIC_PLACE = Regex("""^(?:navigation|rerouting|recalculating|your destination|destination|google maps)$""", RegexOption.IGNORE_CASE)
 
-    /** Extracts a human-readable destination or target road/place from Maps notification strings. */
-    fun extractLocationHint(candidates: List<String>, instruction: String?): String? {
+    /** Extracts only explicit destination/place cues (safe for auto-geocoding final pins). */
+    fun extractDestinationName(candidates: List<String>): String? {
         for (raw in candidates) {
             for (seg in raw.split(SEPARATOR)) {
                 val s = seg.trim()
@@ -101,7 +104,7 @@ object NavText {
                 }
             }
         }
-        // Check trailing/non-metric segments in candidate lines (e.g. "25 min · 9.9 km · 10:11 pm · Thane Station").
+        // Check trailing/non-metric segments in status/extra lines (e.g. "25 min · 9.9 km · 10:11 pm · Thane Station").
         for (raw in candidates.drop(2)) {
             for (seg in raw.split(SEPARATOR)) {
                 val s = seg.trim()
@@ -110,7 +113,11 @@ object NavText {
                 if (!GENERIC_PLACE.matches(s)) return s
             }
         }
-        // Fallback: road/target name from current instruction ("Head south toward Waghbil Rd").
+        return null
+    }
+
+    /** Extracts a road/target hint from current turn instruction ("Head south toward Waghbil Rd"). */
+    fun extractRoadHint(instruction: String?): String? {
         val inst = instruction?.trim().orEmpty()
         ROAD_TARGET.find(inst)?.let { m ->
             val target = m.groupValues[1].trim()
@@ -118,6 +125,10 @@ object NavText {
         }
         return null
     }
+
+    /** Extracts a human-readable destination or target road/place from Maps notification strings. */
+    fun extractLocationHint(candidates: List<String>, instruction: String?): String? =
+        extractDestinationName(candidates) ?: extractRoadHint(instruction)
 
     private val DURATION_ONLY = Regex("""^\s*(?:\d+\s*(?:hr|hrs|hour|hours|h)\s*)?(?:\d+\s*(?:min|mins|minute|minutes))?\s*(?:ETA)?\s*$""", RegexOption.IGNORE_CASE)
 

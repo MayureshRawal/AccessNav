@@ -445,6 +445,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(K_SHOW_MUSIC_BAR, true)
         set(v) = sp.edit().putBoolean(K_SHOW_MUSIC_BAR, v).apply()
 
+    /** Maps travel mode: [TRAVEL_BIKE] (0), [TRAVEL_CAR] (1), [TRAVEL_WALK] (2). */
+    var travelMode: Int
+        get() = sp.getInt(K_TRAVEL_MODE, TRAVEL_BIKE).coerceIn(TRAVEL_BIKE, TRAVEL_WALK)
+        set(v) = sp.edit().putInt(K_TRAVEL_MODE, v.coerceIn(TRAVEL_BIKE, TRAVEL_WALK)).apply()
+
     /** Clusters this phone has already said hello to (decides 'F' vs 'R'). */
     fun isFirstPairing(clusterName: String): Boolean =
         !(sp.getStringSet(K_SEEN, emptySet()) ?: emptySet()).contains(clusterName)
@@ -546,5 +551,9 @@ class Prefs(context: Context) {
         const val VOICE_ALERTS = 1
         const val VOICE_ALL = 2
         private const val K_SHOW_MUSIC_BAR = "show_music_bar"
+        private const val K_TRAVEL_MODE = "maps_travel_mode"
+        const val TRAVEL_BIKE = 0
+        const val TRAVEL_CAR = 1
+        const val TRAVEL_WALK = 2
     }
 }

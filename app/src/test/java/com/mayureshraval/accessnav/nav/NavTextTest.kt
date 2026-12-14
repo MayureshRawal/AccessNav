@@ -83,12 +83,15 @@ class NavTextTest {
         val gmaps = NavText.parse("Head south", "towards Waghbil Rd", "9.9 km · 19:25", null, now)
         assertEquals(25 * 60, gmaps.remainingSeconds)
         assertEquals("Waghbil Rd", gmaps.locationHint)
+        assertNull(gmaps.destinationName)
 
         val longTrip = NavText.parse("550 m", "Turn left toward Waghbil Rd", "2 hr 29 min · 89 km · 21:35", null, now)
         assertEquals((2 * 3600) + (29 * 60), longTrip.remainingSeconds)
         assertEquals("Waghbil Rd", longTrip.locationHint)
+        assertNull(longTrip.destinationName)
 
         val arrival = NavText.parse("Arriving at Thane Station West", null, "1 min · 50 m · 19:01", null, now)
         assertEquals("Thane Station West", arrival.locationHint)
+        assertEquals("Thane Station West", arrival.destinationName)
     }
 }

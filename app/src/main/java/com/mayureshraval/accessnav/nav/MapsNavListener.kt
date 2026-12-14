@@ -3,6 +3,8 @@ package com.mayureshraval.accessnav.nav
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Person
+import android.content.ComponentName
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Handler
@@ -489,7 +491,8 @@ class MapsNavListener : NotificationListenerService() {
             AppLog.d("Maps", logLine)
             lastLogLine = logLine
         }
-        val destHint = extractDestinationHint(title, text, extraLines) ?: parsed.locationHint
+        val destHint = extractDestinationHint(title, text, extraLines) ?: parsed.destinationName
+        val roadHint = if (destHint == null) parsed.locationHint else null
         NavRepository.update(
             NavSnapshot(
                 icon = icon,
@@ -506,6 +509,7 @@ class MapsNavListener : NotificationListenerService() {
                 destinationHint = destHint,
                 remainingSeconds = (remSeconds ?: lastRemainingSeconds).also { lastRemainingSeconds = it },
                 externalVoiceMode = voiceState,
+                roadHint = roadHint,
             ),
         )
     }
@@ -649,9 +653,17 @@ class MapsNavListener : NotificationListenerService() {
         @Volatile var instance: MapsNavListener? = null
             private set
 
-        /** Safe trigger from UI resume to pull any active Google Maps guidance notification immediately. */
-        fun refreshActive() {
-            val l = instance ?: return
+        /** Safe trigger from UI resume to pull any active Google Maps guidance notification immediately, rebinding if OEM killed the listener. */
+        fun refreshActive(context: Context? = null) {
+            val l = instance
+            if (l == null) {
+                if (context != null) {
+                    runCatching {
+                        requestRebind(ComponentName(context.applicationContext, MapsNavListener::class.java))
+                    }
+                }
+                return
+            }
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 l.refreshActiveGuidance()
             } else {
