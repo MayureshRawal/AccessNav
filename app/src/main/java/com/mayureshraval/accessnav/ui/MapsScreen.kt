@@ -89,6 +89,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var trafficOn = false
     private var listening = false
     private var searchGen = 0
+    private var mapAuthError = false
 
     private val locationListener = LocationListener { loc -> onGpsLocation(loc) }
     private val navListener: (NavSnapshot?) -> Unit = { refreshMinimal() }
@@ -148,6 +149,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val etaTitle: TextView
     private val metaText: TextView
     private val speedChip: TextView
+    private val fixKeyBtn: TextView
     private val clearBtn: TextView
     private val dashNavBtn: TextView
 
@@ -264,7 +266,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val searchBar = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = ui.rounded(withAlpha(Palette.SURFACE, 0xEC), 18, Palette.BORDER)
+            background = ui.rounded(withAlpha(Palette.SHEET, 0xF0), 18, Palette.BORDER)
             elevation = ui.dp(4).toFloat()
             setPadding(ui.dp(4), ui.dp(4), ui.dp(6), ui.dp(4))
             addView(searchInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -281,7 +283,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         permissionBanner = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = ui.rounded(withAlpha(Palette.WARN_BG, 0xF2), 14, Palette.WARN)
+            background = ui.rounded(withAlpha(Palette.SHEET, 0xF5), 14, Palette.WARN)
             setPadding(ui.dp(12), ui.dp(8), ui.dp(10), ui.dp(8))
             visibility = View.GONE
             addView(
@@ -295,7 +297,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         fun pill(label: String, onClick: () -> Unit): TextView = ui.text(label, 12f, Palette.TEXT, Ui.Weight.BOLD).apply {
             gravity = Gravity.CENTER
             setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8))
-            background = ui.rounded(withAlpha(Palette.SURFACE, 0xEA), 16, Palette.BORDER)
+            background = ui.rounded(withAlpha(Palette.SHEET, 0xEE), 16, Palette.BORDER)
             elevation = ui.dp(3).toFloat()
             isClickable = true
             isFocusable = true
@@ -331,6 +333,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
+        fixKeyBtn = ui.text("Edit Key", 12f, Palette.TEXT, Ui.Weight.BOLD).apply {
+            setPadding(ui.dp(12), ui.dp(9), ui.dp(12), ui.dp(9))
+            background = ui.pressable(Palette.INSET, 12, Palette.BORDER)
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            setOnClickListener { askApiKeyDialog() }
+        }
         clearBtn = ui.text("Clear", 12f, Palette.TEXT, Ui.Weight.MEDIUM).apply {
             setPadding(ui.dp(12), ui.dp(9), ui.dp(12), ui.dp(9))
             background = ui.pressable(Palette.INSET, 12, Palette.BORDER)
@@ -349,7 +359,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
         val riderCard = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = ui.rounded(withAlpha(Palette.SURFACE, 0xF4), 20, Palette.BORDER)
+            background = ui.rounded(withAlpha(Palette.SHEET, 0xF5), 20, Palette.BORDER)
             elevation = ui.dp(6).toFloat()
             setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12))
             addView(LinearLayout(ui.ctx).apply {
@@ -368,6 +378,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             addView(LinearLayout(ui.ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                addView(fixKeyBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = ui.dp(8)
+                })
                 addView(clearBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     marginEnd = ui.dp(8)
                 })
@@ -504,6 +517,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 if (hasApiKey) {
                     host.toast("API key saved locally")
                     askQuotaDialog()
+                } else if (mode == Mode.API_3D) {
+                    switchToMinimal()
                 }
             }
             .setNegativeButton("Cancel", null)
@@ -517,6 +532,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         webView = null
         mapReady = false
+        mapAuthError = false
+        routeStatusNote = null
         loadedWithKey = ""
     }
 
@@ -587,7 +604,20 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             addJavascriptInterface(MapJsBridge(), "AccessBridge")
             webChromeClient = object : WebChromeClient() {
-                override fun onConsoleMessage(msg: ConsoleMessage?): Boolean = true
+                override fun onConsoleMessage(msg: ConsoleMessage?): Boolean {
+                    val text = msg?.message().orEmpty()
+                    if (text.contains("Google Maps", ignoreCase = true) ||
+                        text.contains("MapError", ignoreCase = false)
+                    ) {
+                        val friendly = parseGoogleMapsConsoleError(text)
+                        host.runOnUiThread {
+                            mapAuthError = true
+                            routeStatusNote = friendly
+                            refresh3dHud()
+                        }
+                    }
+                    return true
+                }
             }
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
@@ -633,9 +663,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         @JavascriptInterface
         fun onMapError(msg: String) {
             host.runOnUiThread {
-                routeStatusNote = msg
+                mapAuthError = true
+                if (routeStatusNote.isNullOrBlank()) {
+                    routeStatusNote = msg
+                }
                 refresh3dHud()
-                host.toast(msg)
+                host.toast(routeStatusNote ?: msg)
             }
         }
     }
@@ -818,11 +851,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             btn.background = if (active) {
                 ui.rounded(withAlpha(Palette.ACCENT, 0xE6), 16, Palette.ACCENT_MID)
             } else {
-                ui.rounded(withAlpha(Palette.SURFACE, 0xEA), 16, Palette.BORDER)
+                ui.rounded(withAlpha(Palette.SHEET, 0xEE), 16, Palette.BORDER)
             }
             btn.setTextColor(if (active) Palette.ON_ACCENT else Palette.TEXT)
         }
         tiltBtn.text = if (is3dTilt) "3D" else "2D"
+        style(minimalToggleBtn, false)
         style(tiltBtn, is3dTilt)
         style(trafficBtn, trafficOn)
         style(followBtn, followScooter)
@@ -973,15 +1007,20 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         speedChip.text = "$liveSpeed km/h"
         val dest = destPos
         val note = routeStatusNote
+        fixKeyBtn.visibility = if (mapAuthError) View.VISIBLE else View.GONE
         clearBtn.visibility = if (dest != null) View.VISIBLE else View.GONE
         val used = prefs.mapsApiUsedToday()
         val limit = prefs.mapsDailyLimit
         if (dest == null) {
             badgeText.text = if (DashService.liveBike != null) "CONNECTED · 3D ($used/$limit)" else "3D RIDER ($used/$limit)"
-            etaTitle.text = note ?: Parking.get(host)?.place?.let { "Near $it" } ?: "Ready to ride"
-            metaText.text = currentPos?.let {
-                "GPS ${String.format(Locale.US, "%.4f, %.4f", it.latitude, it.longitude)} · Long-press map or search destination"
-            } ?: "Waiting for GPS fix · Long-press map or search destination"
+            etaTitle.text = if (mapAuthError) "Maps API Key Error" else (note ?: Parking.get(host)?.place?.let { "Near $it" } ?: "Ready to ride")
+            metaText.text = if (mapAuthError) {
+                note ?: "Google Maps rejected this key — tap Edit Key or Minimal"
+            } else {
+                currentPos?.let {
+                    "GPS ${String.format(Locale.US, "%.4f, %.4f", it.latitude, it.longitude)} · Long-press map or search destination"
+                } ?: "Waiting for GPS fix · Long-press map or search destination"
+            }
             dashNavBtn.text = "Dash Nav"
             return
         }
@@ -1073,6 +1112,28 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun withAlpha(color: Int, alpha: Int): Int =
         (color and 0x00FFFFFF) or (alpha shl 24)
+
+    private fun parseGoogleMapsConsoleError(text: String): String {
+        val code = Regex("""([A-Za-z]+MapError)""").find(text)?.groupValues?.getOrNull(1)
+        return when (code) {
+            "BillingNotEnabledMapError" ->
+                "BillingNotEnabledMapError: Google Cloud key needs billing enabled (or get a free Maps Demo Key)."
+            "RefererNotAllowedMapError" ->
+                "RefererNotAllowedMapError: Key blocked https://localhost/ (remove website/Android app restrictions on this key)."
+            "InvalidKeyMapError", "MissingKeyMapError" ->
+                "$code: Key invalid or mistyped — tap Edit Key to paste carefully."
+            "ExpiredKeyMapError" ->
+                "ExpiredKeyMapError: Key expired/revoked — tap Edit Key with a fresh key."
+            "ApiNotActivatedMapError" ->
+                "ApiNotActivatedMapError: Enable Maps JavaScript API in Google Cloud Console."
+            "ApiTargetBlockedMapError", "ApiProjectMapError" ->
+                "$code: Maps JS API blocked on this key — don't restrict to Android SDK; use Unrestricted or Maps Demo Key."
+            "OverQuotaMapError" ->
+                "OverQuotaMapError: Daily Maps quota reached — switch to Minimal HUD (0 API uses)."
+            null -> text.take(120)
+            else -> "$code: Tap Edit Key or switch to Minimal HUD."
+        }
+    }
 
     private fun buildVectorMapHtml(apiKey: String, lat: Double, lng: Double, scheme: String): String {
         val safeKey = JSONObject.quote(apiKey).trim('"')
