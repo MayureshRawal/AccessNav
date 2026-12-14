@@ -104,5 +104,5 @@ object Route {
     }
 
     const val MAX_WAYPOINTS = 8
-    const val MIN_STEP_M = 8.0
+    const val MIN_STEP_M = 5.0
 }

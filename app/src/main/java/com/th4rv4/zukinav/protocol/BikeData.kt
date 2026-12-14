@@ -21,7 +21,7 @@ data class BikeData(
         listOf(odoKm, tripAKm, tripBKm, fuelBars ?: "", batteryPercent ?: "", engineTempC ?: "").joinToString(";")
 
     companion object {
-        const val MAX_FUEL_BARS = 6
+        const val MAX_FUEL_BARS = 5
         private const val NO_ENGINE_TEMP = 0xFF
 
         fun decode(s: String?): BikeData? {
@@ -34,23 +34,20 @@ data class BikeData(
                 tripAKm = p[1].toDoubleOrNull() ?: return null,
                 tripBKm = p[2].toDoubleOrNull() ?: return null,
                 fuelBars = p[3].toIntOrNull(),
-                batteryPercent = p[4].toIntOrNull(),
+                batteryPercent = null,
                 engineTempC = p.getOrNull(5)?.toIntOrNull(),
             )
         }
 
         /**
-         * Reads the dash's "?7" frame, as Suzuki Ride Connect does:
+         * Reads the Access 125 dash's "?7" frame:
          *
          *   [2..4]   road speed, km/h, 3 ASCII digits
          *   [5..10]  odometer, km, 6 ASCII digits
          *   [11..16] Trip A in 0.1 km, 6 ASCII digits
          *   [17..22] Trip B in 0.1 km, 6 ASCII digits
-         *   [24]     fuel bars as '0'..'6'; on e-ACCESS, battery % + 64
-         *   [25]     engine temperature, whole °C as one binary byte; 0xFF = no reading
-         *   [26..27] 0xFF on the Gixxer and V-Strom
-         *
-         * Returns null for anything else, or a frame that fails its checksum.
+         *   [24]     fuel bars as '0'..'5'
+         *   [25]     engine temperature byte; 0xFF = no reading
          */
         fun parse(frame: ByteArray): BikeData? {
             if (frame.size != 30 || frame[0] != SuzukiFrames.START || frame[1] != '7'.code.toByte() ||
@@ -66,9 +63,8 @@ data class BikeData(
             val tripB = digits(frame, 17, 6) ?: return null
             val f = frame[24].toInt() and 0xFF
             val bars = if (f in '0'.code..('0'.code + MAX_FUEL_BARS)) f - '0'.code else null
-            val battery = if (bars == null && f >= 64) (f - 64).coerceAtMost(100) else null
             val engine = (frame[25].toInt() and 0xFF).takeIf { it != NO_ENGINE_TEMP }
-            return BikeData(speed, odo, tripA / 10.0, tripB / 10.0, bars, battery, engine)
+            return BikeData(speed, odo, tripA / 10.0, tripB / 10.0, bars, null, engine)
         }
 
         private fun digits(f: ByteArray, at: Int, len: Int): Int? {

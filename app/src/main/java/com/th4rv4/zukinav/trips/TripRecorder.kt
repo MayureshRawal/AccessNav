@@ -278,7 +278,7 @@ class TripRecorder {
     /** The key off for longer than the limit ([routeOpen] lengthens it): the trip ends. */
     fun finishIfIdle(now: Long, routeOpen: Boolean = false): Trip? {
         val a = active ?: return null
-        return if (now - a.lastAt >= offLimit(routeOpen)) finish() else null
+        return if (now - a.lastAt > offLimit(routeOpen)) finish() else null
     }
 
     /** Ends the trip now: End Ride, or recording turned off. */
@@ -324,14 +324,14 @@ class TripRecorder {
     }
 
     companion object {
-        /** The key off this long ends the ride. */
-        const val OFF_LIMIT_MS = 10 * 60_000L
+        /** The key off longer than 1 minute ends the ride. */
+        const val OFF_LIMIT_MS = 60_000L
 
-        /** ...or this long while a Maps route is open (a long break on a long ride). */
-        const val ROUTE_OFF_LIMIT_MS = 2 * 60 * 60_000L
+        /** Same 1-minute key-off limit even if Maps was left open. */
+        const val ROUTE_OFF_LIMIT_MS = 60_000L
 
-        /** The key off at least this long is listed as a stop. */
-        const val KEY_OFF_STOP_MS = 2 * 60_000L
+        /** The key off at least this long (within 1 min) logs a key-off pause in the same ride. */
+        const val KEY_OFF_STOP_MS = 10_000L
 
         /** At 0 km/h with the key on at least this long is listed as a stop. */
         const val HALT_STOP_MS = 5 * 60_000L

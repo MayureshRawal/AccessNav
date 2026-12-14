@@ -247,7 +247,7 @@ class RideScreen(host: MainActivity) : Screen(host) {
             "Engine Hot · ${engine ?: 0} °C"
         }
         val low = prefs.lowRangeKm
-        lowRangeCard.visibility = if (range != null && low > 0 && range.km < low) View.VISIBLE else View.GONE
+        lowRangeCard.visibility = if (live != null && range != null && low > 0 && range.km < low) View.VISIBLE else View.GONE
         lowRangeTitle.text = "Low Range · ≈ ${range?.km ?: 0} km"
         panel.render(
             nav = nav,
@@ -291,8 +291,12 @@ class RideScreen(host: MainActivity) : Screen(host) {
                 endsAt == null -> "Active ride · tap Trips to view history"
                 com.th4rv4.zukinav.nav.RouteWatch.isOpen(host) -> "Route open · ride continues"
                 else -> {
-                    val left = ((endsAt - Clock.now() + 59_999) / 60_000).coerceAtLeast(1)
-                    "Ends by itself in $left min"
+                    val leftMs = (endsAt - Clock.now()).coerceAtLeast(1_000L)
+                    if (leftMs <= 60_000L) "Key off · ends in ${(leftMs + 999) / 1000} s"
+                    else {
+                        val left = (leftMs + 59_999) / 60_000
+                        "Key off · ends in $left min"
+                    }
                 }
             }
         }

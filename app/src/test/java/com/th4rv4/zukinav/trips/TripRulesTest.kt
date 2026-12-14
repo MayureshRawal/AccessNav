@@ -41,11 +41,12 @@ class TripRulesTest {
 
         fun halt(minutes: Double) = ride(minutes, 0)
 
-        /** Key off: no readings; the app checks every minute whether the ride ended. */
+        /** Key off: no readings; the app checks every 10 s against the 1-minute limit. */
         fun keyOff(minutes: Double) {
+            val step = 10_000L
             val until = now + (minutes * min).toLong()
-            while (now + min <= until) {
-                now += min
+            while (now + step <= until) {
+                now += step
                 t.finishIfIdle(now, route.isOpen(now))?.let { saved += it }
             }
             now = until
@@ -83,97 +84,48 @@ class TripRulesTest {
         assertEquals(2, trip.legs.size)
     }
 
-    @Test fun shortKeyOffIsTimeNotAStop() {
+    @Test fun veryBriefKeyOffIsNotAStop() {
         val r = Ride()
         r.ride(10.0, 40)
-        r.halt(0.5)
-        r.keyOff(1.0) // stalled, started again
+        r.halt(0.05)
+        r.keyOff(0.1) // 6s stall, restarted right away (< 10s)
         r.ride(10.0, 40)
         r.end()
         assertEquals(0, r.saved.single().stops)
     }
 
-    @Test fun teaBreakKeepsTheRide() {
-        // Today's ride: out to Lahru, 12 minutes off, back home.
+    @Test fun restartWithinOneMinuteContinuesSameTrip() {
         val r = Ride()
-        r.ride(15.0, 50)
-        r.halt(0.2)
-        r.keyOff(12.5)
-        r.ride(15.0, 50)
+        r.ride(5.0, 40)
+        r.halt(0.1)
+        r.keyOff(0.75) // 45s key-off -> within 1 minute!
+        r.ride(5.0, 40)
         r.end()
-        // No route was open and the break was over 10 minutes: two rides.
-        assertEquals(2, r.saved.size)
-
-        val r2 = Ride()
-        r2.ride(15.0, 50)
-        r2.halt(0.2)
-        r2.keyOff(8.0)
-        r2.ride(15.0, 50)
-        r2.end()
-        val trip = r2.saved.single()
+        val trip = r.saved.single()
         assertEquals(1, trip.stops)
-        near(8 * 60L + 12, trip.stopList[0].seconds, 10)
+        assertEquals(2, trip.legs.size)
+        near(51L, trip.stopList[0].seconds, 10)
     }
 
-    @Test fun routeOpenedAtTheStopKeepsTheRideGoing() {
-        // Key off, then the rider plans the way back in Maps before the 10 minutes run out.
+    @Test fun keyOffOverOneMinuteStartsNewTrip() {
         val r = Ride()
-        r.ride(15.0, 50)
-        r.keyOff(9.0)
-        r.route.onPosted("500 m · Head north", r.now)
-        r.keyOff(4.0)
-        r.ride(15.0, 50)
+        r.ride(5.0, 40)
+        r.halt(0.1)
+        r.keyOff(1.2) // 72s key-off -> over 1 minute!
+        r.ride(5.0, 40)
         r.end()
-        assertEquals(1, r.saved.size)
-        assertEquals(1, r.saved[0].stops)
+        assertEquals(2, r.saved.size)
     }
 
-    @Test fun delhiToHimachal() {
-        val r = Ride()
-        r.route.onPosted("2 km · Turn right", 0)
-        r.ride(90.0, 60)
-        r.halt(0.2)
-        r.keyOff(25.0) // breakfast
-        r.ride(120.0, 60)
-        r.halt(0.2)
-        r.keyOff(5.0) // fuel
-        r.ride(120.0, 50)
-        r.halt(6.0) // roadworks, key on
-        r.ride(60.0, 40)
-        r.route.onPosted("Arriving", r.now)
-        r.route.onRemoved(r.now + 5_000)
-        r.halt(0.2)
-        r.keyOff(30.0)
-        assertEquals(1, r.saved.size)
-        val trip = r.saved[0]
-        assertEquals(3, trip.stops)
-        assertEquals(4, trip.legs.size)
-        // The ride ended when the key went off at the hotel, not 10 minutes later.
-        near(r.now - 30 * min, trip.end, 1_000)
-    }
-
-    @Test fun closingMapsAtAPumpEndsAfterTenMinutes() {
+    @Test fun routeOpenAlsoEndsAfterOneMinuteKeyOff() {
         val r = Ride()
         r.route.onPosted("5 km · Continue", 0)
-        r.ride(30.0, 50)
-        r.keyOff(1.0)
-        r.route.onRemoved(r.now) // the rider closed Maps
-        r.keyOff(8.0)
+        r.ride(10.0, 50)
+        r.keyOff(0.8) // 48s: still open
         assertTrue(r.saved.isEmpty())
-        r.keyOff(1.5)
+        r.keyOff(0.4) // total 72s > 1 min: ended
         assertEquals(1, r.saved.size)
-        near(30 * min, r.saved[0].end, 5_000)
-    }
-
-    @Test fun mapsOpenOvernightEndsAfterTwoHours() {
-        val r = Ride()
-        r.route.onPosted("5 km · Continue", 0)
-        r.ride(30.0, 50)
-        r.keyOff(119.0)
-        assertTrue(r.saved.isEmpty())
-        r.keyOff(2.0)
-        assertEquals(1, r.saved.size)
-        near(30 * min, r.saved[0].end, 5_000)
+        near(10 * min, r.saved[0].end, 5_000)
     }
 
     @Test fun bluetoothBlipChangesNothing() {

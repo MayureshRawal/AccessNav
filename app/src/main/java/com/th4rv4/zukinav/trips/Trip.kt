@@ -154,8 +154,8 @@ object TripMerge {
     fun next(t: Trip, all: List<Trip>): Trip? = all.filter { it.start > t.start }.minByOrNull { it.start }
 }
 
-/** A leg with no riding in it: the bike didn't go anywhere between two stops. */
-private fun Leg.empty(): Boolean = distanceKm < 0.05 && movingSeconds < 30
+/** A leg with no riding in it: the bike didn't move at all between two stops. */
+private fun Leg.empty(): Boolean = distanceKm <= 0.0 && movingSeconds < 5
 
 /**
  * Stops as the rider sees them:

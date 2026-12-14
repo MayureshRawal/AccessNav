@@ -50,18 +50,21 @@ data class Alert(val reminder: Reminder, val kind: Kind)
 
 object MaintBook {
 
-    const val CHAIN_ID = 1L
+    const val OIL_ID = 1L
     const val SERVICE_ID = 2L
+    const val GEAR_OIL_ID = 3L
+    const val BELT_FILTER_ID = 4L
     const val SNOOZE_KM = 100
     /** A time-based reminder counts as "due soon" this many days before. */
     const val SOON_DAYS = 7
     private const val DAY = 86_400_000L
 
     fun defaults(): List<Reminder> = listOf(
-        // Off until the rider turns them on, so they start counting from the
-        // right moment rather than from the day the app was installed.
-        Reminder(CHAIN_ID, "Chain Maintenance", everyKm = 500, enabled = false),
-        Reminder(SERVICE_ID, "General Service", enabled = false),
+        // Access 125 ABS scooter maintenance intervals (off until enabled by rider).
+        Reminder(OIL_ID, "Engine Oil Change", everyKm = 4_000, everyMonths = 4, enabled = false),
+        Reminder(SERVICE_ID, "General Service", everyKm = 4_000, everyMonths = 6, enabled = false),
+        Reminder(GEAR_OIL_ID, "Final Gear Oil", everyKm = 8_000, enabled = false),
+        Reminder(BELT_FILTER_ID, "Air Filter & CVT Belt", everyKm = 12_000, enabled = false),
     )
 
     fun dueAt(r: Reminder): Long? {

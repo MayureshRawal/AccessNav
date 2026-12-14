@@ -255,7 +255,17 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
         }
         odo.text = "${TripFormat.odo(t.startOdo)} → ${TripFormat.odo(t.endOdo)}"
 
-        route = RouteStore.points(host, t)
+        val recorded = RouteStore.points(host, t)
+        route = if (recorded.size >= 2) {
+            recorded
+        } else if (t.startLat != null && t.startLng != null && t.endLat != null && t.endLng != null) {
+            listOf(
+                com.th4rv4.zukinav.trips.RoutePoint(t.startLat, t.startLng, t.start, 0, null),
+                com.th4rv4.zukinav.trips.RoutePoint(t.endLat, t.endLng, t.end, 0, null),
+            )
+        } else {
+            recorded
+        }
         val has = route.size >= 2
         routeCard.visibility = if (has) View.VISIBLE else View.GONE
         mapsCard.visibility = if (has) View.VISIBLE else View.GONE

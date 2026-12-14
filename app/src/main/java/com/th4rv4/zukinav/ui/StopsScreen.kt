@@ -84,14 +84,14 @@ class StopsScreen(host: MainActivity, val tripId: Long) : Screen(host) {
         }
         lookUpPlaces(t)
         val is24 = DateFormat.is24HourFormat(host)
-        addPoint(Palette.OK, t.startPlace ?: "Start", "Start", TripFormat.time(t.rideStart, is24), null)
+        addPoint(Palette.OK, t.startPlace ?: "Key On · Start", "Engine On / Ignition On", TripFormat.time(t.rideStart, is24), null)
         if (t.warmUp) addWarmUp(t, is24)
         legs.forEachIndexed { i, leg ->
             addLeg(leg)
             val stop = t.stopList.getOrNull(i)
             if (stop != null) addStop(t, stop, i, is24)
         }
-        addPoint(android.graphics.Color.WHITE, t.endPlace ?: "End", "End", TripFormat.time(t.end, is24), null)
+        addPoint(android.graphics.Color.WHITE, t.endPlace ?: "Key Off · End", "Key Off (Electricals & Engine Off)", TripFormat.time(t.end, is24), null)
     }
 
     // ---- timeline rows ------------------------------------------------------
@@ -179,7 +179,9 @@ class StopsScreen(host: MainActivity, val tripId: Long) : Screen(host) {
         val label = s.label?.takeIf { it.isNotBlank() }
         val time = TripFormat.time(s.arrive, is24) + " – " + TripFormat.time(s.depart, is24)
         val warm = if (s.warmUpSeconds >= 60) " · incl. ${TripFormat.shortDuration(s.warmUpSeconds)} warm-up" else ""
-        val pill = ui.text("Stopped ${TripFormat.shortDuration(s.seconds)}$warm", 11f, Palette.WARN, Ui.Weight.MEDIUM).apply {
+        val pillText = if (s.seconds <= 60) "Key Off / Restarted (${TripFormat.shortDuration(s.seconds)})$warm"
+        else "Stopped ${TripFormat.shortDuration(s.seconds)}$warm"
+        val pill = ui.text(pillText, 11f, Palette.WARN, Ui.Weight.MEDIUM).apply {
             background = ui.rounded(Palette.WARN_BG, 8)
             setPadding(ui.dp(8), ui.dp(2), ui.dp(8), ui.dp(2))
         }

@@ -158,6 +158,10 @@ object RouteRecorder {
                 }
                 lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, mode.intervalMs, Route.MIN_STEP_M.toFloat(), listener, Looper.getMainLooper())
                 AppLog.d("Route", "GPS every ${mode.intervalMs / 1000} s")
+                if (last == null) {
+                    val cached = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+                    if (cached != null && Clock.now() - cached.time <= 120_000L) onLocation(cached)
+                }
             }
             listening = mode
         } catch (e: SecurityException) {
@@ -193,7 +197,7 @@ object RouteRecorder {
         last = p
         kept++
         pending += p
-        if (pending.size >= FLUSH_EVERY) flush(ctx, id)
+        if (kept <= 2 || pending.size >= FLUSH_EVERY) flush(ctx, id)
     }
 
     @Suppress("DEPRECATION")

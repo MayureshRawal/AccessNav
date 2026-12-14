@@ -54,6 +54,7 @@ class MainActivity : Activity() {
     enum class Tab(val label: String, val icon: Int) {
         RIDE("Ride", R.drawable.ic_tab_ride),
         TRIPS("Trips", R.drawable.ic_tab_trips),
+        MAPS("Maps", R.drawable.ic_turn_right),
         BIKE("Bike", R.drawable.ic_tab_bike),
         SETTINGS("Settings", R.drawable.ic_tab_settings),
     }
@@ -207,12 +208,29 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Switches to the in-app Google Maps tab inside this activity. */
     fun openGoogleMaps() {
-        val launch = packageManager.getLaunchIntentForPackage("com.google.android.apps.maps")
-        val fallback = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("geo:0,0?q="))
+        showTab(Tab.MAPS)
+    }
+
+    /** Launches native Google Maps externally when starting live turn-by-turn dash nav. */
+    fun launchExternalGoogleMaps(uri: android.net.Uri? = null) {
+        val intent = if (uri != null) {
+            Intent(Intent.ACTION_VIEW, uri).setPackage("com.google.android.apps.maps")
+        } else {
+            packageManager.getLaunchIntentForPackage("com.google.android.apps.maps")
+                ?: Intent(Intent.ACTION_VIEW, android.net.Uri.parse("geo:0,0?q="))
+        }
         try {
-            if (launch != null) startActivity(launch) else startActivity(fallback)
+            startActivity(intent)
         } catch (_: Exception) {
+            if (uri != null) {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    return
+                } catch (_: Exception) {
+                }
+            }
             toast("Google Maps is not installed")
         }
     }
@@ -308,6 +326,7 @@ class MainActivity : Activity() {
 
     @Deprecated("Back from Setup returns to the tabs")
     override fun onBackPressed() {
+        if (current is MapsScreen && (current as MapsScreen).goBackInMap()) return
         if (current is TripDetailScreen) showTab(Tab.TRIPS)
         else if (current is StopsScreen) showTrip((current as StopsScreen).tripId)
         else if (current is DashTestScreen) showSettingsPage(SettingsScreen.PAGE_TROUBLESHOOTING)
@@ -334,24 +353,6 @@ class MainActivity : Activity() {
             addView(tabBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         for (tab in Tab.entries) {
-            if (tab == Tab.BIKE) {
-                val mapsBtn = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    gravity = Gravity.CENTER
-                    setPadding(ui.dp(4), ui.dp(5), ui.dp(4), ui.dp(5))
-                    isClickable = true
-                    isFocusable = true
-                    contentDescription = "Open Google Maps"
-                    background = ui.rounded(Accents.withAlpha(Palette.ACCENT, 0x26), 16, Accents.withAlpha(Palette.ACCENT_MID, 0x70))
-                    addView(ui.icon(R.drawable.ic_turn_right, 22, Palette.ACCENT_SOFT), LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)))
-                    addView(ui.text("Maps", 11f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply { gravity = Gravity.CENTER })
-                    setOnClickListener { openGoogleMaps() }
-                }
-                tabBar.addView(mapsBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    gravity = Gravity.CENTER_VERTICAL
-                    setMargins(ui.dp(3), 0, ui.dp(3), 0)
-                })
-            }
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
@@ -427,6 +428,7 @@ class MainActivity : Activity() {
             when (tab) {
                 Tab.RIDE -> screen("ride") { RideScreen(this) }
                 Tab.TRIPS -> screen("trips") { TripsScreen(this) }
+                Tab.MAPS -> screen("maps") { MapsScreen(this) }
                 Tab.BIKE -> when (bikeSection) {
                     BIKE_THERMALS -> screen("thermals") { ThermalsScreen(this) }
                     BIKE_SERVICE -> screen("maintenance") { MaintenanceScreen(this) }

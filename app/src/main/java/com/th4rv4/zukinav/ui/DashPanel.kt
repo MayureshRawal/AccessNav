@@ -36,9 +36,10 @@ class DashPanel(private val host: MainActivity) {
         visibility = View.GONE
     }
     private lateinit var topRow: LinearLayout
+    private lateinit var topDivider: View
     private val distance = numberText(26f, Palette.TEXT)
     private val instruction = ui.text("", 13f, Palette.MUTED).apply {
-        maxLines = 1
+        maxLines = 2
         ellipsize = TextUtils.TruncateAt.END
     }
     private val speed = SpeedGaugeView(ui.ctx)
@@ -70,8 +71,11 @@ class DashPanel(private val host: MainActivity) {
     private val battBar = FuelCellsView(ui.ctx).apply { showE = false }
     private val battPct = numberText(16f, Palette.TEXT)
     private val battHealthBadge = ui.text("", 11f, Palette.OK, Ui.Weight.MEDIUM)
+    private val scooterBar = FuelCellsView(ui.ctx).apply { showE = false }
     private val scooterVoltsText = ui.text("", 11f, Palette.MUTED)
+    private val scooterHealthBadge = ui.text("", 11f, Palette.OK, Ui.Weight.MEDIUM)
     private val batteryBlock: LinearLayout
+    private val chipsRow: LinearLayout
 
     private val eta = numberText(17f, Palette.TEXT)
     private val remaining = numberText(17f, Palette.TEXT)
@@ -110,8 +114,8 @@ class DashPanel(private val host: MainActivity) {
             })
         }
         content.addView(topRow)
-        content.addView(View(ui.ctx).apply { setBackgroundColor(Palette.BORDER) },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(1)))
+        topDivider = View(ui.ctx).apply { setBackgroundColor(Palette.BORDER) }
+        content.addView(topDivider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(1)))
         content.addView(speed, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(190)))
 
         fuelRow = LinearLayout(ui.ctx).apply {
@@ -157,11 +161,11 @@ class DashPanel(private val host: MainActivity) {
             addView(battPct, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(12) })
             addView(label("%"), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(2) })
         }
-        val battMeta = LinearLayout(ui.ctx).apply {
+        val scooterMeta = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(scooterVoltsText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(battHealthBadge)
+            addView(scooterHealthBadge)
         }
         batteryBlock = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -172,7 +176,14 @@ class DashPanel(private val host: MainActivity) {
             )
             setOnClickListener { askScooterVoltage() }
             addView(battTop)
-            addView(battMeta, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            addView(battHealthBadge, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.END
+                topMargin = ui.dp(4)
+            })
+            addView(scooterBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ui.dp(6)
+            })
+            addView(scooterMeta, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = ui.dp(4)
             })
         }
@@ -191,9 +202,10 @@ class DashPanel(private val host: MainActivity) {
         content.background = ui.rounded(Palette.SURFACE, 22, Palette.BORDER)
         view = content
 
+        chipsRow = ui.hstack(8, chip("Odo", odo), chip("Trip A", tripA), chip("Trip B", tripB), weighted = true)
         chips = ui.vstack(
             10,
-            ui.hstack(8, chip("Odo", odo), chip("Trip A", tripA), chip("Trip B", tripB), weighted = true),
+            chipsRow,
             sync,
         )
     }
@@ -224,59 +236,87 @@ class DashPanel(private val host: MainActivity) {
         instruction.text = text
         instruction.setTextColor(if (nav == null) Palette.ACCENT_SOFT else Palette.MUTED)
         topRow.tag = if (nav == null) "idle" else "nav"
-        renderParked(if (nav == null) parked else null)
+        renderParked(if (nav == null) parked else null, live)
 
-        speed.setSpeed(if (live) data?.speedKmh else null)
+        if (!live) {
+            topDivider.visibility = View.GONE
+            speed.visibility = View.GONE
+            fuelRow.visibility = View.GONE
+            reserveBanner.visibility = View.GONE
+            engineBlock.visibility = View.GONE
+            batteryBlock.visibility = View.GONE
+            etaRow.visibility = if (nav == null) View.GONE else View.VISIBLE
+            eta.text = etaText ?: "--"
+            remaining.text = nav?.remainingMeters?.let { formatDistance(it) } ?: "--"
+            chipsRow.visibility = View.GONE
+            sync.text = syncNote.orEmpty()
+            sync.visibility = if (syncNote.isNullOrBlank()) View.GONE else View.VISIBLE
+            sync.setTextColor(Palette.MUTED)
+            return
+        }
+
+        topDivider.visibility = View.VISIBLE
+        speed.visibility = View.VISIBLE
+        speed.setSpeed(data?.speedKmh)
 
         if (data == null) {
             fuelRow.visibility = View.GONE
             reserveBanner.visibility = View.GONE
         } else {
             fuelRow.visibility = View.VISIBLE
-            val battery = data.batteryPercent
             val maxBars = FuelStore.maxBars(host)
-            val filled = if (battery != null) (battery * maxBars + 50) / 100 else (data.fuelBars ?: 0).coerceAtMost(maxBars)
-            fuel.showE = battery == null
+            val filled = (data.fuelBars ?: 0).coerceAtMost(maxBars)
+            fuel.showE = true
             fuel.set(filled, maxBars)
-            fuelIcon.setImageResource(if (battery != null) R.drawable.ic_battery else R.drawable.ic_fuel)
+            fuelIcon.setImageResource(R.drawable.ic_fuel)
             fuelIcon.setColorFilter(fuel.levelColor)
-            fuelRow.contentDescription = if (battery != null) "Battery $battery%" else
+            fuelRow.contentDescription =
                 "Fuel $filled of $maxBars bars" + (range?.let { ", about ${it.km} km left. Opens Fuel." } ?: "")
-            val showRange = battery == null && range != null
+            val showRange = range != null
             rangeText.visibility = if (showRange) View.VISIBLE else View.GONE
             rangeUnit.visibility = rangeText.visibility
             rangeText.text = range?.let { "≈ ${it.km}" } ?: ""
             // The gauge's E bar is blinking: say so in words, not only with the pulse.
-            val inReserve = battery == null && data.fuelBars == 0
+            // The gauge's E bar is blinking on the dash: say so in words, not only with the pulse.
+            val inReserve = data.fuelBars == 0
             reserveBanner.visibility = if (inReserve) View.VISIBLE else View.GONE
-            reserveBanner.text = "Bike On Reserve • Refuel Soon" + (range?.let { " about ${it.km} km left" } ?: "")
-            fuelRow.isClickable = battery == null
+            reserveBanner.text = "Scooter On Reserve · Refuel Soon" + (range?.let { " about ${it.km} km left" } ?: "")
+            fuelRow.isClickable = true
         }
 
-        renderEngine(data?.engineTempC, live)
+        renderEngine(data?.engineTempC, true)
         renderBattery()
 
         etaRow.visibility = if (nav == null) View.GONE else View.VISIBLE
         eta.text = etaText ?: "--"
         remaining.text = nav?.remainingMeters?.let { formatDistance(it) } ?: "--"
 
+        chipsRow.visibility = View.VISIBLE
         odo.text = data?.let { String.format(Locale.US, "%,d", it.odoKm) } ?: "--"
         tripA.text = data?.let { String.format(Locale.US, "%.1f", it.tripAKm) } ?: "--"
         tripB.text = data?.let { String.format(Locale.US, "%.1f", it.tripBKm) } ?: "--"
         sync.text = syncNote.orEmpty()
         sync.visibility = if (syncNote.isNullOrBlank()) View.GONE else View.VISIBLE
-        sync.setTextColor(if (live) Palette.OK else Palette.MUTED)
+        sync.setTextColor(Palette.OK)
     }
 
-    /** Parked Spot takes over the idle top row: no extra room on the page. */
-    private fun renderParked(p: com.th4rv4.zukinav.trips.Parked?) {
+    /** Parked Spot takes over the disconnected/idle view with area name and map handoff. */
+    private fun renderParked(p: com.th4rv4.zukinav.trips.Parked?, live: Boolean) {
         turn.visibility = if (p == null) View.VISIBLE else View.INVISIBLE
         parkIcon.visibility = if (p == null) View.GONE else View.VISIBLE
         distance.typeface = if (p == null) DashFonts.numbers else android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
         distance.textSize = if (p == null) 26f else 17f
-        distance.maxLines = 1
+        distance.maxLines = if (p == null) 1 else 2
         distance.ellipsize = TextUtils.TruncateAt.END
         if (p == null) {
+            if (!live && topRow.tag == "idle") {
+                distance.typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                distance.textSize = 17f
+                distance.text = "Parked · Disconnected"
+                distance.setTextColor(Palette.TEXT)
+                instruction.text = "Open in-app Google Maps or turn on ignition"
+                instruction.setTextColor(Palette.ACCENT_SOFT)
+            }
             if (topRow.tag == "idle") {
                 topRow.isClickable = true
                 topRow.background = android.graphics.drawable.RippleDrawable(
@@ -291,9 +331,9 @@ class DashPanel(private val host: MainActivity) {
             }
             return
         }
-        distance.text = "Parked" + (p.place?.let { " · $it" } ?: "")
+        distance.text = "Parked" + (p.place?.let { " · $it" } ?: " · Last Location Saved")
         distance.setTextColor(Palette.TEXT)
-        instruction.text = "Open In Maps"
+        instruction.text = if (live) "Open In Maps" else "Last parked area · Tap for walking directions"
         instruction.setTextColor(Palette.ACCENT_SOFT)
         topRow.isClickable = true
         topRow.background = android.graphics.drawable.RippleDrawable(
@@ -387,22 +427,33 @@ class DashPanel(private val host: MainActivity) {
         battBar.set(bars, 6)
         battPct.text = pct.toString()
         battIcon.setColorFilter(battBar.levelColor)
-        battHealthBadge.text = (if (charging) "Charging · " else "") + healthLabel
+        battHealthBadge.text = (if (charging) "Phone Charging · " else "Phone · ") + healthLabel
         battHealthBadge.setTextColor(healthColor)
         battHealthBadge.background = ui.rounded(Accents.withAlpha(healthColor, 0x24), 8)
         battHealthBadge.setPadding(ui.dp(8), ui.dp(2), ui.dp(8), ui.dp(2))
 
         val v = prefs.scooterBatteryVolts
-        scooterVoltsText.text = if (v > 0f) {
-            val state = when {
-                v >= 12.9f -> "Charging"
-                v >= 12.4f -> "Healthy"
-                v >= 11.9f -> "Low"
-                else -> "Weak"
+        if (v > 0f) {
+            val (state, color, barsFilled) = when {
+                v > 14.8f -> Triple("Overcharging", Palette.DANGER, 6)
+                v >= 13.5f -> Triple("Charging", Palette.OK, 6)
+                v >= 12.6f -> Triple("Full", Palette.OK, 6)
+                v >= 12.2f -> Triple("Good", Palette.OK, 5)
+                v >= 12.0f -> Triple("Fair", Palette.WARN, 3)
+                else -> Triple("Weak", Palette.DANGER, 1)
             }
-            String.format(Locale.US, "Scooter 12V: %.1fV (%s)", v, state)
+            scooterBar.visibility = View.VISIBLE
+            scooterBar.set(barsFilled, 6)
+            scooterVoltsText.text = String.format(Locale.US, "Access 12V Battery: %.1fV", v)
+            scooterHealthBadge.visibility = View.VISIBLE
+            scooterHealthBadge.text = state
+            scooterHealthBadge.setTextColor(color)
+            scooterHealthBadge.background = ui.rounded(Accents.withAlpha(color, 0x24), 8)
+            scooterHealthBadge.setPadding(ui.dp(8), ui.dp(2), ui.dp(8), ui.dp(2))
         } else {
-            "Scooter 12V: Tap to log V from dash"
+            scooterBar.visibility = View.GONE
+            scooterVoltsText.text = "Access 12V Battery: Tap to log V from dash (12.6V full)"
+            scooterHealthBadge.visibility = View.GONE
         }
     }
 
@@ -414,8 +465,15 @@ class DashPanel(private val host: MainActivity) {
             setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12))
         }
         AlertDialog.Builder(host, host.dialogTheme)
-            .setTitle("Scooter 12V Battery")
-            .setMessage("Enter the battery voltage (V) shown on your Access dash (MODE button). Clear to reset.")
+            .setTitle("Access 125 12V Battery")
+            .setMessage(
+                "Enter voltage (V) from the scooter dash (MODE button).\n" +
+                    "• 12.6–12.8V: Full\n" +
+                    "• 12.2–12.5V: Good\n" +
+                    "• 12.0–12.1V: Fair\n" +
+                    "• 13.5–14.5V: Charging (engine on)\n" +
+                    "• < 12.0V: Weak",
+            )
             .setView(input)
             .setPositiveButton("Save") { _, _ ->
                 val v = input.text.toString().replace(',', '.').toFloatOrNull()

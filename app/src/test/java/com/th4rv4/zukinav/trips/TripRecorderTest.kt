@@ -24,10 +24,10 @@ class TripRecorderTest {
             t.onReading(r(60 + it % 20, 3274 + ((tripA - 50) .toInt()), Math.round(tripA * 10) / 10.0), now)
         }
         assertTrue(!t.justStarted)
-        // Ignition off: nothing ends yet...
+        // Ignition off for up to 1 minute: stays in the same trip...
         assertNull(t.finishIfIdle(now + 60_000))
-        // ...until the dash has been quiet for 3 minutes.
-        val trip = t.finishIfIdle(now + TripRecorder.OFF_LIMIT_MS)
+        // ...until past the 1-minute key-off window.
+        val trip = t.finishIfIdle(now + TripRecorder.OFF_LIMIT_MS + 1)
         assertNotNull(trip)
         trip!!
         assertEquals(10.0, trip.distanceKm, 0.15)
@@ -42,17 +42,19 @@ class TripRecorderTest {
         val t = TripRecorder()
         t.onReading(r(40, 100, 1.0), 0)
         t.onReading(r(40, 100, 1.5), 5_000)
-        // Engine off for 2 minutes at a fuel stop, then on again.
-        assertNull(t.onReading(r(0, 100, 1.5), 125_000))
-        t.onReading(r(30, 101, 2.0), 130_000)
-        assertEquals(1.0, t.finish()!!.distanceKm, 0.01)
+        // Key off for 45 s (within 1 minute), then started and moved again -> same trip.
+        assertNull(t.onReading(r(0, 100, 1.5), 50_000))
+        t.onReading(r(30, 101, 2.0), 55_000)
+        val trip = t.finish()!!
+        assertEquals(1.0, trip.distanceKm, 0.01)
+        assertEquals(1, trip.stops)
     }
 
     @Test fun nextRideAfterLongStopIsANewTrip() {
         val t = TripRecorder()
         t.onReading(r(40, 100, 1.0), 0)
         t.onReading(r(40, 101, 2.0), 5_000)
-        val first = t.onReading(r(0, 101, 2.0), 5_000 + TripRecorder.OFF_LIMIT_MS)
+        val first = t.onReading(r(0, 101, 2.0), 5_000 + TripRecorder.OFF_LIMIT_MS + 1)
         assertEquals(1.0, first!!.distanceKm, 0.01)
         assertTrue(t.justStarted)
     }
@@ -84,7 +86,7 @@ class TripRecorderTest {
         }
         // Survives a restart part-way.
         t.active = TripRecorder.Active.decode(t.active!!.encode())
-        val trip = t.finishIfIdle(now + TripRecorder.OFF_LIMIT_MS)!!
+        val trip = t.finishIfIdle(now + TripRecorder.OFF_LIMIT_MS + 1)!!
         assertEquals(100, trip.maxEngineC)
         assertEquals(70, trip.avgEngineC)
         // Saved before engine temperature was added.
@@ -95,7 +97,7 @@ class TripRecorderTest {
     @Test fun noEngineTemperature() {
         val t = TripRecorder()
         t.onReading(r(40, 100, 1.0), 0)
-        val trip = t.finishIfIdle(TripRecorder.OFF_LIMIT_MS)!!
+        val trip = t.finishIfIdle(TripRecorder.OFF_LIMIT_MS + 1)!!
         assertNull(trip.maxEngineC)
         assertNull(trip.avgEngineC)
     }

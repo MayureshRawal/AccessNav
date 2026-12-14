@@ -52,7 +52,7 @@ object TripLog {
         dashLost = false
         changed()
         val id = recorder.active?.start ?: return
-        AppLog.d("Trips", "Bike off")
+        AppLog.d("Trips", "Key off / engine off (electricals & BT off · 1 min window)")
         RouteRecorder.update(ctx, id, null, keyOn = false, routeOpen = RouteWatch.isOpen(ctx))
     }
 
@@ -96,13 +96,18 @@ object TripLog {
         val stopsBefore = recorder.active?.stops?.size ?: 0
         // Fast-forwarded in Zuki Sim, readings land further apart in ride time.
         val maxStep = (TripRecorder.MAX_STEP_MS * maxOf(1.0, Clock.speed / 5)).toLong()
+        val prevLastAt = recorder.active?.lastAt
         recorder.onReading(d, now, routeOpen, here, gapWasRiding, maxStep)?.let { save(ctx, it) }
         if (recorder.justStarted) {
-            AppLog.d("Trips", "Ride started at ODO ${d.odoKm}")
+            AppLog.d("Trips", "Engine / key on — Ride started at ODO ${d.odoKm}")
             if (prefs.tripPlaces) Places.locate(ctx) { lat, lng -> main.post { recorder.setStartPlace(lat, lng); persist(ctx) } }
-        } else if ((recorder.active?.stops?.size ?: 0) > stopsBefore) {
+        } else if (wasOff && prevLastAt != null) {
+            val gapSec = ((now - prevLastAt) / 1000).coerceAtLeast(0)
+            AppLog.d("Trips", "Engine / key on after ${gapSec}s key-off — continuing same ride")
+        }
+        if (!recorder.justStarted && (recorder.active?.stops?.size ?: 0) > stopsBefore) {
             val s = recorder.active!!.stops.last()
-            AppLog.d("Trips", "Stop of ${s.seconds / 60} min added to the ride")
+            AppLog.d("Trips", "Key-off pause of ${s.seconds}s logged in ride")
         }
         // Also picks the route back up after the app was restarted mid-ride.
         val id = recorder.active?.start
@@ -123,7 +128,7 @@ object TripLog {
         if (recorder.active == null) return
         if (Prefs(ctx).tripPlaces) Places.locate(ctx) { lat, lng -> main.post { recorder.setEndPlace(lat, lng); persist(ctx) } }
         main.removeCallbacks(idleCheck)
-        main.postDelayed(idleCheck, Clock.scaled(60_000L))
+        main.postDelayed(idleCheck, Clock.scaled(10_000L))
     }
 
     /** A Maps route opened or closed: that changes when a parked ride ends. */
@@ -225,7 +230,7 @@ object TripLog {
         AppLog.d("Trips", "End Ride undone")
         persist(ctx)
         main.removeCallbacks(idleCheck)
-        if (!keyOn) main.postDelayed(idleCheck, Clock.scaled(60_000L))
+        if (!keyOn) main.postDelayed(idleCheck, Clock.scaled(10_000L))
         changed()
     }
 
@@ -240,9 +245,9 @@ object TripLog {
         }
         persist(ctx)
         if (had && recorder.active == null) changed()
-        // Check again in a minute while the key stays off.
+        // Check again every 10s while the key stays off (1 min timeout).
         main.removeCallbacks(idleCheck)
-        if (recorder.active != null) main.postDelayed(idleCheck, Clock.scaled(60_000L))
+        if (recorder.active != null) main.postDelayed(idleCheck, Clock.scaled(10_000L))
     }
 
     private fun restore(ctx: Context) {
@@ -259,16 +264,23 @@ object TripLog {
     }
 
     /** Saves a finished ride; false if it was too short to keep. */
-    private fun save(ctx: Context, trip: Trip): Boolean {
+    private fun save(ctx: Context, rawTrip: Trip): Boolean {
         val prefs = Prefs(ctx)
-        if (RouteRecorder.recordingId == trip.id) RouteRecorder.stop()
-        val minKm = if (prefs.skipShortTrips) SHORT_RIDE_KM else 0.1
+        if (RouteRecorder.recordingId == rawTrip.id) RouteRecorder.stop()
+        val pts = RouteStore.points(ctx, rawTrip)
+        val trip = rawTrip.copy(
+            startLat = rawTrip.startLat ?: pts.firstOrNull()?.lat,
+            startLng = rawTrip.startLng ?: pts.firstOrNull()?.lng,
+            endLat = rawTrip.endLat ?: pts.lastOrNull()?.lat,
+            endLng = rawTrip.endLng ?: pts.lastOrNull()?.lng,
+        )
+        val minKm = if (prefs.skipShortTrips) SHORT_RIDE_KM else 0.0
         if (trip.distanceKm < minKm) {
             AppLog.d("Trips", "Ride of ${trip.distanceKm} km not saved (too short)")
             RouteStore.delete(ctx, trip.id)
             return false
         }
-        AppLog.d("Trips", "Ride saved: ${trip.distanceKm} km, top ${trip.topSpeedKmh} km/h")
+        AppLog.d("Trips", "Ride saved: ${trip.distanceKm} km, ${pts.size} route pts, top ${trip.topSpeedKmh} km/h")
         val app = ctx.applicationContext
         TripStore.add(app, trip)
         com.th4rv4.zukinav.backup.Backup.afterTrip(app)

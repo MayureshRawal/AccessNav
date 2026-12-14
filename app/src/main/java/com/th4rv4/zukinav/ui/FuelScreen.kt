@@ -70,12 +70,8 @@ class FuelScreen(host: MainActivity) : Screen(host) {
         "No refills yet. They show up when the fuel bars go up while the app is connected, or add one below.",
         13f, Palette.MUTED,
     ).apply { setPadding(ui.dp(4), 0, ui.dp(4), 0) }
-    private val petrolOnly = ui.text("Fuel tracking is for petrol models. This bike reports battery charge instead.", 14f, Palette.MUTED)
 
     private val changed: () -> Unit = { render() }
-
-    /** Hidden on electric models. */
-    private val petrolViews = ArrayList<View>()
 
     override val view: View
 
@@ -127,7 +123,6 @@ class FuelScreen(host: MainActivity) : Screen(host) {
         refillCard = ui.listCard(refillList)
         view = host.page(
             header,
-            petrolOnly,
             hero,
             stats,
             chartCard,
@@ -140,7 +135,6 @@ class FuelScreen(host: MainActivity) : Screen(host) {
             settingsCard(),
             note,
         )
-        listOf(hero, stats, chartCard, barsCard).forEach { petrolViews += it }
     }
 
     override fun onShow() {
@@ -153,10 +147,6 @@ class FuelScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun render() {
-        val spec = FuelStore.spec(host)
-        petrolOnly.visibility = if (spec == null) View.VISIBLE else View.GONE
-        petrolViews.forEach { it.visibility = if (spec == null) View.GONE else View.VISIBLE }
-
         val state = FuelStore.state(host)
         val maxBars = FuelStore.maxBars(host)
         val mileage = FuelBook.mileage(state.refills)
@@ -177,7 +167,7 @@ class FuelScreen(host: MainActivity) : Screen(host) {
         lastTank.text = FuelFormat.kmpl(mileage.last)
         cost.text = mileage.costPerKm?.let { String.format(Locale.US, "₹%.1f", it) } ?: "--"
         chart.set(mileage.perTank.takeLast(8))
-        chartCard.visibility = if (spec != null && mileage.perTank.isNotEmpty()) View.VISIBLE else View.GONE
+        chartCard.visibility = if (mileage.perTank.isNotEmpty()) View.VISIBLE else View.GONE
 
         segCells[0].reserve = FuelBook.reserveLit(bars)
         // The E bar is blinking on the dash: say so in words under the strip.
@@ -288,7 +278,7 @@ class FuelScreen(host: MainActivity) : Screen(host) {
 
     companion object {
         const val ACCURACY_NOTE =
-            "Zuki Nav works out mileage and range from the fuel bars and the ODO, not from a fuel sensor, so the " +
+            "Access Nav works out mileage and range from the 5 fuel bars (5.3 L tank) and the ODO, not from a fuel sensor, so the " +
                 "numbers are rough at first: the first tank is an estimate from the tank size.\n\n" +
                 "Range is learned from the moment each bar drops, which the app only sees while it is connected. " +
                 "Rides without the app still count towards km/l (the ODO keeps counting) but not towards range, and " +

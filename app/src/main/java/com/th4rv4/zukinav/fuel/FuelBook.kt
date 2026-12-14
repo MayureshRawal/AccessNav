@@ -73,7 +73,7 @@ data class Mileage(
  */
 object FuelBook {
 
-    const val MAX_BARS = 6
+    const val MAX_BARS = 5
 
     /** Whether strip piece [segment] (1..[MAX_BARS], piece 1 being the E bar) is lit steadily while the gauge shows [bars]. */
     fun segmentLit(bars: Int?, segment: Int): Boolean = bars != null && segment in 1..bars
@@ -91,23 +91,10 @@ object FuelBook {
     private const val MAX_BAR_KM = 400
 
     /**
-     * Model defaults. Tank sizes are Suzuki's; reserves are the amount left
-     * when the last bar blinks, as listed in published specs. All can be
-     * changed in Settings > Fuel. Electric models return null.
+     * Suzuki Access 125 ABS Ride Connect (non-TFT): 5.3 L fuel tank, ~1.0 L
+     * reserve when the E bar blinks, 50 km/l baseline. Overridable in Settings > Fuel.
      */
-    fun specFor(modelName: String): FuelSpec? {
-        val n = modelName.lowercase()
-        return when {
-            n.contains("e-access") -> null
-            n.contains("v-strom") -> FuelSpec(12.0, 2.4, 35.0)
-            n.contains("250") -> FuelSpec(12.0, 2.0, 35.0)
-            n.contains("gixxer") -> FuelSpec(12.0, 2.4, 45.0)
-            n.contains("burgman") -> FuelSpec(5.5, 1.0, 50.0)
-            n.contains("avenis") -> FuelSpec(5.2, 1.0, 50.0)
-            n.contains("access") -> FuelSpec(5.3, 1.0, 50.0)
-            else -> FuelSpec(12.0, 2.0, 40.0)
-        }
-    }
+    fun specFor(modelName: String): FuelSpec? = FuelSpec(5.3, 1.0, 50.0)
 
     /**
      * Feeds one reading from the dash. Returns the new state and, when the

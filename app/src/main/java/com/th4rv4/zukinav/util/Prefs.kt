@@ -206,19 +206,19 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(K_TRIPS, true)
         set(v) = sp.edit().putBoolean(K_TRIPS, v).apply()
 
-    /** Don't save rides under half a kilometre (moving the bike around). */
+    /** Don't save rides under half a kilometre (default false so every ride logs). */
     var skipShortTrips: Boolean
-        get() = sp.getBoolean(K_TRIPS_SHORT, true)
+        get() = sp.getBoolean(K_TRIPS_SHORT, false)
         set(v) = sp.edit().putBoolean(K_TRIPS_SHORT, v).apply()
 
     /** Note where each ride starts and ends (needs location). */
     var tripPlaces: Boolean
-        get() = sp.getBoolean(K_TRIPS_PLACES, false)
+        get() = sp.getBoolean(K_TRIPS_PLACES, true)
         set(v) = sp.edit().putBoolean(K_TRIPS_PLACES, v).apply()
 
-    /** Record each ride's GPS route (needs location, allowed all the time). */
+    /** Record each ride's GPS route (default true so route map attaches automatically). */
     var recordRoute: Boolean
-        get() = sp.getBoolean(K_TRIPS_ROUTE, false)
+        get() = sp.getBoolean(K_TRIPS_ROUTE, true)
         set(v) = sp.edit().putBoolean(K_TRIPS_ROUTE, v).apply()
 
     /** How the trip map colours the route: [ROUTE_SPEED], [ROUTE_ENGINE] or [ROUTE_PLAIN]. */

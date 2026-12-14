@@ -21,11 +21,11 @@ import com.th4rv4.zukinav.util.Prefs
 import java.util.Locale
 
 /**
- * 2×2 home screen widget: fuel range (or battery on e-ACCESS), the gauge,
- * ODO and a dot that turns green while the bike is connected.
+ * 2×2 home screen widget: Access 125 ABS fuel range, the 5-bar gauge,
+ * ODO and a dot that turns green while the scooter is connected.
  *
  * It never refreshes on a timer. The app pushes an update when something it
- * shows has actually changed, so it costs nothing while the bike is parked.
+ * shows has actually changed, so it costs nothing while the scooter is parked.
  */
 class RangeWidget : AppWidgetProvider() {
 
@@ -62,27 +62,22 @@ class RangeWidget : AppWidgetProvider() {
             val data = DashService.liveBike ?: prefs.lastBike
             val connected = DashService.linkState == ClusterLink.State.READY
             val bars = data?.fuelBars
-            val battery = if (bars == null) data?.batteryPercent else null
             val range = if (bars != null) data?.let { FuelStore.range(ctx, it.odoKm) } else null
             val colors = Colors.of(ctx, prefs.theme)
 
-            val value = when {
-                battery != null -> battery.toString()
-                range != null -> range.km.toString()
-                else -> "--"
-            }
-            val unit = if (battery != null) "%" else "km"
+            val value = range?.km?.toString() ?: "--"
+            val unit = "km"
             val odo = data?.let { "ODO " + String.format(Locale.US, "%,d", it.odoKm) } ?: "ODO --"
-            val key = listOf(value, unit, odo, bars, battery, connected, colors.bg).joinToString("|")
+            val key = listOf(value, unit, odo, bars, connected, colors.bg).joinToString("|")
             if (key == last) return
             last = key
 
-            val low = (bars != null && bars <= 1) || (battery != null && battery <= 15)
+            val low = bars != null && bars <= 1
             val fill = if (low) colors.warn else colors.ok
             fun build(): RemoteViews {
                 val v = RemoteViews(ctx.packageName, R.layout.widget_range)
                 v.setInt(R.id.widget_bg, "setColorFilter", colors.bg)
-                v.setImageViewResource(R.id.widget_icon, if (battery != null) R.drawable.ic_battery else R.drawable.ic_fuel)
+                v.setImageViewResource(R.id.widget_icon, R.drawable.ic_fuel)
                 v.setInt(R.id.widget_icon, "setColorFilter", if (data == null) colors.muted else fill)
                 v.setInt(R.id.widget_dot, "setColorFilter", if (connected) colors.ok else colors.track)
                 v.setTextViewText(R.id.widget_value, value)
@@ -92,17 +87,15 @@ class RangeWidget : AppWidgetProvider() {
                 v.setTextViewText(R.id.widget_odo, odo)
                 v.setTextColor(R.id.widget_odo, colors.muted)
                 val maxBars = FuelStore.maxBars(ctx)
-                // Battery models have no bars; the percentage says it all.
-                v.setViewVisibility(R.id.widget_bars, if (battery != null) android.view.View.GONE else android.view.View.VISIBLE)
+                v.setViewVisibility(R.id.widget_bars, android.view.View.VISIBLE)
                 BARS.forEachIndexed { i, id ->
                     v.setViewVisibility(id, if (i < maxBars) android.view.View.VISIBLE else android.view.View.GONE)
                     v.setInt(id, "setColorFilter", if (bars != null && i < bars) fill else colors.track)
                 }
                 val label = when {
-                    battery != null -> "Battery $battery percent"
                     range != null -> "Range about ${range.km} kilometres"
                     else -> "Range not known yet"
-                } + ", $odo, " + if (connected) "bike connected" else "bike not connected"
+                } + ", $odo, " + if (connected) "scooter connected" else "scooter not connected"
                 v.setContentDescription(R.id.widget_root, label)
 
                 val open = Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)

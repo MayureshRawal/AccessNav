@@ -23,12 +23,12 @@ class BikeDataTest {
         assertNull(BikeData.parse(SuzukiFrames.hello("Mom", true)))
     }
 
-    @Test fun electricBattery() {
+    @Test fun fuelBarsRangeUpToFive() {
         val f = bytes(sf250)
-        f[24] = (64 + 54).toByte()
+        f[24] = '6'.code.toByte()
         f[28] = SuzukiFrames.checksum(f, SuzukiFrames.Checksum.SUM)
-        assertEquals(54, BikeData.parse(f)!!.batteryPercent)
         assertNull(BikeData.parse(f)!!.fuelBars)
+        assertNull(BikeData.parse(f)!!.batteryPercent)
     }
 
     @Test fun engineTemperature() {
