@@ -856,14 +856,14 @@ class DashTestScreen(host: MainActivity) : Screen(host) {
         val (label, isStatus, byteIdx) = PROBE_SLOTS[probeSlotPick]
         val previewModel = ClusterModels.fromBleName(prefs.clusterName)
         val sample = if (isStatus) {
-            SuzukiFrames.statusSlotProbe(byteIdx, value, previewModel.checksum, previewModel.status)
+            SuzukiFrames.statusSlotProbe(byteIdx, value, previewModel.checksum, previewModel.statusLayout)
         } else {
             SuzukiFrames.navigationSlotProbe(current, byteIdx, value, previewModel.checksum)
         }
         probeHexText.text = "$label = 0x%02X (%d):\n%s".format(value, value, SuzukiFrames.hex(sample))
         val ok = DashService.testSecretRawFrame { m ->
             if (isStatus) {
-                SuzukiFrames.statusSlotProbe(byteIdx, value, m.checksum, m.status)
+                SuzukiFrames.statusSlotProbe(byteIdx, value, m.checksum, m.statusLayout)
             } else {
                 SuzukiFrames.navigationSlotProbe(current, byteIdx, value, m.checksum)
             }
