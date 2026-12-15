@@ -43,7 +43,7 @@ class FuelAndPixelTest {
             trafficIntervals = emptyList(),
             fuelState = FuelState(gaugeBars = 5),
             spec = accessSpec,
-            mileage = Mileage(average = 45.0, last = 45.0, perTank = listOf(45.0)),
+            mileage = Mileage(average = 45.0, last = 45.0, perTank = listOf(45.0), costPerKm = null),
             odoKm = 5000,
         )
         assertTrue(noTraffic.checkpoints.size >= 3)
@@ -62,7 +62,7 @@ class FuelAndPixelTest {
             trafficIntervals = listOf(TrafficInterval(0, 30, TrafficSpeed.TRAFFIC_JAM)),
             fuelState = FuelState(gaugeBars = 5),
             spec = accessSpec,
-            mileage = Mileage(average = 45.0, last = 45.0, perTank = listOf(45.0)),
+            mileage = Mileage(average = 45.0, last = 45.0, perTank = listOf(45.0), costPerKm = null),
             odoKm = 5000,
         )
         assertTrue(heavyTraffic.expectedLitresUsed > noTraffic.expectedLitresUsed)
@@ -80,7 +80,7 @@ class FuelAndPixelTest {
             trafficIntervals = emptyList(),
             fuelState = FuelState(gaugeBars = 2),
             spec = accessSpec,
-            mileage = Mileage(null, null, emptyList()),
+            mileage = Mileage(null, null, emptyList(), null),
             odoKm = 1200,
         )
         assertEquals(0.0, plan.dropToTwoKm!!, 0.001)
@@ -97,7 +97,7 @@ class FuelAndPixelTest {
             trafficIntervals = emptyList(),
             fuelState = FuelState(gaugeBars = null),
             spec = accessSpec,
-            mileage = Mileage(null, null, emptyList()),
+            mileage = Mileage(null, null, emptyList(), null),
             odoKm = 1200,
         )
         assertNull(plan.startBars)
