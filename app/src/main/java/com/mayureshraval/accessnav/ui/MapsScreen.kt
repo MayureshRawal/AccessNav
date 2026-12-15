@@ -53,6 +53,7 @@ import com.mayureshraval.accessnav.media.MusicControl
 import com.mayureshraval.accessnav.nav.MapsNavListener
 import com.mayureshraval.accessnav.nav.NavRepository
 import com.mayureshraval.accessnav.nav.NavSnapshot
+import com.mayureshraval.accessnav.nav.NearbySearchLogic
 import com.mayureshraval.accessnav.nav.OsrmRouter
 import com.mayureshraval.accessnav.nav.RouteNavigator
 import com.mayureshraval.accessnav.nav.RouteTrafficLogic
@@ -2673,44 +2674,119 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun querySuggestions(query: String, origin: GeoPoint?): List<SearchSuggestion> {
         val effOrigin = origin ?: run {
             seedInitialLocation()
-            currentPos
+            rawGpsPos ?: currentPos
         }
         val qLower = query.lowercase(Locale.US)
         val isLocationQuery = qLower.startsWith("my") || qLower.startsWith("your") || qLower.contains("loc") || qLower.contains("park")
         val prefix = if (isLocationQuery) quickLocationSuggestions() else emptyList()
 
+        // Run Google Places + 0-API Overpass nearby POI search in parallel so local stores ("DMart") never get crowded out by distant famous branches.
         val k = apiKey
-        val placesItems = if (k.isNotEmpty()) fetchPlacesAutocomplete(query, effOrigin, k) else emptyList()
-        val combined = ArrayList<SearchSuggestion>(placesItems)
+        var placesItems: List<SearchSuggestion> = emptyList()
+        var osmItems: List<SearchSuggestion> = emptyList()
+        val placesThread = if (k.isNotEmpty()) {
+            Thread {
+                val distRanked = if (effOrigin != null) fetchPlacesTextSearch(query, effOrigin, k) else emptyList()
+                placesItems = if (distRanked.isNotEmpty()) distRanked else fetchPlacesAutocomplete(query, effOrigin, k)
+            }.also { it.start() }
+        } else {
+            null
+        }
+        val osmThread = if (effOrigin != null && query.length >= 2) {
+            Thread { osmItems = fetchOverpassNearbyPois(query, effOrigin) }.also { it.start() }
+        } else {
+            null
+        }
+        placesThread?.let { runCatching { it.join(3_200L) } }
+        osmThread?.let { runCatching { it.join(3_200L) } }
 
-        if (combined.size < 4) {
+        val toRanked: (SearchSuggestion) -> NearbySearchLogic.RankedItem<SearchSuggestion> = { s ->
+            NearbySearchLogic.RankedItem(s.title, s.subtitle, s.point?.latitude, s.point?.longitude, s.distanceMeters, s)
+        }
+        var merged = NearbySearchLogic.mergeAndSortClosestFirst(
+            placesItems.map(toRanked),
+            osmItems.map(toRanked),
+        ).map { it.payload }
+
+        if (merged.size < 3) {
             val nomItems = fetchNominatimSuggestions(query, effOrigin)
-            nomItems.forEach { n ->
-                val dup = combined.any { it.title.equals(n.title, ignoreCase = true) && it.subtitle.equals(n.subtitle, ignoreCase = true) }
-                if (!dup) combined += n
-            }
+            merged = NearbySearchLogic.mergeAndSortClosestFirst(
+                merged.map(toRanked),
+                nomItems.map(toRanked),
+            ).map { it.payload }
         }
-        if (combined.isEmpty()) {
-            combined += fetchGeocoderSuggestions(query, effOrigin)
+        if (merged.isEmpty()) {
+            merged = fetchGeocoderSuggestions(query, effOrigin)
         }
-
-        val sortedClosestFirst = combined.sortedWith(
-            compareBy<SearchSuggestion> { it.distanceMeters ?: Int.MAX_VALUE }
-                .thenBy { it.title.lowercase(Locale.US) },
-        )
-        return (prefix + sortedClosestFirst).take(6)
+        return (prefix + merged).take(6)
     }
 
-    /** Zero-API nearby POI search via OpenStreetMap Nominatim biased within ~50 km around [origin], sorted closest-first. */
+    /** Zero-API nearby POI finder via OpenStreetMap Overpass around [origin] (25 km radius, closest-first). */
+    private fun fetchOverpassNearbyPois(query: String, origin: GeoPoint): List<SearchSuggestion> {
+        val pattern = NearbySearchLogic.buildOsmNameRegex(query)
+        if (pattern.isEmpty()) return emptyList()
+        val ql = String.format(
+            Locale.US,
+            "[out:json][timeout:4];(node[\"name\"~\"%s\",i](around:25000,%.5f,%.5f);way[\"name\"~\"%s\",i](around:25000,%.5f,%.5f);node[\"brand\"~\"%s\",i](around:25000,%.5f,%.5f);way[\"brand\"~\"%s\",i](around:25000,%.5f,%.5f););out center 12;",
+            pattern, origin.latitude, origin.longitude,
+            pattern, origin.latitude, origin.longitude,
+            pattern, origin.latitude, origin.longitude,
+            pattern, origin.latitude, origin.longitude,
+        )
+        val endpoints = listOf(
+            "https://overpass-api.de/api/interpreter",
+            "https://overpass.kumi.systems/api/interpreter",
+        )
+        for (ep in endpoints) {
+            try {
+                val conn = (URL(ep).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 2_400
+                    readTimeout = 2_800
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+                    setRequestProperty("User-Agent", "MayureshAccessNav/1.0")
+                }
+                val body = "data=" + URLEncoder.encode(ql, "UTF-8")
+                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                if (conn.responseCode !in 200..299) continue
+                val els = JSONObject(conn.inputStream.bufferedReader().use { it.readText() }).optJSONArray("elements") ?: continue
+                val out = ArrayList<SearchSuggestion>(els.length())
+                for (i in 0 until els.length()) {
+                    val el = els.optJSONObject(i) ?: continue
+                    val center = el.optJSONObject("center")
+                    val lat = if (el.has("lat")) el.optDouble("lat", Double.NaN) else center?.optDouble("lat", Double.NaN) ?: Double.NaN
+                    val lon = if (el.has("lon")) el.optDouble("lon", Double.NaN) else center?.optDouble("lon", Double.NaN) ?: Double.NaN
+                    if (lat.isNaN() || lon.isNaN()) continue
+                    val tags = el.optJSONObject("tags") ?: continue
+                    val title = tags.optString("name").trim().ifBlank { tags.optString("brand").trim() }
+                    if (title.isBlank()) continue
+                    val sub = listOfNotNull(
+                        tags.optString("addr:street").trim().takeIf { it.isNotEmpty() },
+                        tags.optString("addr:suburb").trim().takeIf { it.isNotEmpty() } ?: tags.optString("addr:city").trim().takeIf { it.isNotEmpty() },
+                        tags.optString("shop").trim().takeIf { it.isNotEmpty() } ?: tags.optString("amenity").trim().takeIf { it.isNotEmpty() },
+                    ).distinct().joinToString(", ")
+                    val pt = GeoPoint(lat, lon)
+                    val distM = distanceMeters(origin, pt).toInt()
+                    out += SearchSuggestion(title, sub, null, pt, distM)
+                }
+                return out.sortedBy { it.distanceMeters ?: Int.MAX_VALUE }
+            } catch (_: Exception) {
+            }
+        }
+        return emptyList()
+    }
+
+    /** Zero-API nearby POI search via OpenStreetMap Nominatim strictly biased within ~25 km around [origin], sorted closest-first. */
     private fun fetchNominatimSuggestions(query: String, origin: GeoPoint?): List<SearchSuggestion> {
         return try {
             val q = URLEncoder.encode(query, "UTF-8")
             val biasParam = if (origin != null) {
-                val latPad = 0.45 // ~50 km
-                val lonPad = 0.48
+                val latPad = 0.23 // ~25 km
+                val lonPad = 0.25
                 String.format(
                     Locale.US,
-                    "&viewbox=%.4f,%.4f,%.4f,%.4f&bounded=0",
+                    "&viewbox=%.4f,%.4f,%.4f,%.4f&bounded=1",
                     origin.longitude - lonPad,
                     origin.latitude + latPad,
                     origin.longitude + lonPad,
@@ -2721,8 +2797,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             }
             val url = URL("https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&countrycodes=in&limit=8&q=$q$biasParam")
             val conn = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 2_500
-                readTimeout = 2_500
+                connectTimeout = 2_400
+                readTimeout = 2_400
                 setRequestProperty("User-Agent", "MayureshAccessNav/1.0")
             }
             if (conn.responseCode !in 200..299) return emptyList()
@@ -2834,7 +2910,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun fetchMinimalSuggestions(query: String) {
         val gen = ++minSuggestGen
         if (currentPos == null) seedInitialLocation()
-        val origin = currentPos
+        val origin = rawGpsPos ?: currentPos
         Thread {
             val items = querySuggestions(query, origin)
             host.runOnUiThread {
@@ -3117,7 +3193,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun fetchSuggestions(query: String) {
         val gen = ++suggestGen
-        val origin = currentPos
+        if (currentPos == null) seedInitialLocation()
+        val origin = rawGpsPos ?: currentPos
         Thread {
             val items = querySuggestions(query, origin)
             host.runOnUiThread {
@@ -3188,6 +3265,74 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }.start()
     }
 
+    /** Google Places API v1 Text Search ranked strictly by shortest distance (`rankPreference: DISTANCE`). */
+    private fun fetchPlacesTextSearch(query: String, origin: GeoPoint, key: String): List<SearchSuggestion> {
+        var curKey = key.trim()
+        val maxAttempts = prefs.mapsApiKeys.size.coerceAtLeast(1)
+        for (attempt in 0 until maxAttempts) {
+            if (curKey.isEmpty()) return emptyList()
+            try {
+                val body = JSONObject().apply {
+                    put("textQuery", query)
+                    put("rankPreference", "DISTANCE")
+                    put("maxResultCount", 6)
+                    put("languageCode", "en")
+                    put("regionCode", "IN")
+                    put(
+                        "locationBias",
+                        JSONObject().put(
+                            "circle",
+                            JSONObject()
+                                .put("center", JSONObject().put("latitude", origin.latitude).put("longitude", origin.longitude))
+                                .put("radius", 15_000.0),
+                        ),
+                    )
+                }
+                val url = URL("https://places.googleapis.com/v1/places:searchText")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 3_500
+                    readTimeout = 3_500
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    setRequestProperty("X-Goog-Api-Key", curKey)
+                    setRequestProperty("X-Goog-FieldMask", "places.id,places.displayName,places.formattedAddress,places.location")
+                }
+                conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
+                    if (ApiKeyPool.isRateLimitOrQuotaError(code, err)) {
+                        curKey = rotateKeyAndNotify(curKey, "Places Text HTTP $code") ?: return emptyList()
+                        continue
+                    }
+                    return emptyList()
+                }
+                val text = conn.inputStream.bufferedReader().use { it.readText() }
+                val arr = JSONObject(text).optJSONArray("places") ?: return emptyList()
+                val out = ArrayList<SearchSuggestion>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val pl = arr.optJSONObject(i) ?: continue
+                    val pid = pl.optString("id").takeIf { it.isNotBlank() }
+                    val title = pl.optJSONObject("displayName")?.optString("text").orEmpty().trim()
+                    if (title.isBlank()) continue
+                    val formatted = pl.optString("formattedAddress").orEmpty().trim()
+                    val loc = pl.optJSONObject("location") ?: continue
+                    val lat = loc.optDouble("latitude", Double.NaN)
+                    val lng = loc.optDouble("longitude", Double.NaN)
+                    if (lat.isNaN() || lng.isNaN()) continue
+                    val pt = GeoPoint(lat, lng)
+                    val distM = distanceMeters(origin, pt).toInt()
+                    out += SearchSuggestion(title, formatted, pid, pt, distM)
+                }
+                return out.sortedBy { it.distanceMeters ?: Int.MAX_VALUE }
+            } catch (_: Exception) {
+                return emptyList()
+            }
+        }
+        return emptyList()
+    }
+
     private fun fetchPlacesAutocomplete(query: String, origin: GeoPoint?, key: String): List<SearchSuggestion> {
         var curKey = key.trim()
         val maxAttempts = prefs.mapsApiKeys.size.coerceAtLeast(1)
@@ -3205,7 +3350,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                                 "circle",
                                 JSONObject()
                                     .put("center", JSONObject().put("latitude", origin.latitude).put("longitude", origin.longitude))
-                                    .put("radius", 50_000.0),
+                                    .put("radius", 15_000.0),
                             ),
                         )
                         put("origin", JSONObject().put("latitude", origin.latitude).put("longitude", origin.longitude))
@@ -3313,26 +3458,24 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun resolveSearchQuery(query: String, origin: GeoPoint?): ResolvedPlace? {
         val effOrigin = origin ?: run {
             seedInitialLocation()
-            currentPos
+            rawGpsPos ?: currentPos
         }
-        val k = apiKey
-        if (k.isNotEmpty()) {
-            val topSuggestion = fetchPlacesAutocomplete(query, effOrigin, k).firstOrNull()
-            val topId = topSuggestion?.placeId
-            if (!topId.isNullOrBlank()) {
-                resolvePlaceDetails(topId)?.let { details ->
-                    val cleanTitle = topSuggestion.title.ifBlank { details.title.ifBlank { query } }
+        // Check closest local match across Google Text Search (DISTANCE), Places Autocomplete, & 0-API Overpass simultaneously.
+        val closest = querySuggestions(query, effOrigin).firstOrNull { !it.isYourLocationAction }
+        if (closest != null) {
+            if (closest.point != null) {
+                val qText = if (closest.subtitle.isNotBlank()) "${closest.title}, ${closest.subtitle}" else closest.title
+                return ResolvedPlace(closest.point, closest.title, qText, closest.placeId)
+            }
+            if (!closest.placeId.isNullOrBlank()) {
+                resolvePlaceDetails(closest.placeId)?.let { details ->
+                    val cleanTitle = closest.title.ifBlank { details.title.ifBlank { query } }
                     return details.copy(
                         title = cleanTitle,
                         queryText = details.queryText.ifBlank { cleanTitle },
                     )
                 }
             }
-        }
-        val nearestNom = fetchNominatimSuggestions(query, effOrigin).firstOrNull { it.point != null }
-        if (nearestNom?.point != null) {
-            val qText = if (nearestNom.subtitle.isNotBlank()) "${nearestNom.title}, ${nearestNom.subtitle}" else nearestNom.title
-            return ResolvedPlace(nearestNom.point, nearestNom.title, qText, null)
         }
         return resolveGeocoderPlace(query)
     }
