@@ -234,4 +234,207 @@ object PixelArtDash {
         }
         return if (out.isEmpty()) listOf(safeBase) else out
     }
+
+    /**
+     * Formats an elapsed stopwatch duration (ms) cleanly into Suzuki's 3 Nav fields
+     * (`4` chars turn, `6` chars ETA, `4` chars remaining) avoiding spaces where digits fit.
+     */
+    fun formatStopwatchTriptych(elapsedMs: Long, lapCount: Int = 0): AsciiTriptych {
+        val clamped = elapsedMs.coerceAtLeast(0L)
+        val totalTenths = clamped / 100L
+        val centis = ((clamped % 1000L) / 10L).toInt()
+        val totalSecs = (clamped / 1000L).toInt()
+        val mins = (totalSecs / 60).coerceAtMost(99)
+        val secs = totalSecs % 60
+        val left4 = if (lapCount > 0) {
+            "LAP${lapCount.coerceAtMost(9)}"
+        } else {
+            "SW${totalTenths.coerceAtMost(99).toString().padStart(2, '0')}"
+        }
+        val mid6 = String.format(java.util.Locale.US, "%02d%02d%02d", mins, secs, centis)
+        val right4 = String.format(java.util.Locale.US, "%04d", totalSecs.coerceAtMost(9999))
+        return AsciiTriptych(left4, mid6, right4)
+    }
+
+    /** Formats a 20-char ASCII stopwatch line for Hello `'6'` or Call `'2'` screens. */
+    fun formatStopwatchBanner20(elapsedMs: Long, running: Boolean, lapCount: Int = 0): String {
+        val clamped = elapsedMs.coerceAtLeast(0L)
+        val totalSecs = (clamped / 1000L).toInt()
+        val mins = (totalSecs / 60).coerceAtMost(999)
+        val secs = totalSecs % 60
+        val tenths = ((clamped % 1000L) / 100L).toInt()
+        val stateTag = if (running) "RUN" else "PAUS"
+        val lapTag = if (lapCount > 0) " L${lapCount.coerceAtMost(99)}" else ""
+        val raw = String.format(java.util.Locale.US, "SW %02d:%02d.%d %s%s", mins, secs, tenths, stateTag, lapTag)
+        return raw.padEnd(20, ' ').take(20)
+    }
+
+    data class AsciiAnimPreset(
+        val id: String,
+        val name: String,
+        val badge: String,
+        val frames4_6_4: List<AsciiTriptych>,
+        val frames20: List<String>,
+    )
+
+    val ANIMATIONS: List<AsciiAnimPreset> = listOf(
+        AsciiAnimPreset(
+            id = "scanner",
+            name = "Scanner",
+            badge = "↔",
+            frames4_6_4 = listOf(
+                AsciiTriptych("=---", "------", "----"),
+                AsciiTriptych("-=--", "------", "----"),
+                AsciiTriptych("--=-", "------", "----"),
+                AsciiTriptych("---=", "------", "----"),
+                AsciiTriptych("----", "=-----", "----"),
+                AsciiTriptych("----", "-=----", "----"),
+                AsciiTriptych("----", "--=---", "----"),
+                AsciiTriptych("----", "---=--", "----"),
+                AsciiTriptych("----", "----=-", "----"),
+                AsciiTriptych("----", "-----=", "----"),
+                AsciiTriptych("----", "------", "=---"),
+                AsciiTriptych("----", "------", "-=--"),
+                AsciiTriptych("----", "------", "--=-"),
+                AsciiTriptych("----", "------", "---="),
+                AsciiTriptych("----", "------", "--=-"),
+                AsciiTriptych("----", "------", "-=--"),
+                AsciiTriptych("----", "------", "=---"),
+                AsciiTriptych("----", "-----=", "----"),
+                AsciiTriptych("----", "----=-", "----"),
+                AsciiTriptych("----", "---=--", "----"),
+                AsciiTriptych("----", "--=---", "----"),
+                AsciiTriptych("----", "-=----", "----"),
+                AsciiTriptych("----", "=-----", "----"),
+                AsciiTriptych("---=", "------", "----"),
+                AsciiTriptych("--=-", "------", "----"),
+                AsciiTriptych("-=--", "------", "----"),
+            ),
+            frames20 = (0..18).plus(17 downTo 1).map { pos ->
+                buildString(20) {
+                    for (i in 0 until 20) append(if (i == pos || i == pos + 1) '=' else '-')
+                }
+            },
+        ),
+        AsciiAnimPreset(
+            id = "pacman",
+            name = "Pac-Dash",
+            badge = "🟡",
+            frames4_6_4 = listOf(
+                AsciiTriptych("C...", "OOOOOO", "OOOO"),
+                AsciiTriptych("-C..", "OOOOOO", "OOOO"),
+                AsciiTriptych("--c.", "OOOOOO", "OOOO"),
+                AsciiTriptych("---C", ".OOOOO", "OOOO"),
+                AsciiTriptych("----", "-cOOOO", "OOOO"),
+                AsciiTriptych("----", "--COOO", "OOOO"),
+                AsciiTriptych("----", "---cOO", "OOOO"),
+                AsciiTriptych("----", "----CO", "OOOO"),
+                AsciiTriptych("----", "-----c", "OOOO"),
+                AsciiTriptych("----", "------", "COOO"),
+                AsciiTriptych("----", "------", "-cOO"),
+                AsciiTriptych("----", "------", "--CO"),
+                AsciiTriptych("----", "------", "---C"),
+            ),
+            frames20 = (0..18).map { pos ->
+                val chomp = if (pos % 2 == 0) 'C' else 'c'
+                buildString(20) {
+                    for (i in 0 until 20) {
+                        append(
+                            when {
+                                i < pos -> '-'
+                                i == pos -> chomp
+                                else -> 'o'
+                            },
+                        )
+                    }
+                }
+            },
+        ),
+        AsciiAnimPreset(
+            id = "propeller",
+            name = "Propeller",
+            badge = "🌀",
+            frames4_6_4 = listOf(
+                AsciiTriptych("|--|", "SPIN01", "|--|"),
+                AsciiTriptych("/--/", "SPIN02", "/--/"),
+                AsciiTriptych("----", "SPIN03", "----"),
+                AsciiTriptych("\\--\\", "SPIN04", "\\--\\"),
+            ),
+            frames20 = listOf(
+                "| ACCESS 125 ABS  | ",
+                "/ ACCESS 125 ABS  / ",
+                "- ACCESS 125 ABS  - ",
+                "\\ ACCESS 125 ABS  \\ ",
+            ),
+        ),
+        AsciiAnimPreset(
+            id = "pulse",
+            name = "Heartbeat",
+            badge = "💓",
+            frames4_6_4 = listOf(
+                AsciiTriptych("____", "______", "____"),
+                AsciiTriptych("_/\\_", "______", "____"),
+                AsciiTriptych("____", "_/\\___", "____"),
+                AsciiTriptych("____", "___/\\_", "____"),
+                AsciiTriptych("____", "______", "_/\\_"),
+                AsciiTriptych("____", "______", "__/\\"),
+            ),
+            frames20 = listOf(
+                "____________________",
+                "__/\\________________",
+                "_____/\\_____________",
+                "_________/\\_________",
+                "_____________/\\_____",
+                "_________________/\\_",
+            ),
+        ),
+        AsciiAnimPreset(
+            id = "equalizer",
+            name = "Equalizer",
+            badge = "🎵",
+            frames4_6_4 = listOf(
+                AsciiTriptych(".:|:", "::|::.", ":|:."),
+                AsciiTriptych(":|::", ".::|::", "|::."),
+                AsciiTriptych("|::.", "::.:|:", ".:|:"),
+                AsciiTriptych(".::|", "|:.:|.", "::|."),
+            ),
+            frames20 = listOf(
+                ".:|:..:|:..:|:..:|:.",
+                ":|::.:|::.:|::.:|::.",
+                "|::..|::..|::..|::..",
+                ".:|:..:|::.:|::..:|:",
+            ),
+        ),
+        AsciiAnimPreset(
+            id = "rocket",
+            name = "Launch",
+            badge = "🚀",
+            frames4_6_4 = listOf(
+                AsciiTriptych("CNT3", "READY.", "0003"),
+                AsciiTriptych("CNT2", "SET...", "0002"),
+                AsciiTriptych("CNT1", "IGNIT.", "0001"),
+                AsciiTriptych(">>>>", "ACCESS", "125!"),
+                AsciiTriptych("GO>>", ">>>GO>", ">>>>"),
+                AsciiTriptych(">>>>", "MAX>>>", "RPM>"),
+            ),
+            frames20 = listOf(
+                "COUNTDOWN: 3...     ",
+                "COUNTDOWN: 2...     ",
+                "COUNTDOWN: 1...     ",
+                ">>> LAUNCH ACCESS >>",
+                "  >>>> RIDE SAFE >>>",
+                ">>>>> RIDE SAFE >>>>",
+            ),
+        ),
+    )
+
+    /** Smoothly rotates a banner message across a 20-char LCD window. */
+    fun tickerFrame20(text: String, step: Int): String {
+        val clean = text.trim().ifEmpty { "ACCESS 125 ABS READY" }
+        val padded = "$clean   ***   "
+        if (padded.length <= 20) return padded.padEnd(20, ' ').take(20)
+        val start = ((step % padded.length) + padded.length) % padded.length
+        val doubled = padded + padded
+        return doubled.substring(start, start + 20)
+    }
 }

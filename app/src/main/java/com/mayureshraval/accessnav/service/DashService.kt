@@ -1288,6 +1288,47 @@ class DashService : Service(), ClusterLink.Listener {
             }
             return true
         }
+
+        /** Sends a 20-char Hello `'6'` banner frame cleanly for [durationMs] without call/SMS popups. */
+        fun testHelloBanner(text: String, durationMs: Long = 15_000L): Boolean {
+            val s = instance ?: return false
+            if (NavRepository.current != null) return false
+            val line = text.take(20)
+            s.main.post {
+                s.testFrame = { m -> SuzukiFrames.hello(line, firstPairing = false, mode = m.checksum) }
+                s.testUntil = System.currentTimeMillis() + durationMs
+                s.wake()
+                AppLog.d("Dash", "Testing hello banner \"$line\"")
+            }
+            return true
+        }
+
+        /** Sends a custom raw checksummed 30-byte protocol frame (for Secret Dash Prober). */
+        fun testSecretRawFrame(
+            durationMs: Long = 8_000L,
+            frameBuilder: (ClusterModel) -> ByteArray,
+        ): Boolean {
+            val s = instance ?: return false
+            if (NavRepository.current != null) return false
+            s.main.post {
+                s.testFrame = frameBuilder
+                s.testUntil = System.currentTimeMillis() + durationMs
+                s.wake()
+                val preview = frameBuilder(ClusterModels.fromBleName(s.link.deviceName ?: s.prefs.clusterName))
+                AppLog.d("Dash", "Secret probe frame -> ${SuzukiFrames.hex(preview)}")
+            }
+            return true
+        }
+
+        /** Cancels any active Dash Test animation / stopwatch frame immediately. */
+        fun stopDashTestFrame() {
+            val s = instance ?: return
+            s.main.post {
+                s.testFrame = null
+                s.testUntil = 0L
+                s.wake()
+            }
+        }
     }
 }
 

@@ -109,19 +109,192 @@ class Prefs(context: Context) {
         get() = sp.getFloat(K_SCOOTER_VOLTS, 0f)
         set(v) = sp.edit().putFloat(K_SCOOTER_VOLTS, v).apply()
 
-    /** Personal Google Maps API / Demo key saved only on this device (never baked into APKs or backups). */
+    /**
+     * Active Google Maps API key saved only on this device (never baked into APKs or backups).
+     * Automatically stays in sync with [mapsApiKeys] so adding or rotating keys works everywhere.
+     */
     var mapsApiKey: String
-        get() = sp.getString(K_MAPS_API_KEY, "") ?: ""
-        set(v) = sp.edit().putString(K_MAPS_API_KEY, v.trim()).apply()
+        get() {
+            val keys = mapsApiKeys
+            if (keys.isEmpty()) return ""
+            val idx = mapsActiveKeyIndex.coerceIn(0, keys.lastIndex)
+            val chosen = keys[idx]
+            if (!isMapsKeyExhaustedToday(chosen)) return chosen
+            val nextIdx = keys.indexOfFirst { !isMapsKeyExhaustedToday(it) }
+            return if (nextIdx >= 0) {
+                sp.edit().putInt(K_MAPS_API_KEY_INDEX, nextIdx).putString(K_MAPS_API_KEY, keys[nextIdx]).apply()
+                keys[nextIdx]
+            } else {
+                chosen
+            }
+        }
+        set(v) {
+            val clean = v.trim()
+            if (clean.isEmpty()) {
+                clearAllMapsApiKeys()
+                return
+            }
+            val current = mapsApiKeys.toMutableList()
+            val existingIdx = current.indexOf(clean)
+            val idx = if (existingIdx >= 0) {
+                existingIdx
+            } else {
+                current.add(clean)
+                current.lastIndex
+            }
+            saveMapsKeyPool(current, idx)
+        }
 
-    /** Soft daily cap on Google Maps SDK / Routes API uses to protect the free tier. */
+    /** Ordered list of all personal Google Maps API keys stored on this device. */
+    var mapsApiKeys: List<String>
+        get() {
+            val stored = sp.getString(K_MAPS_API_KEYS, null)
+            val parsed = stored?.let { ApiKeyPool.parseKeys(it) }.orEmpty()
+            if (parsed.isNotEmpty()) return parsed
+            val legacy = sp.getString(K_MAPS_API_KEY, "")?.trim().orEmpty()
+            return if (legacy.isNotEmpty()) listOf(legacy) else emptyList()
+        }
+        set(v) {
+            val clean = v.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            if (clean.isEmpty()) {
+                clearAllMapsApiKeys()
+            } else {
+                val idx = mapsActiveKeyIndex.coerceIn(0, clean.lastIndex)
+                saveMapsKeyPool(clean, idx)
+            }
+        }
+
+    var mapsActiveKeyIndex: Int
+        get() = sp.getInt(K_MAPS_API_KEY_INDEX, 0).coerceAtLeast(0)
+        set(v) {
+            val keys = mapsApiKeys
+            if (keys.isEmpty()) return
+            val clamped = v.coerceIn(0, keys.lastIndex)
+            sp.edit()
+                .putInt(K_MAPS_API_KEY_INDEX, clamped)
+                .putString(K_MAPS_API_KEY, keys[clamped])
+                .apply()
+        }
+
+    private fun saveMapsKeyPool(keys: List<String>, activeIndex: Int) {
+        val clamped = if (keys.isEmpty()) 0 else activeIndex.coerceIn(0, keys.lastIndex)
+        sp.edit()
+            .putString(K_MAPS_API_KEYS, keys.joinToString("\n"))
+            .putInt(K_MAPS_API_KEY_INDEX, clamped)
+            .putString(K_MAPS_API_KEY, keys.getOrElse(clamped) { "" })
+            .apply()
+    }
+
+    fun clearAllMapsApiKeys() {
+        sp.edit()
+            .putString(K_MAPS_API_KEYS, "")
+            .putInt(K_MAPS_API_KEY_INDEX, 0)
+            .putString(K_MAPS_API_KEY, "")
+            .putString(K_MAPS_KEY_EXHAUSTED, "")
+            .apply()
+    }
+
+    fun addMapsApiKeys(rawText: String): Int {
+        val incoming = ApiKeyPool.parseKeys(rawText)
+        if (incoming.isEmpty()) return 0
+        val merged = (mapsApiKeys + incoming).distinct()
+        val addedCount = merged.size - mapsApiKeys.size
+        val idx = if (mapsApiKeys.isEmpty()) 0 else mapsActiveKeyIndex.coerceIn(0, merged.lastIndex)
+        saveMapsKeyPool(merged, idx)
+        return addedCount
+    }
+
+    fun removeMapsApiKeyAt(index: Int) {
+        val keys = mapsApiKeys.toMutableList()
+        if (index !in keys.indices) return
+        keys.removeAt(index)
+        if (keys.isEmpty()) {
+            clearAllMapsApiKeys()
+        } else {
+            val nextIdx = mapsActiveKeyIndex.coerceIn(0, keys.lastIndex)
+            saveMapsKeyPool(keys, nextIdx)
+        }
+    }
+
+    fun exhaustedKeysToday(today: String = java.time.LocalDate.now().toString()): Set<String> {
+        val raw = sp.getString(K_MAPS_KEY_EXHAUSTED, "") ?: ""
+        if (raw.isBlank()) return emptySet()
+        return try {
+            val obj = org.json.JSONObject(raw)
+            if (obj.optString("date") != today) return emptySet()
+            val arr = obj.optJSONArray("keys") ?: return emptySet()
+            buildSet {
+                for (i in 0 until arr.length()) {
+                    arr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+                }
+            }
+        } catch (_: Exception) {
+            emptySet()
+        }
+    }
+
+    fun isMapsKeyExhaustedToday(key: String, today: String = java.time.LocalDate.now().toString()): Boolean =
+        key in exhaustedKeysToday(today)
+
+    fun resetExhaustedKeysToday() {
+        sp.edit().putString(K_MAPS_KEY_EXHAUSTED, "").apply()
+    }
+
+    fun allMapsKeysExhaustedToday(today: String = java.time.LocalDate.now().toString()): Boolean {
+        val keys = mapsApiKeys
+        if (keys.isEmpty()) return false
+        val ex = exhaustedKeysToday(today)
+        return keys.all { it in ex }
+    }
+
+    /**
+     * Marks [key] exhausted for today (due to HTTP 429, OverQuotaMapError, or daily cap)
+     * and rotates immediately to the next ready key in [mapsApiKeys].
+     */
+    fun rotateMapsKeyOnExhaustion(
+        key: String,
+        today: String = java.time.LocalDate.now().toString(),
+    ): ApiKeyPool.RotationResult {
+        val keys = mapsApiKeys
+        val exhausted = (exhaustedKeysToday(today) + key).filter { it.isNotBlank() }.toSet()
+        val obj = org.json.JSONObject()
+            .put("date", today)
+            .put("keys", org.json.JSONArray(exhausted.toList()))
+        val res = ApiKeyPool.findNextAvailable(keys, key, exhausted)
+        val ed = sp.edit().putString(K_MAPS_KEY_EXHAUSTED, obj.toString())
+        if (!res.allExhausted && res.nextKey != null) {
+            ed.putInt(K_MAPS_API_KEY_INDEX, res.nextIndex)
+            ed.putString(K_MAPS_API_KEY, res.nextKey)
+        }
+        ed.apply()
+        return res
+    }
+
+    /**
+     * Per-key manual soft daily limit (`0` = Off / only rotate automatically on server 429 or quota error).
+     */
     var mapsDailyLimit: Int
-        get() = sp.getInt(K_MAPS_DAILY_LIMIT, 25).coerceIn(1, 500)
-        set(v) = sp.edit().putInt(K_MAPS_DAILY_LIMIT, v.coerceIn(1, 500)).apply()
+        get() = sp.getInt(K_MAPS_DAILY_LIMIT, 0).coerceIn(0, 500)
+        set(v) = sp.edit().putInt(K_MAPS_DAILY_LIMIT, v.coerceIn(0, 500)).apply()
 
-    /** How many Google Maps API uses (3D map loads + Routes calls) happened today. */
+    /** How many Google Maps API uses happened today across the current device. */
     fun mapsApiUsedToday(today: String = java.time.LocalDate.now().toString()): Int =
         if (sp.getString(K_MAPS_API_DATE, null) == today) sp.getInt(K_MAPS_API_COUNT, 0) else 0
+
+    /** True if the optional manual daily soft limit is set (> 0) and reached across all saved keys. */
+    fun isMapsManualLimitReached(today: String = java.time.LocalDate.now().toString()): Boolean {
+        val lim = mapsDailyLimit
+        if (lim <= 0) return false
+        val totalCap = lim * mapsApiKeys.size.coerceAtLeast(1)
+        return mapsApiUsedToday(today) >= totalCap
+    }
+
+    /** Human-readable quota summary for UI pills and settings. */
+    fun mapsQuotaBadge(today: String = java.time.LocalDate.now().toString()): String {
+        val used = mapsApiUsedToday(today)
+        val lim = mapsDailyLimit
+        return if (lim <= 0) "$used/∞ (429 auto)" else "$used/${lim * mapsApiKeys.size.coerceAtLeast(1)}"
+    }
 
     /** Increments today's Google Maps API counter and returns the new total. */
     fun recordMapsApiUse(today: String = java.time.LocalDate.now().toString()): Int {
@@ -515,6 +688,9 @@ class Prefs(context: Context) {
         private const val K_ENGINE_BAR_MODE = "engine_bar_mode"
         private const val K_SCOOTER_VOLTS = "scooter_battery_volts"
         const val K_MAPS_API_KEY = "maps_api_key"
+        const val K_MAPS_API_KEYS = "maps_api_keys"
+        const val K_MAPS_API_KEY_INDEX = "maps_api_key_index"
+        const val K_MAPS_KEY_EXHAUSTED = "maps_key_exhausted"
         private const val K_MAPS_DAILY_LIMIT = "maps_daily_limit"
         private const val K_MAPS_API_DATE = "maps_api_date"
         private const val K_MAPS_API_COUNT = "maps_api_count"

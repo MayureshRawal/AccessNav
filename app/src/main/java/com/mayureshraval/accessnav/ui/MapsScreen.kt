@@ -61,6 +61,7 @@ import com.mayureshraval.accessnav.protocol.ClusterIcon
 import com.mayureshraval.accessnav.protocol.SuzukiFrames
 import com.mayureshraval.accessnav.service.DashService
 import com.mayureshraval.accessnav.trips.Parking
+import com.mayureshraval.accessnav.util.ApiKeyPool
 import com.mayureshraval.accessnav.util.Prefs
 import org.json.JSONArray
 import org.json.JSONObject
@@ -1460,22 +1461,25 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun askQuotaDialog() {
         val used = prefs.mapsApiUsedToday()
         val limit = prefs.mapsDailyLimit
-        val over = used >= limit
-        val keyHint = if (!hasApiKey) "\n\n(No Google Maps API key set on this device yet — add it in Settings › Dash or tap Set Key.)" else ""
+        val over = prefs.isMapsManualLimitReached() || prefs.allMapsKeysExhaustedToday()
+        val totalKeys = prefs.mapsApiKeys.size
+        val activeIdx = (prefs.mapsApiKeys.indexOf(apiKey).takeIf { it >= 0 } ?: 0) + 1
+        val quotaLine = if (limit <= 0) "Today's count: $used uses · 429 Auto-Switch ON" else "Today's count: $used / ${limit * totalKeys.coerceAtLeast(1)} ($totalKeys key(s))"
+        val keyHint = if (!hasApiKey) "\n\n(No Google Maps API key set on this device yet — add key(s) in Settings › Dash or tap Add Key.)" else "\nActive key: #$activeIdx/$totalKeys (${ApiKeyPool.maskKey(apiKey)})"
         val msg = buildString {
-            append("Loading the Full 3D Rider Map uses your daily Google Maps API limit.\n\n")
-            append("Today's count: $used / $limit API uses\n")
-            append("• Minimal HUD: 0 API uses (live turn-by-turn icons, instruction & ETA from Maps notification)\n")
-            append("• Full 3D API Map: 1 use per load + 1 per route search")
-            if (over) append("\n\nDaily limit reached ($used/$limit). Recommend staying in Minimal HUD.")
+            append("Loading the Full 3D Rider Map uses Google Maps API quota.\n\n")
+            append("$quotaLine\n")
+            append("• Minimal HUD: Direct 0-API OSRM directions or Maps notification sync\n")
+            append("• Full 3D API Map: Auto-rotates across your keys if any returns HTTP 429 / quota limit")
+            if (over) append("\n\nDaily/429 quota reached for all keys. Recommend staying in Minimal HUD.")
             append(keyHint)
         }
         val b = AlertDialog.Builder(host, host.dialogTheme)
-            .setTitle(if (over) "Daily API Limit Reached ($used/$limit)" else "Maps View · Quota Guard")
+            .setTitle(if (over) "API Quota Reached (${prefs.mapsQuotaBadge()})" else "Maps View · Multi-Key Guard")
             .setMessage(msg)
             .setPositiveButton("Minimal HUD (0 API)") { _, _ -> switchToMinimal() }
-            .setNeutralButton(if (hasApiKey) "Set Limit" else "Set API Key") { _, _ ->
-                if (hasApiKey) askDailyLimitDialog() else askApiKeyDialog()
+            .setNeutralButton(if (hasApiKey) "Add Key / Limit" else "Add API Key") { _, _ ->
+                if (hasApiKey) askApiKeyDialog() else askApiKeyDialog()
             }
         if (hasApiKey) {
             b.setNegativeButton(if (over) "Use 3D Anyway" else "Use 3D API Map") { _, _ -> enter3dMode() }
@@ -1488,10 +1492,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             AlertDialog.Builder(host, host.dialogTheme)
                 .setTitle("Google Maps 3D Setup")
                 .setMessage(
-                    "Paste your personal Google Maps API / Demo Key on this device to unlock the 3D Map & Routes view.\n\n" +
-                        "The key stays strictly inside your phone (never baked into APKs or backups).",
+                    "Paste one or more personal Google Maps API keys on this device to unlock 3D Map & auto-switch on 429 limits.\n\n" +
+                        "Keys stay strictly inside your phone (never baked into APKs or backups).",
                 )
-                .setPositiveButton("Set API Key") { _, _ -> askApiKeyDialog() }
+                .setPositiveButton("Add API Key(s)") { _, _ -> askApiKeyDialog() }
                 .setNeutralButton("Stay Minimal", null)
                 .setNegativeButton("Open Google Maps") { _, _ -> host.launchExternalGoogleMaps() }
                 .show()
@@ -1501,26 +1505,30 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun askApiKeyDialog() {
+        val totalKeys = prefs.mapsApiKeys.size
         val input = EditText(ui.ctx).apply {
-            hint = "AIza..."
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setSingleLine(true)
+            hint = "Add AIza... key(s), one per line"
+            setSingleLine(false)
+            maxLines = 3
             setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12))
         }
         AlertDialog.Builder(host, host.dialogTheme)
-            .setTitle("Set Google Maps API Key")
-            .setMessage("Stored only locally on this device (Settings › Dash › Google Maps API Key).")
+            .setTitle("Google Maps API Pool ($totalKeys key(s))")
+            .setMessage("Add another key for automatic 429/quota failover, or manage full list in Settings › Dash.")
             .setView(input)
-            .setPositiveButton("Save") { _, _ ->
-                prefs.mapsApiKey = input.text.toString().trim()
-                resetWebView()
-                refreshMinimal()
-                if (hasApiKey) {
-                    host.toast("API key saved locally")
-                    askQuotaDialog()
-                } else if (mode == Mode.API_3D) {
-                    switchToMinimal()
+            .setPositiveButton("Add Key(s)") { _, _ ->
+                val raw = input.text.toString().trim()
+                if (raw.isNotEmpty()) {
+                    val added = prefs.addMapsApiKeys(raw)
+                    resetWebView()
+                    refreshMinimal()
+                    refresh3dHud()
+                    host.toast(if (added > 0) "Added $added key(s) · Pool: ${prefs.mapsApiKeys.size}" else "Key already saved")
+                    if (hasApiKey) askQuotaDialog()
                 }
+            }
+            .setNeutralButton("Daily Limit (${if (prefs.mapsDailyLimit == 0) "429 Auto" else prefs.mapsDailyLimit})") { _, _ ->
+                askDailyLimitDialog()
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -1546,15 +1554,49 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12))
         }
         AlertDialog.Builder(host, host.dialogTheme)
-            .setTitle("Daily Google Maps API Limit")
-            .setMessage("Soft daily limit for 3D Map loads + Route searches (today: ${prefs.mapsApiUsedToday()} used; Demo Key caps free at 100/day).")
+            .setTitle("Manual Daily Limit (Optional)")
+            .setMessage("Per-key soft limit/day. Set 0 to disable manual cap and auto-switch keys only on server 429 / quota errors (today: ${prefs.mapsQuotaBadge()}).")
             .setView(input)
             .setPositiveButton("Save") { _, _ ->
                 input.text.toString().toIntOrNull()?.let { prefs.mapsDailyLimit = it }
                 refreshMinimal()
+                refresh3dHud()
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    private fun recordMapsApiUseWithRotation(): Int {
+        val used = prefs.recordMapsApiUse()
+        val perKeyLimit = prefs.mapsDailyLimit
+        if (perKeyLimit > 0 && prefs.mapsApiKeys.size > 1 && used % perKeyLimit == 0) {
+            val active = apiKey
+            if (active.isNotEmpty()) {
+                rotateKeyAndNotify(active, "Daily cap ($perKeyLimit)")
+            }
+        }
+        return used
+    }
+
+    private fun rotateKeyAndNotify(failedKey: String, reason: String): String? {
+        val res = prefs.rotateMapsKeyOnExhaustion(failedKey)
+        host.runOnUiThread {
+            if (!res.allExhausted && res.nextKey != null) {
+                host.toast("$reason · Switched to API Key #${res.nextIndex + 1}/${prefs.mapsApiKeys.size} (${ApiKeyPool.maskKey(res.nextKey)})")
+                if (mode == Mode.API_3D && loadedWithKey == failedKey) {
+                    loadedWithKey = ""
+                    mapAuthError = false
+                    routeStatusNote = null
+                    resetWebView()
+                    ensureWebMapCreated()
+                }
+                refreshMinimal()
+                refresh3dHud()
+            } else {
+                host.toast("$reason · All ${prefs.mapsApiKeys.size} API key(s) exhausted for today")
+            }
+        }
+        return if (!res.allExhausted) res.nextKey else null
     }
 
     private fun switchToMinimal() {
@@ -1578,7 +1620,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         resume3dMap()
         refresh3dHud()
         if (createdFresh) {
-            host.toast("3D API Map · Today ${prefs.mapsApiUsedToday()}/${prefs.mapsDailyLimit} uses")
+            host.toast("3D API Map · Quota ${prefs.mapsQuotaBadge()}")
         }
     }
 
@@ -1594,7 +1636,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         if (!apiUseCountedForWebView) {
             apiUseCountedForWebView = true
-            prefs.recordMapsApiUse()
+            recordMapsApiUseWithRotation()
         }
         loadedWithKey = currentKey
         seedInitialLocation()
@@ -1623,6 +1665,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     if ((isError && text.contains("Google Maps", ignoreCase = true)) ||
                         text.contains("MapError", ignoreCase = false)
                     ) {
+                        if (ApiKeyPool.isRateLimitOrQuotaError(429, text)) {
+                            val nextKey = rotateKeyAndNotify(loadedWithKey.ifEmpty { apiKey }, "Maps JS OverQuota")
+                            if (nextKey != null) return true
+                        }
                         val friendly = parseGoogleMapsConsoleError(text)
                         host.runOnUiThread {
                             mapAuthError = true
@@ -1712,6 +1758,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
         @JavascriptInterface
         fun onMapError(msg: String) {
+            if (ApiKeyPool.isRateLimitOrQuotaError(429, msg) || msg.contains("limit", ignoreCase = true)) {
+                val nextKey = rotateKeyAndNotify(loadedWithKey.ifEmpty { apiKey }, "Map Auth/Quota Error")
+                if (nextKey != null) return
+            }
             host.runOnUiThread {
                 mapAuthError = true
                 if (routeStatusNote.isNullOrBlank()) {
@@ -1939,14 +1989,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             "Open Google Maps (${travelModeIcon(tMode)} ${travelModeShortLabel(tMode)})"
         }
 
-        val used = prefs.mapsApiUsedToday()
-        val limit = prefs.mapsDailyLimit
+        val badge = prefs.mapsQuotaBadge()
         minQuotaStatus.text = if (hasApiKey) {
-            "Google Maps syncs turns, ETA & voice via Notification Access (0 API). 3D Map computes its own route via Routes API ($used/$limit today)."
+            "Minimal HUD routes via 0-API OSRM or Google Maps notifications. 3D Map uses Routes API ($badge · Key ${prefs.mapsApiKeys.indexOf(apiKey).let { if (it >= 0) it + 1 else 1 }}/${prefs.mapsApiKeys.size} · auto-rotates on 429)."
         } else {
-            "Minimal HUD needs 0 API keys. Add your key in Settings › Dash (on-device only) to unlock 3D API Map."
+            "Minimal HUD needs 0 API keys. Add key(s) in Settings › Dash (on-device only) to unlock 3D API Map."
         }
-        minSwitch3dBtn.text = if (hasApiKey) "3D API Map ($used/$limit)" else "3D Map Setup"
+        minSwitch3dBtn.text = if (hasApiKey) "3D API Map ($badge)" else "3D Map Setup"
         minMusicStrip.view.visibility = if (prefs.showMusicBar) View.VISIBLE else View.GONE
         refreshFuelUi()
         updateSearchBarsState()
@@ -2490,11 +2539,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val gen = ++searchGen
         Thread {
             val resolved = geocodeAndroidOnly(hint)
-                ?: if (!isRoadOnly && prefs.mapsApiUsedToday() < prefs.mapsDailyLimit) geocodeDestination(hint) else null
+                ?: if (!isRoadOnly && !prefs.isMapsManualLimitReached()) geocodeDestination(hint) else null
             if (resolved == null) return@Thread
             if (isRoadOnly && distanceMeters(origin, resolved.first) > 25_000.0) return@Thread
-            val routes = if (prefs.mapsApiUsedToday() < prefs.mapsDailyLimit) {
-                prefs.recordMapsApiUse()
+            val routes = if (!prefs.isMapsManualLimitReached()) {
+                recordMapsApiUseWithRotation()
                 fetchRoutesApi(origin, resolved.first)
             } else {
                 emptyList()
@@ -2860,8 +2909,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 }
                 val routes = if (osrmRoutes.isNotEmpty()) {
                     osrmRoutes
-                } else if (hasApiKey && prefs.mapsApiUsedToday() < prefs.mapsDailyLimit) {
-                    prefs.recordMapsApiUse()
+                } else if (hasApiKey && !prefs.isMapsManualLimitReached()) {
+                    recordMapsApiUseWithRotation()
                     fetchRoutesApi(origin, target)
                 } else {
                     emptyList()
@@ -3038,58 +3087,72 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun fetchPlacesAutocomplete(query: String, origin: GeoPoint?, key: String): List<SearchSuggestion> {
-        return try {
-            val body = JSONObject().apply {
-                put("input", query)
-                put("languageCode", "en")
-                put("regionCode", "IN")
-                if (origin != null) {
-                    put(
-                        "locationBias",
-                        JSONObject().put(
-                            "circle",
-                            JSONObject()
-                                .put("center", JSONObject().put("latitude", origin.latitude).put("longitude", origin.longitude))
-                                .put("radius", 50_000.0),
-                        ),
-                    )
-                    put("origin", JSONObject().put("latitude", origin.latitude).put("longitude", origin.longitude))
+        var curKey = key.trim()
+        val maxAttempts = prefs.mapsApiKeys.size.coerceAtLeast(1)
+        for (attempt in 0 until maxAttempts) {
+            if (curKey.isEmpty()) return emptyList()
+            try {
+                val body = JSONObject().apply {
+                    put("input", query)
+                    put("languageCode", "en")
+                    put("regionCode", "IN")
+                    if (origin != null) {
+                        put(
+                            "locationBias",
+                            JSONObject().put(
+                                "circle",
+                                JSONObject()
+                                    .put("center", JSONObject().put("latitude", origin.latitude).put("longitude", origin.longitude))
+                                    .put("radius", 50_000.0),
+                            ),
+                        )
+                        put("origin", JSONObject().put("latitude", origin.latitude).put("longitude", origin.longitude))
+                    }
                 }
+                val url = URL("https://places.googleapis.com/v1/places:autocomplete")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 4_500
+                    readTimeout = 4_500
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    setRequestProperty("X-Goog-Api-Key", curKey)
+                    setRequestProperty(
+                        "X-Goog-FieldMask",
+                        "suggestions.placePrediction.placeId,suggestions.placePrediction.structuredFormat,suggestions.placePrediction.text,suggestions.placePrediction.distanceMeters",
+                    )
+                }
+                conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
+                    if (ApiKeyPool.isRateLimitOrQuotaError(code, err)) {
+                        curKey = rotateKeyAndNotify(curKey, "Places HTTP $code") ?: return emptyList()
+                        continue
+                    }
+                    return emptyList()
+                }
+                val text = conn.inputStream.bufferedReader().use { it.readText() }
+                val arr = JSONObject(text).optJSONArray("suggestions") ?: return emptyList()
+                val out = ArrayList<SearchSuggestion>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val pred = arr.optJSONObject(i)?.optJSONObject("placePrediction") ?: continue
+                    val pid = pred.optString("placeId")
+                    if (pid.isBlank()) continue
+                    val fmt = pred.optJSONObject("structuredFormat")
+                    val main = fmt?.optJSONObject("mainText")?.optString("text").orEmpty()
+                        .ifBlank { pred.optJSONObject("text")?.optString("text").orEmpty() }
+                    if (main.isBlank()) continue
+                    val sec = fmt?.optJSONObject("secondaryText")?.optString("text").orEmpty()
+                    val distM = pred.optInt("distanceMeters", -1).takeIf { it > 0 }
+                    out += SearchSuggestion(main, sec, pid, null, distM)
+                }
+                return out
+            } catch (_: Exception) {
+                return emptyList()
             }
-            val url = URL("https://places.googleapis.com/v1/places:autocomplete")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 4_500
-                readTimeout = 4_500
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                setRequestProperty("X-Goog-Api-Key", key)
-                setRequestProperty(
-                    "X-Goog-FieldMask",
-                    "suggestions.placePrediction.placeId,suggestions.placePrediction.structuredFormat,suggestions.placePrediction.text,suggestions.placePrediction.distanceMeters",
-                )
-            }
-            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-            if (conn.responseCode !in 200..299) return emptyList()
-            val text = conn.inputStream.bufferedReader().use { it.readText() }
-            val arr = JSONObject(text).optJSONArray("suggestions") ?: return emptyList()
-            val out = ArrayList<SearchSuggestion>(arr.length())
-            for (i in 0 until arr.length()) {
-                val pred = arr.optJSONObject(i)?.optJSONObject("placePrediction") ?: continue
-                val pid = pred.optString("placeId")
-                if (pid.isBlank()) continue
-                val fmt = pred.optJSONObject("structuredFormat")
-                val main = fmt?.optJSONObject("mainText")?.optString("text").orEmpty()
-                    .ifBlank { pred.optJSONObject("text")?.optString("text").orEmpty() }
-                if (main.isBlank()) continue
-                val sec = fmt?.optJSONObject("secondaryText")?.optString("text").orEmpty()
-                val distM = pred.optInt("distanceMeters", -1).takeIf { it > 0 }
-                out += SearchSuggestion(main, sec, pid, null, distM)
-            }
-            out
-        } catch (_: Exception) {
-            emptyList()
         }
+        return emptyList()
     }
 
     private data class ResolvedPlace(
@@ -3100,37 +3163,49 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     )
 
     private fun resolvePlaceDetails(placeId: String): ResolvedPlace? {
-        val k = apiKey
-        if (k.isEmpty()) return null
-        return try {
-            val encodedId = URLEncoder.encode(placeId, "UTF-8")
-            val url = URL("https://places.googleapis.com/v1/places/$encodedId?languageCode=en")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 5_000
-                readTimeout = 5_000
-                setRequestProperty("X-Goog-Api-Key", k)
-                setRequestProperty("X-Goog-FieldMask", "location,displayName,formattedAddress")
+        var curKey = apiKey
+        val maxAttempts = prefs.mapsApiKeys.size.coerceAtLeast(1)
+        for (attempt in 0 until maxAttempts) {
+            if (curKey.isEmpty()) return null
+            try {
+                val encodedId = URLEncoder.encode(placeId, "UTF-8")
+                val url = URL("https://places.googleapis.com/v1/places/$encodedId?languageCode=en")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 5_000
+                    readTimeout = 5_000
+                    setRequestProperty("X-Goog-Api-Key", curKey)
+                    setRequestProperty("X-Goog-FieldMask", "location,displayName,formattedAddress")
+                }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
+                    if (ApiKeyPool.isRateLimitOrQuotaError(code, err)) {
+                        curKey = rotateKeyAndNotify(curKey, "Place Details HTTP $code") ?: return null
+                        continue
+                    }
+                    return null
+                }
+                val obj = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                val loc = obj.optJSONObject("location") ?: return null
+                val lat = loc.optDouble("latitude", Double.NaN)
+                val lng = loc.optDouble("longitude", Double.NaN)
+                if (lat.isNaN() || lng.isNaN()) return null
+                val display = obj.optJSONObject("displayName")?.optString("text").orEmpty()
+                val formatted = obj.optString("formattedAddress").orEmpty()
+                val title = display.ifBlank { formatted }
+                val queryText = when {
+                    display.isNotBlank() && formatted.isNotBlank() && !formatted.startsWith(display, ignoreCase = true) ->
+                        "$display, $formatted"
+                    formatted.isNotBlank() -> formatted
+                    else -> display
+                }
+                return ResolvedPlace(GeoPoint(lat, lng), title, queryText, placeId)
+            } catch (_: Exception) {
+                return null
             }
-            if (conn.responseCode !in 200..299) return null
-            val obj = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-            val loc = obj.optJSONObject("location") ?: return null
-            val lat = loc.optDouble("latitude", Double.NaN)
-            val lng = loc.optDouble("longitude", Double.NaN)
-            if (lat.isNaN() || lng.isNaN()) return null
-            val display = obj.optJSONObject("displayName")?.optString("text").orEmpty()
-            val formatted = obj.optString("formattedAddress").orEmpty()
-            val title = display.ifBlank { formatted }
-            val queryText = when {
-                display.isNotBlank() && formatted.isNotBlank() && !formatted.startsWith(display, ignoreCase = true) ->
-                    "$display, $formatted"
-                formatted.isNotBlank() -> formatted
-                else -> display
-            }
-            ResolvedPlace(GeoPoint(lat, lng), title, queryText, placeId)
-        } catch (_: Exception) {
-            null
         }
+        return null
     }
 
     private fun resolveSearchQuery(query: String, origin: GeoPoint?): ResolvedPlace? {
@@ -3251,26 +3326,42 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun geocodeDestinationPlace(query: String): Triple<GeoPoint, String, String?>? {
         geocodeAndroidOnly(query)?.let { return Triple(it.first, it.second, null) }
-        val k = apiKey
-        if (k.isEmpty()) return null
-        // Fallback: Google Geocoding Web API (supported by Demo Key / Google Cloud key).
-        return try {
-            val q = URLEncoder.encode(query, "UTF-8")
-            val url = URL("https://maps.googleapis.com/maps/api/geocode/json?address=$q&language=en&key=$k")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 6_000
-                readTimeout = 6_000
+        var curKey = apiKey
+        val maxAttempts = prefs.mapsApiKeys.size.coerceAtLeast(1)
+        val q = URLEncoder.encode(query, "UTF-8")
+        for (attempt in 0 until maxAttempts) {
+            if (curKey.isEmpty()) return null
+            try {
+                val url = URL("https://maps.googleapis.com/maps/api/geocode/json?address=$q&language=en&key=$curKey")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 6_000
+                    readTimeout = 6_000
+                }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
+                    if (ApiKeyPool.isRateLimitOrQuotaError(code, err)) {
+                        curKey = rotateKeyAndNotify(curKey, "Geocode HTTP $code") ?: return null
+                        continue
+                    }
+                    return null
+                }
+                val bodyText = conn.inputStream.bufferedReader().use { it.readText() }
+                val root = JSONObject(bodyText)
+                if (root.optString("status").equals("OVER_QUERY_LIMIT", ignoreCase = true)) {
+                    curKey = rotateKeyAndNotify(curKey, "Geocode OVER_QUERY_LIMIT") ?: return null
+                    continue
+                }
+                val res = root.optJSONArray("results")?.optJSONObject(0) ?: return null
+                val loc = res.optJSONObject("geometry")?.optJSONObject("location") ?: return null
+                val name = res.optString("formatted_address").ifBlank { query }
+                val placeId = res.optString("place_id").takeIf { it.isNotBlank() }
+                return Triple(GeoPoint(loc.getDouble("lat"), loc.getDouble("lng")), name, placeId)
+            } catch (_: Exception) {
+                return null
             }
-            if (conn.responseCode !in 200..299) return null
-            val res = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-                .optJSONArray("results")?.optJSONObject(0) ?: return null
-            val loc = res.optJSONObject("geometry")?.optJSONObject("location") ?: return null
-            val name = res.optString("formatted_address").ifBlank { query }
-            val placeId = res.optString("place_id").takeIf { it.isNotBlank() }
-            Triple(GeoPoint(loc.getDouble("lat"), loc.getDouble("lng")), name, placeId)
-        } catch (_: Exception) {
-            null
         }
+        return null
     }
 
     private fun setDestination(
@@ -3319,16 +3410,18 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         refresh3dHud()
 
-        val used = prefs.recordMapsApiUse()
+        val overLimit = prefs.isMapsManualLimitReached()
+        recordMapsApiUseWithRotation()
         val estKmh = travelModeSpeedKmh(prefs.travelMode)
-        if (used > prefs.mapsDailyLimit) {
-            host.toast("Daily limit reached ($used/${prefs.mapsDailyLimit}) — showing direct estimate")
+        if (overLimit) {
+            val badge = prefs.mapsQuotaBadge()
+            host.toast("Daily limit reached ($badge) — showing direct estimate")
             val direct = listOf(origin, target)
             activeRoutePoints = direct
             val meters = distanceMeters(origin, target).toInt()
             routeDistanceM = meters
             routeDurationSec = ((meters / 1000.0) / estKmh * 3600.0).toInt().coerceAtLeast(60)
-            routeStatusNote = "Daily limit ($used/${prefs.mapsDailyLimit}) · Direct estimate"
+            routeStatusNote = "Daily limit ($badge) · Direct estimate"
             pushRouteToJs(direct, target, label, fitCamera = !keepNavState)
             if (navActive) updateInAppGuidance()
             saveActiveNavState()
@@ -3503,11 +3596,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
         val nowMs = System.currentTimeMillis()
         if (guidance.offRoute) {
-            if (nowMs - lastRerouteAtMs >= 15_000L && dest != null && prefs.mapsApiUsedToday() < prefs.mapsDailyLimit) {
+            if (nowMs - lastRerouteAtMs >= 15_000L && dest != null && !prefs.isMapsManualLimitReached()) {
                 lastRerouteAtMs = nowMs
                 setDestination(dest, label, keepNavState = true, placeId = destPlaceId, queryText = destQueryText)
             }
-        } else if (nowMs - lastAltCheckAtMs >= 240_000L && dest != null && hasApiKey && prefs.mapsApiUsedToday() < prefs.mapsDailyLimit) {
+        } else if (nowMs - lastAltCheckAtMs >= 240_000L && dest != null && hasApiKey && !prefs.isMapsManualLimitReached()) {
             lastAltCheckAtMs = nowMs
             checkAlternativesDuringNav(pos, dest)
         }
@@ -3545,7 +3638,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun checkAlternativesDuringNav(origin: GeoPoint, dest: GeoPoint) {
         val gen = searchGen
-        prefs.recordMapsApiUse()
+        recordMapsApiUseWithRotation()
         Thread {
             val freshRoutes = fetchRoutesApi(origin, dest)
             if (freshRoutes.size < 2) return@Thread
@@ -3740,8 +3833,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         syncBottomChrome()
         updateRightControlsTopMargin(isNav)
 
-        val used = prefs.mapsApiUsedToday()
-        val limit = prefs.mapsDailyLimit
+        val badge = prefs.mapsQuotaBadge()
         if (ext != null) {
             badgeText.text = "SYNCED · GMAPS"
             val etaClock = ext.eta?.format(clockFmt)
@@ -3759,7 +3851,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             return
         }
         if (dest == null) {
-            badgeText.text = if (DashService.liveBike != null) "$modeIcon CONNECTED · $modeBadge ($used/$limit)" else "$modeIcon $modeBadge ($used/$limit)"
+            badgeText.text = if (DashService.liveBike != null) "$modeIcon CONNECTED · $modeBadge ($badge)" else "$modeIcon $modeBadge ($badge)"
             etaTitle.text = if (mapAuthError) "Maps API Key Error" else (note ?: Parking.get(host)?.place?.let { "Near $it" } ?: "Ready (${travelModeShortLabel(tMode)})")
             peekSubText.text = if (mapAuthError) {
                 "Swipe up or tap to edit API key"
@@ -3783,8 +3875,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         badgeText.text = when {
             navActive && lastGuidance?.offRoute == true -> "REROUTING · $modeBadge"
             navActive -> "LIVE NAV · $modeIcon $modeUpper"
-            note == null -> "$modeIcon $modeUpper ($used/$limit)"
-            else -> "$modeIcon ROUTE ($used/$limit)"
+            note == null -> "$modeIcon $modeUpper ($badge)"
+            else -> "$modeIcon ROUTE ($badge)"
         }
         val secs = routeDurationSec
         val dist = routeDistanceM
@@ -4278,105 +4370,119 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         requestTraffic: Boolean,
         requestAlternatives: Boolean,
     ): List<ComputedRoute> {
-        return try {
-            val body = JSONObject().apply {
-                put("origin", latLngJson(origin))
-                put("destination", latLngJson(dest))
-                put("travelMode", mode)
-                if (mode == "DRIVE" || (mode == "TWO_WHEELER" && requestTraffic)) {
-                    put("routingPreference", "TRAFFIC_AWARE")
+        var curKey = key.trim().ifEmpty { apiKey }
+        val maxAttempts = prefs.mapsApiKeys.size.coerceAtLeast(1)
+        for (attempt in 0 until maxAttempts) {
+            if (curKey.isEmpty()) return emptyList()
+            try {
+                val body = JSONObject().apply {
+                    put("origin", latLngJson(origin))
+                    put("destination", latLngJson(dest))
+                    put("travelMode", mode)
+                    if (mode == "DRIVE" || (mode == "TWO_WHEELER" && requestTraffic)) {
+                        put("routingPreference", "TRAFFIC_AWARE")
+                    }
+                    put("computeAlternativeRoutes", requestAlternatives)
+                    if (requestTraffic) {
+                        put("extraComputations", JSONArray().put("TRAFFIC_ON_POLYLINE"))
+                    }
+                    put("languageCode", "en")
+                    put("units", "METRIC")
                 }
-                put("computeAlternativeRoutes", requestAlternatives)
-                if (requestTraffic) {
-                    put("extraComputations", JSONArray().put("TRAFFIC_ON_POLYLINE"))
+                val url = URL("https://routes.googleapis.com/directions/v2:computeRoutes")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 8_000
+                    readTimeout = 8_000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    setRequestProperty("X-Goog-Api-Key", curKey)
+                    setRequestProperty(
+                        "X-Goog-FieldMask",
+                        "routes.duration,routes.distanceMeters,routes.description,routes.polyline.encodedPolyline," +
+                            "routes.travelAdvisory.speedReadingIntervals," +
+                            "routes.legs.steps.distanceMeters,routes.legs.steps.staticDuration," +
+                            "routes.legs.steps.navigationInstruction,routes.legs.steps.startLocation," +
+                            "routes.legs.steps.endLocation,routes.legs.steps.polyline.encodedPolyline",
+                    )
                 }
-                put("languageCode", "en")
-                put("units", "METRIC")
-            }
-            val url = URL("https://routes.googleapis.com/directions/v2:computeRoutes")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 8_000
-                readTimeout = 8_000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                setRequestProperty("X-Goog-Api-Key", key)
-                setRequestProperty(
-                    "X-Goog-FieldMask",
-                    "routes.duration,routes.distanceMeters,routes.description,routes.polyline.encodedPolyline," +
-                        "routes.travelAdvisory.speedReadingIntervals," +
-                        "routes.legs.steps.distanceMeters,routes.legs.steps.staticDuration," +
-                        "routes.legs.steps.navigationInstruction,routes.legs.steps.startLocation," +
-                        "routes.legs.steps.endLocation,routes.legs.steps.polyline.encodedPolyline",
-                )
-            }
-            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-            if (conn.responseCode !in 200..299) return emptyList()
-            val text = conn.inputStream.bufferedReader().use { it.readText() }
-            val routes: JSONArray = JSONObject(text).optJSONArray("routes") ?: return emptyList()
-            val out = ArrayList<ComputedRoute>(routes.length())
-            for (rIdx in 0 until minOf(routes.length(), 3)) {
-                val r = routes.getJSONObject(rIdx)
-                val dist = r.optInt("distanceMeters", -1).takeIf { it >= 0 } ?: continue
-                val durStr = r.optString("duration", "")
-                val durSec = durStr.trimEnd('s').toDoubleOrNull()?.toInt() ?: continue
-                val desc = r.optString("description", "").trim()
-                val enc = r.optJSONObject("polyline")?.optString("encodedPolyline").orEmpty()
-                val pts = decodePolyline(enc)
-                if (pts.size < 2) continue
+                conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
+                    if (ApiKeyPool.isRateLimitOrQuotaError(code, err)) {
+                        curKey = rotateKeyAndNotify(curKey, "Routes HTTP $code") ?: return emptyList()
+                        continue
+                    }
+                    return emptyList()
+                }
+                val text = conn.inputStream.bufferedReader().use { it.readText() }
+                val routes: JSONArray = JSONObject(text).optJSONArray("routes") ?: return emptyList()
+                val out = ArrayList<ComputedRoute>(routes.length())
+                for (rIdx in 0 until minOf(routes.length(), 3)) {
+                    val r = routes.getJSONObject(rIdx)
+                    val dist = r.optInt("distanceMeters", -1).takeIf { it >= 0 } ?: continue
+                    val durStr = r.optString("duration", "")
+                    val durSec = durStr.trimEnd('s').toDoubleOrNull()?.toInt() ?: continue
+                    val desc = r.optString("description", "").trim()
+                    val enc = r.optJSONObject("polyline")?.optString("encodedPolyline").orEmpty()
+                    val pts = decodePolyline(enc)
+                    if (pts.size < 2) continue
 
-                val intervals = ArrayList<RouteTrafficLogic.TrafficInterval>()
-                val advisoryArr = r.optJSONObject("travelAdvisory")?.optJSONArray("speedReadingIntervals")
-                if (advisoryArr != null) {
-                    for (ivIdx in 0 until advisoryArr.length()) {
-                        val iv = advisoryArr.optJSONObject(ivIdx) ?: continue
-                        val startI = iv.optInt("startPolylinePointIndex", -1)
-                        val endI = iv.optInt("endPolylinePointIndex", -1)
-                        val spd = RouteTrafficLogic.parseTrafficSpeed(iv.optString("speed"))
-                        if (startI >= 0 && endI > startI && spd != RouteTrafficLogic.TrafficSpeed.NORMAL) {
-                            intervals += RouteTrafficLogic.TrafficInterval(startI, endI, spd)
+                    val intervals = ArrayList<RouteTrafficLogic.TrafficInterval>()
+                    val advisoryArr = r.optJSONObject("travelAdvisory")?.optJSONArray("speedReadingIntervals")
+                    if (advisoryArr != null) {
+                        for (ivIdx in 0 until advisoryArr.length()) {
+                            val iv = advisoryArr.optJSONObject(ivIdx) ?: continue
+                            val startI = iv.optInt("startPolylinePointIndex", -1)
+                            val endI = iv.optInt("endPolylinePointIndex", -1)
+                            val spd = RouteTrafficLogic.parseTrafficSpeed(iv.optString("speed"))
+                            if (startI >= 0 && endI > startI && spd != RouteTrafficLogic.TrafficSpeed.NORMAL) {
+                                intervals += RouteTrafficLogic.TrafficInterval(startI, endI, spd)
+                            }
                         }
                     }
-                }
 
-                val parsedSteps = ArrayList<RouteNavigator.RouteStep>()
-                val legs = r.optJSONArray("legs")
-                val stepsJson = legs?.optJSONObject(0)?.optJSONArray("steps")
-                if (stepsJson != null) {
-                    for (i in 0 until stepsJson.length()) {
-                        val s = stepsJson.optJSONObject(i) ?: continue
-                        val navInst = s.optJSONObject("navigationInstruction")
-                        val maneuver = navInst?.optString("maneuver").orEmpty()
-                        val instr = navInst?.optString("instructions").orEmpty().replace(Regex("""\s+"""), " ").trim()
-                        val sDist = s.optInt("distanceMeters", 0)
-                        val sDur = s.optString("staticDuration", "").trimEnd('s').toDoubleOrNull()?.toInt() ?: 0
-                        val sLoc = s.optJSONObject("startLocation")?.optJSONObject("latLng")
-                        val eLoc = s.optJSONObject("endLocation")?.optJSONObject("latLng")
-                        val stepPts = decodePolyline(s.optJSONObject("polyline")?.optString("encodedPolyline").orEmpty())
-                            .map { it.toNav() }
-                        val startPt = if (sLoc != null) {
-                            RouteNavigator.LatLngPoint(sLoc.optDouble("latitude"), sLoc.optDouble("longitude"))
-                        } else stepPts.firstOrNull() ?: pts.first().toNav()
-                        val endPt = if (eLoc != null) {
-                            RouteNavigator.LatLngPoint(eLoc.optDouble("latitude"), eLoc.optDouble("longitude"))
-                        } else stepPts.lastOrNull() ?: pts.last().toNav()
-                        parsedSteps += RouteNavigator.RouteStep(
-                            maneuver = maneuver,
-                            instruction = instr,
-                            distanceMeters = sDist,
-                            durationSeconds = sDur,
-                            start = startPt,
-                            end = endPt,
-                            points = stepPts,
-                        )
+                    val parsedSteps = ArrayList<RouteNavigator.RouteStep>()
+                    val legs = r.optJSONArray("legs")
+                    val stepsJson = legs?.optJSONObject(0)?.optJSONArray("steps")
+                    if (stepsJson != null) {
+                        for (i in 0 until stepsJson.length()) {
+                            val s = stepsJson.optJSONObject(i) ?: continue
+                            val navInst = s.optJSONObject("navigationInstruction")
+                            val maneuver = navInst?.optString("maneuver").orEmpty()
+                            val instr = navInst?.optString("instructions").orEmpty().replace(Regex("""\s+"""), " ").trim()
+                            val sDist = s.optInt("distanceMeters", 0)
+                            val sDur = s.optString("staticDuration", "").trimEnd('s').toDoubleOrNull()?.toInt() ?: 0
+                            val sLoc = s.optJSONObject("startLocation")?.optJSONObject("latLng")
+                            val eLoc = s.optJSONObject("endLocation")?.optJSONObject("latLng")
+                            val stepPts = decodePolyline(s.optJSONObject("polyline")?.optString("encodedPolyline").orEmpty())
+                                .map { it.toNav() }
+                            val startPt = if (sLoc != null) {
+                                RouteNavigator.LatLngPoint(sLoc.optDouble("latitude"), sLoc.optDouble("longitude"))
+                            } else stepPts.firstOrNull() ?: pts.first().toNav()
+                            val endPt = if (eLoc != null) {
+                                RouteNavigator.LatLngPoint(eLoc.optDouble("latitude"), eLoc.optDouble("longitude"))
+                            } else stepPts.lastOrNull() ?: pts.last().toNav()
+                            parsedSteps += RouteNavigator.RouteStep(
+                                maneuver = maneuver,
+                                instruction = instr,
+                                distanceMeters = sDist,
+                                durationSeconds = sDur,
+                                start = startPt,
+                                end = endPt,
+                                points = stepPts,
+                            )
+                        }
                     }
+                    out += ComputedRoute(dist, durSec, desc, pts, intervals, parsedSteps)
                 }
-                out += ComputedRoute(dist, durSec, desc, pts, intervals, parsedSteps)
+                return out.sortedBy { it.durationSeconds }
+            } catch (_: Exception) {
+                return emptyList()
             }
-            out.sortedBy { it.durationSeconds }
-        } catch (_: Exception) {
-            emptyList()
         }
+        return emptyList()
     }
 
     private fun latLngJson(ll: GeoPoint): JSONObject = JSONObject().put(

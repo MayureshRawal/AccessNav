@@ -391,40 +391,132 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         }
         val keyStatus = ui.text("", 13f, Palette.MUTED)
         fun refreshKeyStatus() {
-            val k = prefs.mapsApiKey.trim()
-            if (k.isEmpty()) {
+            val keys = prefs.mapsApiKeys
+            val active = prefs.mapsApiKey.trim()
+            if (keys.isEmpty() || active.isEmpty()) {
                 keyStatus.text = "Not set (Minimal HUD)"
                 keyStatus.setTextColor(Palette.MUTED)
-            } else {
-                val tail = if (k.length >= 4) k.takeLast(4) else k
-                keyStatus.text = "Saved (••••$tail)"
-                keyStatus.setTextColor(Palette.OK)
+                return
             }
+            val activeIdx = (keys.indexOf(active).takeIf { it >= 0 } ?: 0) + 1
+            val exCount = prefs.exhaustedKeysToday().count { it in keys }
+            val tail = com.mayureshraval.accessnav.util.ApiKeyPool.maskKey(active)
+            keyStatus.text = when {
+                keys.size == 1 && exCount > 0 -> "Exhausted ($tail)"
+                keys.size == 1 -> "1 key ($tail)"
+                exCount > 0 -> "Key $activeIdx/${keys.size} ($tail · $exCount ex)"
+                else -> "Key $activeIdx/${keys.size} ($tail)"
+            }
+            keyStatus.setTextColor(if (exCount >= keys.size) Palette.DANGER else Palette.OK)
         }
         fun askMapsApiKey() {
-            val input = android.widget.EditText(ui.ctx).apply {
-                hint = "AIza..."
-                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
-                setSingleLine(true)
-                setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12))
+            val dialogBox = LinearLayout(ui.ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(ui.dp(18), ui.dp(10), ui.dp(18), ui.dp(6))
             }
-            val b = android.app.AlertDialog.Builder(host, host.dialogTheme)
-                .setTitle("Google Maps API Key")
-                .setMessage(
-                    "Stored only on this phone (excluded from backups and APKs). Leave empty to keep Minimal HUD (0 API calls).",
-                )
-                .setView(input)
-                .setPositiveButton("Save") { _, _ ->
-                    prefs.mapsApiKey = input.text.toString().trim()
-                    refreshKeyStatus()
-                    host.toast(if (prefs.mapsApiKey.isBlank()) "API key cleared" else "Maps API key saved on device")
+            val listCol = LinearLayout(ui.ctx).apply { orientation = LinearLayout.VERTICAL }
+            val infoLine = ui.text(
+                "Stored strictly on this phone (never in APKs/backups). Automatically switches to the next key on HTTP 429 / OverQuotaMapError.",
+                12f, Palette.MUTED,
+            )
+            val input = android.widget.EditText(ui.ctx).apply {
+                hint = "Add key(s): AIza... (one or multiple lines)"
+                setSingleLine(false)
+                maxLines = 3
+                setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10))
+            }
+            fun rebuildKeyList() {
+                listCol.removeAllViews()
+                val keys = prefs.mapsApiKeys
+                val active = prefs.mapsApiKey
+                val exhausted = prefs.exhaustedKeysToday()
+                if (keys.isEmpty()) {
+                    listCol.addView(ui.text("No keys saved yet.", 12f, Palette.MUTED))
+                } else {
+                    keys.forEachIndexed { idx, k ->
+                        val isActive = k == active
+                        val isEx = k in exhausted
+                        val badge = when {
+                            isEx -> "429 EXHAUSTED"
+                            isActive -> "ACTIVE"
+                            else -> "READY"
+                        }
+                        val row = LinearLayout(ui.ctx).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            setPadding(ui.dp(10), ui.dp(8), ui.dp(6), ui.dp(8))
+                            background = ui.rounded(if (isActive) Palette.ACCENT_BG else Palette.INSET, 10, Palette.BORDER)
+                            isClickable = true
+                            isFocusable = true
+                            setOnClickListener {
+                                prefs.mapsActiveKeyIndex = idx
+                                refreshKeyStatus()
+                                rebuildKeyList()
+                                host.toast("Switched active key to #${idx + 1}")
+                            }
+                            addView(
+                                ui.text(
+                                    "#${idx + 1}  ${com.mayureshraval.accessnav.util.ApiKeyPool.maskKey(k)}  ·  $badge",
+                                    12.5f,
+                                    when {
+                                        isEx -> Palette.DANGER
+                                        isActive -> Palette.ACCENT_SOFT
+                                        else -> Palette.TEXT
+                                    },
+                                    Ui.Weight.MEDIUM,
+                                ),
+                                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+                            )
+                            val delBtn = ui.text("✕", 14f, Palette.DANGER, Ui.Weight.BOLD).apply {
+                                setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4))
+                                isClickable = true
+                                isFocusable = true
+                                setOnClickListener {
+                                    prefs.removeMapsApiKeyAt(idx)
+                                    refreshKeyStatus()
+                                    rebuildKeyList()
+                                }
+                            }
+                            addView(delBtn)
+                        }
+                        listCol.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            topMargin = ui.dp(6)
+                        })
+                    }
                 }
-                .setNegativeButton("Cancel", null)
-            if (prefs.mapsApiKey.isNotBlank()) {
-                b.setNeutralButton("Clear Key") { _, _ ->
-                    prefs.mapsApiKey = ""
+            }
+            rebuildKeyList()
+            dialogBox.addView(infoLine)
+            dialogBox.addView(listCol, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ui.dp(8)
+            })
+            dialogBox.addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ui.dp(10)
+            })
+
+            val b = android.app.AlertDialog.Builder(host, host.dialogTheme)
+                .setTitle("Google Maps API Key Pool")
+                .setView(dialogBox)
+                .setPositiveButton("Add & Save") { _, _ ->
+                    val raw = input.text.toString().trim()
+                    if (raw.isNotEmpty()) {
+                        val added = prefs.addMapsApiKeys(raw)
+                        host.toast(if (added > 0) "Added $added API key(s) · Total ${prefs.mapsApiKeys.size}" else "Key already in pool")
+                    }
                     refreshKeyStatus()
-                    host.toast("Maps API key removed")
+                }
+                .setNegativeButton("Close", null)
+            if (prefs.exhaustedKeysToday().isNotEmpty()) {
+                b.setNeutralButton("Reset 429 Status") { _, _ ->
+                    prefs.resetExhaustedKeysToday()
+                    refreshKeyStatus()
+                    host.toast("All keys marked ready again")
+                }
+            } else if (prefs.mapsApiKeys.isNotEmpty()) {
+                b.setNeutralButton("Clear All") { _, _ ->
+                    prefs.clearAllMapsApiKeys()
+                    refreshKeyStatus()
+                    host.toast("All Maps API keys removed")
                 }
             }
             b.show()
@@ -456,7 +548,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 ),
                 ui.sectionHeader(R.drawable.ic_turn_right, "In-App 3D Maps"),
                 ui.listCard(
-                    ui.row("Google Maps API Key", "On-device only · never in APKs or backups", keyStatus).apply {
+                    ui.row("Google Maps API Keys", "Multi-key pool (on-device only) · auto-rotates on 429 limit", keyStatus).apply {
                         isClickable = true
                         isFocusable = true
                         background = android.graphics.drawable.RippleDrawable(
@@ -464,8 +556,8 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                         )
                         setOnClickListener { askMapsApiKey() }
                     },
-                    ui.row("Maps Daily Limit", "Soft cap per day for 3D Map + Routes API",
-                        ui.input(prefs.mapsDailyLimit.toString(), "25", numeric = true) {
+                    ui.row("Maps Daily Limit", "Optional manual soft cap per key · 0 = auto-rotate on 429 errors only",
+                        ui.input(prefs.mapsDailyLimit.toString(), "0 (429 Auto)", numeric = true) {
                             it.toIntOrNull()?.let { v -> prefs.mapsDailyLimit = v }
                         }),
                     ui.switchRow("Voice Turn Prompts", "Speak English turns in earphones while riding (ducks music automatically)", prefs.navVoice) {

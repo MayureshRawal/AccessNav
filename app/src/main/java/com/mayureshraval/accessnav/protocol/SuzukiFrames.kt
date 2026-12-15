@@ -328,5 +328,51 @@ object SuzukiFrames {
         return seal(f, mode)
     }
 
+    /**
+     * Builds an arbitrary 30-byte command frame (`0xA5 [typeByte] [payload26] [checksum] 0x7F`)
+     * for probing undocumented factory/diagnostic opcodes safely with valid cluster checksum.
+     */
+    fun rawFrame(
+        typeByte: Int,
+        payload26: ByteArray,
+        mode: Checksum = Checksum.SUM,
+    ): ByteArray {
+        val f = ByteArray(FRAME_SIZE)
+        f[0] = START
+        f[1] = (typeByte and 0xFF).toByte()
+        for (i in 0 until 26) {
+            f[2 + i] = if (i < payload26.size) payload26[i] else 0xFF.toByte()
+        }
+        return seal(f, mode)
+    }
+
+    /** Builds a Nav `'1'` frame overriding a single byte index (e.g. unused `3, 15..17, 25..27`) for probing. */
+    fun navigationSlotProbe(
+        iconId: Int,
+        slotIndex: Int,
+        slotValue: Int,
+        mode: Checksum = Checksum.SUM,
+    ): ByteArray {
+        val f = navigationText(iconId, "PROB", "000000", "0000", mode)
+        if (slotIndex in 2..27) {
+            f[slotIndex] = (slotValue and 0xFF).toByte()
+        }
+        return seal(f, mode)
+    }
+
+    /** Builds a Status `'3'` frame overriding an A-series unused byte (`16..27`) for probing. */
+    fun statusSlotProbe(
+        slotIndex: Int,
+        slotValue: Int,
+        mode: Checksum = Checksum.INVERTED,
+        layout: ClusterModel.StatusLayout = ClusterModel.StatusLayout.A,
+    ): ByteArray {
+        val f = status(LocalTime.now(), mode = mode, layout = layout)
+        if (slotIndex in 2..27) {
+            f[slotIndex] = (slotValue and 0xFF).toByte()
+        }
+        return seal(f, mode)
+    }
+
     fun hex(frame: ByteArray): String = frame.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }
 }
