@@ -770,6 +770,24 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Opens the system picture picker to convert a photo into a pixel-art grid in Dash Test. */
+    fun pickPixelArtPhoto(onDone: (android.net.Uri?) -> Unit) {
+        pixelPhotoCallback = onDone
+        val pick = if (Build.VERSION.SDK_INT >= 33) {
+            Intent(android.provider.MediaStore.ACTION_PICK_IMAGES)
+        } else {
+            Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE)
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(pick, REQ_PIXEL_PHOTO)
+        } catch (e: Exception) {
+            pixelPhotoCallback = null
+            onDone(null)
+            toast("No picture picker found")
+        }
+    }
+
     @Deprecated("Picture picker result")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
@@ -784,6 +802,12 @@ class MainActivity : Activity() {
         if (requestCode == REQ_BACKUP_CREATE || requestCode == REQ_BACKUP_OPEN || requestCode == REQ_PAPER) {
             val cb = fileCallback
             fileCallback = null
+            cb?.invoke(if (resultCode == RESULT_OK) data?.data else null)
+            return
+        }
+        if (requestCode == REQ_PIXEL_PHOTO) {
+            val cb = pixelPhotoCallback
+            pixelPhotoCallback = null
             cb?.invoke(if (resultCode == RESULT_OK) data?.data else null)
             return
         }
@@ -805,6 +829,7 @@ class MainActivity : Activity() {
     fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
 
     private var fileCallback: ((android.net.Uri?) -> Unit)? = null
+    private var pixelPhotoCallback: ((android.net.Uri?) -> Unit)? = null
     private var wakeCallback: ((Boolean) -> Unit)? = null
 
     /** A Wake On Ignition setup is under way: Android's list is open or about to be. */
@@ -980,6 +1005,7 @@ class MainActivity : Activity() {
         private const val REQ_WAKE = 7
         private const val REQ_PAPER = 8
         private const val REQ_MAP_LOCATION = 11
+        private const val REQ_PIXEL_PHOTO = 12
     }
 }
 

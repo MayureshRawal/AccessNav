@@ -26,9 +26,11 @@ import android.text.TextWatcher
 import android.text.format.DateFormat
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.ConsoleMessage
@@ -43,10 +45,15 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.mayureshraval.accessnav.fuel.FuelBook
+import com.mayureshraval.accessnav.fuel.FuelStationFinder
+import com.mayureshraval.accessnav.fuel.FuelStore
+import com.mayureshraval.accessnav.fuel.RouteFuelPredictor
 import com.mayureshraval.accessnav.media.MusicControl
 import com.mayureshraval.accessnav.nav.MapsNavListener
 import com.mayureshraval.accessnav.nav.NavRepository
 import com.mayureshraval.accessnav.nav.NavSnapshot
+import com.mayureshraval.accessnav.nav.OsrmRouter
 import com.mayureshraval.accessnav.nav.RouteNavigator
 import com.mayureshraval.accessnav.nav.RouteTrafficLogic
 import com.mayureshraval.accessnav.nav.VoiceGuidance
@@ -125,6 +132,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var selectedRouteIndex: Int = 0
     private var dismissedFasterAltKey: String? = null
     private var lastAltCheckAtMs: Long = 0L
+    private var activeFuelPlan: RouteFuelPredictor.RouteFuelPlan? = null
+    private var activeFuelRiskNote: String? = null
+    private var fuelRiskWarnedKey: String? = null
+    private var fuelCheckGen = 0
 
     private var navActive = false
     private var externalNavSnap: NavSnapshot? = null
@@ -211,6 +222,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         refreshMinimal()
     }
     private val dashListener: () -> Unit = {
+        if (destPos != null) updateFuelPredictionAndPumpCheck(checkPumps = false)
         refreshMinimal()
         refresh3dHud()
     }
@@ -268,14 +280,24 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
     private val minQuotaStatus = ui.text("", 12f, Palette.MUTED)
     private val minSwitch3dBtn: TextView
+    private val minFuelRiskBanner: LinearLayout
+    private val minFuelRiskText: TextView
+    private val minFuelCard: LinearLayout
+    private val minFuelSummaryText: TextView
+    private val minFuelBarsRow: LinearLayout
 
     // 3D API Map HUD widgets
     private val navBannerCard: LinearLayout
     private val fasterAltBanner: LinearLayout
     private val fasterAltText: TextView
     private val fasterAltSwitchBtn: TextView
+    private val fuelRiskBanner: LinearLayout
+    private val fuelRiskText: TextView
     private val altRoutesStrip: HorizontalScrollView
     private val altRoutesRow: LinearLayout
+    private val fuelSummaryBox: LinearLayout
+    private val fuelPlanText: TextView
+    private val fuelBarsRow: LinearLayout
     private val navTurnRing = TurnRingView(ui.ctx)
     private val navStatusBadge: TextView
     private val navDistText: TextView
@@ -462,10 +484,41 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             }
         }
 
+        minFuelRiskText = ui.text("", 12f, Palette.DANGER, Ui.Weight.BOLD)
+        minFuelRiskBanner = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = ui.rounded(Palette.DANGER_BG, 12, Palette.DANGER_BORDER)
+            setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8))
+            visibility = View.GONE
+            addView(minFuelRiskText)
+        }
+        minFuelSummaryText = ui.text("", 12f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM)
+        minFuelBarsRow = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val minFuelBarsScroll = HorizontalScrollView(ui.ctx).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(minFuelBarsRow)
+        }
+        minFuelCard = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ui.rounded(Palette.INSET, 12, Palette.BORDER)
+            setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8))
+            visibility = View.GONE
+            addView(minFuelSummaryText)
+            addView(minFuelBarsScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ui.dp(6)
+            })
+        }
+
         val turnCard = ui.card(
             turnHeaderRow,
             turnBodyRow,
             statsRow,
+            minFuelRiskBanner,
+            minFuelCard,
             minModeBox,
             minVoiceBox,
             gapDp = 12,
@@ -673,6 +726,25 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             })
             addView(fasterAltSwitchBtn)
             addView(fasterAltCloseBtn)
+        }
+        fuelRiskText = ui.text("", 12f, Color.WHITE, Ui.Weight.BOLD)
+        fuelRiskBanner = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = ui.rounded(0xF0991B1B.toInt(), 14, 0xFFFCA5A5.toInt())
+            elevation = ui.dp(5).toFloat()
+            setPadding(ui.dp(12), ui.dp(8), ui.dp(10), ui.dp(8))
+            visibility = View.GONE
+            addView(fuelRiskText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(ui.text("✕", 12.5f, 0xFFFEE2E2.toInt(), Ui.Weight.BOLD).apply {
+                setPadding(ui.dp(8), ui.dp(4), ui.dp(4), ui.dp(4))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    fuelRiskBanner.visibility = View.GONE
+                    updateRightControlsTopMargin(navActive || externalNavSnap != null)
+                }
+            })
         }
 
         searchInput = EditText(ui.ctx).apply {
@@ -1196,6 +1268,25 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             setPadding(0, ui.dp(6), 0, ui.dp(2))
             addView(altRoutesRow)
         }
+        fuelPlanText = ui.text("", 11.5f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM)
+        fuelBarsRow = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val fuelBarsScroll = HorizontalScrollView(ui.ctx).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(fuelBarsRow)
+        }
+        fuelSummaryBox = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ui.rounded(Palette.INSET, 12, Palette.BORDER)
+            setPadding(ui.dp(10), ui.dp(7), ui.dp(10), ui.dp(7))
+            visibility = View.GONE
+            addView(fuelPlanText)
+            addView(fuelBarsScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ui.dp(5)
+            })
+        }
 
         bottomSheet = SheetContainerLayout(
             ui.ctx,
@@ -1209,6 +1300,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             addView(sheetHandleWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(sheetPeekRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(altRoutesStrip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(fuelSummaryBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ui.dp(6)
+            })
             addView(sheetDrawerContent, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
 
@@ -1217,6 +1311,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             setPadding(ui.dp(12), ui.dp(12), ui.dp(12), 0)
             addView(navBannerCard)
             addView(fasterAltBanner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ui.dp(6)
+            })
+            addView(fuelRiskBanner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = ui.dp(6)
             })
             addView(searchBar)
@@ -1278,6 +1375,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         NavRepository.addListener(navListener)
         NavRepository.addExternalListener(externalNavListener)
         DashService.addStateListener(dashListener)
+        FuelStore.addListener(dashListener)
         MusicControl.startListening(host, musicStrip.listener)
         MusicControl.startListening(host, minMusicStrip.listener)
         MapsNavListener.refreshActive(host)
@@ -1317,6 +1415,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         NavRepository.removeListener(navListener)
         NavRepository.removeExternalListener(externalNavListener)
         DashService.removeStateListener(dashListener)
+        FuelStore.removeListener(dashListener)
         MusicControl.stopListening(musicStrip.listener)
         MusicControl.stopListening(minMusicStrip.listener)
         quotaDialog?.dismiss()
@@ -1690,7 +1789,28 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         val escaped = JSONObject.quote(label)
         val fitFlag = if (fitCamera) "true" else "false"
-        jsEval("setRoute(${arr}, ${spansArr}, ${altsArr}, ${dest.latitude}, ${dest.longitude}, $escaped, $fitFlag);")
+        val fuelsArr = buildFuelMarkersJsonArray()
+        jsEval("setRoute(${arr}, ${spansArr}, ${altsArr}, ${fuelsArr}, ${dest.latitude}, ${dest.longitude}, $escaped, $fitFlag);")
+    }
+
+    private fun buildFuelMarkersJsonArray(): JSONArray {
+        val fuelsArr = JSONArray()
+        val cps = activeFuelPlan?.checkpoints ?: return fuelsArr
+        for (cp in cps) {
+            fuelsArr.put(
+                JSONObject()
+                    .put("lat", cp.point.latitude)
+                    .put("lng", cp.point.longitude)
+                    .put("bars", cp.barsRemaining)
+                    .put("km", String.format(Locale.US, "%.0fkm", cp.atKmFromOrigin))
+                    .put("color", cp.colorHex),
+            )
+        }
+        return fuelsArr
+    }
+
+    private fun pushFuelMarkersToJs() {
+        jsEval("setFuelMarkers(${buildFuelMarkersJsonArray()});")
     }
 
     private fun resume3dMap() {
@@ -1745,7 +1865,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             val rerouting = nav.status == SuzukiFrames.NavStatus.REROUTING
             minStatusPill.text = when {
                 rerouting -> "REROUTING · $modeBadge"
-                nav.isInApp -> "IN-APP 3D · $modeBadge"
+                nav.isInApp -> if (mode == Mode.API_3D) "IN-APP 3D · $modeBadge" else "IN-APP HUD · $modeBadge"
                 else -> "SYNCED · GOOGLE MAPS"
             }
             minStatusPill.setTextColor(if (rerouting) Palette.WARN else Palette.OK)
@@ -1828,6 +1948,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         minSwitch3dBtn.text = if (hasApiKey) "3D API Map ($used/$limit)" else "3D Map Setup"
         minMusicStrip.view.visibility = if (prefs.showMusicBar) View.VISIBLE else View.GONE
+        refreshFuelUi()
         updateSearchBarsState()
     }
 
@@ -1937,8 +2058,27 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun setSheetExpanded(expanded: Boolean) {
-        if (sheetExpanded == expanded) return
+        if (sheetExpanded == expanded && bottomSheet.translationY == 0f) return
         sheetExpanded = expanded
+        bottomSheet.animate().cancel()
+        bottomSheet.animate()
+            .translationY(0f)
+            .setDuration(190L)
+            .setInterpolator(DecelerateInterpolator())
+            .start()
+        if (expanded) {
+            sheetDrawerContent.alpha = 0f
+            sheetDrawerContent.visibility = View.VISIBLE
+            sheetDrawerContent.animate()
+                .alpha(1f)
+                .setDuration(180L)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        } else {
+            sheetDrawerContent.animate().cancel()
+            sheetDrawerContent.alpha = 1f
+            sheetDrawerContent.visibility = View.GONE
+        }
         updateControlPills()
         refresh3dHud()
     }
@@ -1967,13 +2107,23 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         updateControlPills()
         val dest = destPos
         if (dest != null && externalNavSnap == null) {
-            setDestination(
-                dest,
-                destLabel ?: "Destination",
-                keepNavState = navActive,
-                placeId = destPlaceId,
-                queryText = destQueryText,
-            )
+            if (mode == Mode.MINIMAL) {
+                previewMinimalDestination(
+                    target = dest,
+                    label = destLabel ?: "Destination",
+                    placeId = destPlaceId,
+                    queryText = destQueryText,
+                    launchExternal = false,
+                )
+            } else {
+                setDestination(
+                    dest,
+                    destLabel ?: "Destination",
+                    keepNavState = navActive,
+                    placeId = destPlaceId,
+                    queryText = destQueryText,
+                )
+            }
         } else {
             refresh3dHud()
             refreshMinimal()
@@ -2301,7 +2451,18 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     pushRouteToJs(activeRoutePoints, destPos!!, destLabel ?: "Destination", fitCamera = false)
                 }
             }
+            val extRemM = external.remainingMeters?.toInt()
+            val extRemS = external.remainingSeconds
+            val prevDistM = routeDistanceM
+            val routeChangedInGmaps = !wasActive || (extRemM != null && (prevDistM == null || abs(extRemM - prevDistM) > 1500))
+            if (extRemM != null && extRemM > 0) routeDistanceM = extRemM
+            if (extRemS != null && extRemS > 0) routeDurationSec = extRemS
             maybeAutoDrawSyncedRoute(external)
+            if (routeChangedInGmaps) {
+                updateFuelPredictionAndPumpCheck(checkPumps = true)
+            } else if (activeFuelPlan == null && extRemM != null && extRemM > 0) {
+                updateFuelPredictionAndPumpCheck(checkPumps = false)
+            }
             updateControlPills()
             refresh3dHud()
         } else if (wasActive) {
@@ -2350,6 +2511,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     activeTrafficIntervals = route.trafficIntervals
                     routeDistanceM = route.distanceMeters
                     routeDurationSec = route.durationSeconds
+                    updateFuelPredictionAndPumpCheck(checkPumps = true)
                     pushRouteToJs(route.points, resolved.first, destLabel ?: hint, fitCamera = false)
                 } else {
                     routeOptions = emptyList()
@@ -2357,6 +2519,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     activeTrafficIntervals = emptyList()
                     val direct = listOf(origin, resolved.first)
                     activeRoutePoints = direct
+                    updateFuelPredictionAndPumpCheck(checkPumps = true)
                     pushRouteToJs(direct, resolved.first, destLabel ?: hint, fitCamera = false)
                 }
                 refresh3dHud()
@@ -2626,11 +2789,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                         resolved.title,
                         placeId = resolved.placeId,
                         queryText = resolved.queryText,
-                        launchExternal = true,
+                        launchExternal = false,
                     )
                 } else {
                     routeStatusNote = null
                     refreshMinimal()
+                    host.toast("Place not found locally — opening Google Maps")
                     NavRepository.markExternalHandoff(query)
                     val url = buildExternalMapsUrl(null, query, null, query, prefs.travelMode)
                     host.launchExternalGoogleMaps(Uri.parse(url))
@@ -2652,6 +2816,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         destQueryText = queryText
         lastAutoSyncedHint = label
         lastAutoSyncedWasRoadOnly = false
+        routeOptions = emptyList()
+        selectedRouteIndex = 0
+        dismissedFasterAltKey = null
+        activeTrafficIntervals = emptyList()
+        routeSteps = emptyList()
+        currentStepIdx = 0
         if (currentPos == null) seedInitialLocation()
         val origin = currentPos
         if (origin != null) {
@@ -2660,42 +2830,95 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             val meters = distanceMeters(origin, target).toInt()
             routeDistanceM = meters
             routeDurationSec = ((meters / 1000.0) / travelModeSpeedKmh(prefs.travelMode) * 3600.0).toInt().coerceAtLeast(60)
-            routeStatusNote = if (launchExternal) "Opening Google Maps…" else "ETA calculated · Tap Open Google Maps to go"
-            pushRouteToJs(direct, target, label, fitCamera = true)
+            routeStatusNote = if (launchExternal) "Opening Google Maps…" else "Calculating road directions (0 API)…"
+            if (!launchExternal) {
+                startMinimalInAppNavigation(announce = false)
+            }
+            updateFuelPredictionAndPumpCheck(checkPumps = false)
+            pushRouteToJs(direct, target, label, fitCamera = !launchExternal)
             refreshMinimal()
             refresh3dHud()
 
-            if (hasApiKey && prefs.mapsApiUsedToday() < prefs.mapsDailyLimit) {
-                val gen = ++searchGen
-                prefs.recordMapsApiUse()
-                Thread {
-                    val routes = fetchRoutesApi(origin, target)
-                    val route = routes.firstOrNull()
-                    host.runOnUiThread {
-                        if (gen != searchGen || destPos != target || route == null || route.points.size < 2) return@runOnUiThread
-                        routeOptions = routes
-                        selectedRouteIndex = 0
-                        activeRoutePoints = route.points
-                        activeTrafficIntervals = route.trafficIntervals
-                        routeSteps = route.steps
-                        currentStepIdx = 0
-                        routeDistanceM = route.distanceMeters
-                        routeDurationSec = route.durationSeconds
-                        routeStatusNote = "Tap Open Google Maps or Start Nav in 3D Map"
-                        pushRouteToJs(route.points, target, label, fitCamera = true)
-                        saveActiveNavState()
-                        refreshMinimal()
-                        refresh3dHud()
+            val gen = ++searchGen
+            val travelMode = prefs.travelMode
+            Thread {
+                val osrmRoutes = OsrmRouter.fetchRoutes(
+                    origLat = origin.latitude,
+                    origLng = origin.longitude,
+                    destLat = target.latitude,
+                    destLng = target.longitude,
+                    travelMode = travelMode,
+                ).map { r ->
+                    ComputedRoute(
+                        distanceMeters = r.distanceMeters,
+                        durationSeconds = r.durationSeconds,
+                        description = r.description,
+                        points = r.points.map { GeoPoint(it.latitude, it.longitude) },
+                        trafficIntervals = emptyList(),
+                        steps = r.steps,
+                    )
+                }
+                val routes = if (osrmRoutes.isNotEmpty()) {
+                    osrmRoutes
+                } else if (hasApiKey && prefs.mapsApiUsedToday() < prefs.mapsDailyLimit) {
+                    prefs.recordMapsApiUse()
+                    fetchRoutesApi(origin, target)
+                } else {
+                    emptyList()
+                }
+                val route = routes.firstOrNull()
+                host.runOnUiThread {
+                    if (gen != searchGen || destPos != target || route == null || route.points.size < 2) return@runOnUiThread
+                    routeOptions = routes
+                    selectedRouteIndex = 0
+                    activeRoutePoints = route.points
+                    activeTrafficIntervals = route.trafficIntervals
+                    routeSteps = route.steps
+                    currentStepIdx = 0
+                    routeDistanceM = route.distanceMeters
+                    routeDurationSec = route.durationSeconds
+                    routeStatusNote = route.description.takeIf { it.isNotBlank() }?.let { "Via $it" }
+                    if (!launchExternal && externalNavSnap == null) {
+                        startMinimalInAppNavigation(announce = true)
                     }
-                }.start()
-            }
+                    updateFuelPredictionAndPumpCheck(checkPumps = true)
+                    pushRouteToJs(route.points, target, label, fitCamera = !navActive)
+                    saveActiveNavState()
+                    refreshMinimal()
+                    refresh3dHud()
+                }
+            }.start()
         } else {
+            if (!launchExternal) {
+                routeStatusNote = "Tap Your location for GPS or Open Google Maps"
+                startMinimalInAppNavigation(announce = false)
+            }
             refreshMinimal()
             refresh3dHud()
         }
         if (launchExternal) {
             openExternalTurnByTurn()
         }
+    }
+
+    private fun startMinimalInAppNavigation(announce: Boolean) {
+        if (destPos == null) return
+        if (!hasLocationPermission()) {
+            host.requestMapLocation()
+        } else {
+            startLocationUpdates()
+        }
+        navActive = true
+        externalNavSnap = null
+        followScooter = true
+        NavRepository.beginInAppSession(destLabel)
+        voice.mode = prefs.voiceMode
+        voice.initIfNeeded()
+        updateInAppGuidance()
+        if (announce) {
+            voice.onNavigationStarted(destLabel ?: "Destination", lastGuidance)
+        }
+        saveActiveNavState()
     }
 
     // ---- Live Search Recommendations + Geocoding --------------------------
@@ -3135,6 +3358,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                         jsEval("setTraffic(true);")
                         updateControlPills()
                     }
+                    updateFuelPredictionAndPumpCheck(checkPumps = true)
                     pushRouteToJs(route.points, target, label, fitCamera = !keepNavState)
                 } else {
                     val direct = listOf(origin, target)
@@ -3144,6 +3368,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     routeDistanceM = meters
                     routeDurationSec = ((meters / 1000.0) / estKmh * 3600.0).toInt().coerceAtLeast(60)
                     routeStatusNote = "Direct estimate (Demo Key limit or offline)"
+                    updateFuelPredictionAndPumpCheck(checkPumps = true)
                     pushRouteToJs(direct, target, label, fitCamera = !keepNavState)
                 }
                 if (navActive) updateInAppGuidance()
@@ -3300,6 +3525,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         routeDistanceM = chosen.distanceMeters
         routeDurationSec = chosen.durationSeconds
         routeStatusNote = chosen.description.takeIf { it.isNotBlank() }?.let { "Via $it" }
+        updateFuelPredictionAndPumpCheck(checkPumps = true)
         pushRouteToJs(
             points = chosen.points,
             dest = dest,
@@ -3394,6 +3620,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         routeDurationSec = null
         routeStatusNote = null
         activeRoutePoints = emptyList()
+        activeFuelPlan = null
+        activeFuelRiskNote = null
+        fuelRiskWarnedKey = null
+        fuelCheckGen++
         sheetExpanded = true
         prefs.activeNavJson = ""
         jsEval("clearRoute();")
@@ -3406,20 +3636,25 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun updateRightControlsTopMargin(isNav: Boolean) {
         val lp = rightControlsCol.layoutParams as? FrameLayout.LayoutParams ?: return
-        val targetMargin = if (isNav) {
-            val extraAlt = if (fasterAltBanner.visibility == View.VISIBLE) {
-                (fasterAltBanner.height.takeIf { it > 0 } ?: ui.dp(46)) + ui.dp(6)
-            } else {
-                0
-            }
-            val bannerBottom = if (navBannerCard.visibility == View.VISIBLE && navBannerCard.height > 0) {
-                topStack.paddingTop + navBannerCard.height + extraAlt + ui.dp(12)
-            } else {
-                ui.dp(172) + extraAlt
-            }
-            maxOf(ui.dp(172) + extraAlt, bannerBottom)
+        val extraAlt = if (fasterAltBanner.visibility == View.VISIBLE) {
+            (fasterAltBanner.height.takeIf { it > 0 } ?: ui.dp(46)) + ui.dp(6)
         } else {
-            ui.dp(84)
+            0
+        }
+        val extraFuel = if (fuelRiskBanner.visibility == View.VISIBLE) {
+            (fuelRiskBanner.height.takeIf { it > 0 } ?: ui.dp(44)) + ui.dp(6)
+        } else {
+            0
+        }
+        val targetMargin = if (isNav) {
+            val bannerBottom = if (navBannerCard.visibility == View.VISIBLE && navBannerCard.height > 0) {
+                topStack.paddingTop + navBannerCard.height + extraAlt + extraFuel + ui.dp(12)
+            } else {
+                ui.dp(172) + extraAlt + extraFuel
+            }
+            maxOf(ui.dp(172) + extraAlt + extraFuel, bannerBottom)
+        } else {
+            ui.dp(84) + extraFuel
         }
         if (lp.topMargin != targetMargin) {
             lp.topMargin = targetMargin
@@ -3501,6 +3736,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             searchBar.visibility = View.VISIBLE
         }
         refreshRouteAlternativesUi(isNav)
+        refreshFuelUi()
         syncBottomChrome()
         updateRightControlsTopMargin(isNav)
 
@@ -3825,9 +4061,182 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 is3dTilt = true
                 trafficOn = true
             }
+            updateFuelPredictionAndPumpCheck(checkPumps = true)
         } catch (_: Exception) {
             prefs.activeNavJson = ""
         }
+    }
+
+    private fun updateFuelPredictionAndPumpCheck(checkPumps: Boolean) {
+        if (prefs.travelMode == Prefs.TRAVEL_WALK) {
+            activeFuelPlan = null
+            activeFuelRiskNote = null
+            refreshFuelUi()
+            pushFuelMarkersToJs()
+            return
+        }
+        val fuelState = FuelStore.state(host)
+        val spec = FuelStore.spec(host) ?: com.mayureshraval.accessnav.fuel.FuelSpec(5.3, 1.0, 50.0)
+        val mileage = FuelStore.mileage(host)
+        val liveBike = DashService.liveBike
+        val odoKm = liveBike?.odoKm ?: fuelState.lastOdoKm ?: 0
+        val currentBars = liveBike?.fuelBars ?: fuelState.gaugeBars
+        val distM = routeDistanceM ?: 0
+        val durS = routeDurationSec ?: 0
+
+        if (destPos == null && distM <= 0) {
+            activeFuelPlan = null
+            if (currentBars == null || currentBars > 2) {
+                activeFuelRiskNote = null
+                refreshFuelUi()
+                pushFuelMarkersToJs()
+                return
+            }
+            val pos = currentPos ?: Parking.get(host)?.let { GeoPoint(it.lat, it.lng) }
+            if (pos != null && checkPumps) {
+                val gen = ++fuelCheckGen
+                Thread {
+                    val res = FuelStationFinder.checkPumpsWithin40Km(pos.latitude, pos.longitude)
+                    host.runOnUiThread {
+                        if (gen != fuelCheckGen) return@runOnUiThread
+                        activeFuelRiskNote = if (res.checkSucceeded && res.pumpsFound == 0) {
+                            "⚠ LOW FUEL ($currentBars▮) · No petrol pumps within 40 km!"
+                        } else {
+                            null
+                        }
+                        refreshFuelUi()
+                    }
+                }.start()
+            }
+            refreshFuelUi()
+            pushFuelMarkersToJs()
+            return
+        }
+
+        val plan = RouteFuelPredictor.predict(
+            points = activeRoutePoints.map { it.toNav() },
+            distanceMeters = distM,
+            durationSeconds = durS,
+            trafficIntervals = activeTrafficIntervals,
+            fuelState = fuelState,
+            spec = spec,
+            mileage = mileage,
+            odoKm = odoKm,
+            maxBars = FuelStore.maxBars(host),
+            currentBarsOverride = liveBike?.fuelBars,
+        )
+        activeFuelPlan = plan
+        pushFuelMarkersToJs()
+
+        val barsNow = plan.startBars
+        val checkPt = when {
+            barsNow != null && barsNow <= 2 -> currentPos?.toNav() ?: plan.dropToTwoPoint ?: activeRoutePoints.firstOrNull()?.toNav()
+            plan.dropToTwoPoint != null -> plan.dropToTwoPoint
+            else -> null
+        }
+        if (checkPt == null) {
+            activeFuelRiskNote = null
+            refreshFuelUi()
+            return
+        }
+        if (checkPumps) {
+            val gen = ++fuelCheckGen
+            val dropKm = plan.dropToTwoKm
+            Thread {
+                val res = FuelStationFinder.checkPumpsWithin40Km(checkPt.latitude, checkPt.longitude)
+                host.runOnUiThread {
+                    if (gen != fuelCheckGen) return@runOnUiThread
+                    if (res.checkSucceeded && res.pumpsFound == 0) {
+                        val msg = if (barsNow != null && barsNow <= 2) {
+                            "⚠ LOW FUEL ($barsNow▮) · No petrol pumps within 40 km!"
+                        } else {
+                            val kmStr = dropKm?.let { String.format(Locale.US, "%.0f", it) } ?: "?"
+                            "⚠ FUEL RISK: Drops to 2▮ at $kmStr km — NO pumps within 40 km!"
+                        }
+                        activeFuelRiskNote = msg
+                        val warnKey = "${destLabel.orEmpty()}:$msg"
+                        if (warnKey != fuelRiskWarnedKey) {
+                            fuelRiskWarnedKey = warnKey
+                            host.toast(msg)
+                        }
+                    } else {
+                        activeFuelRiskNote = null
+                    }
+                    refreshFuelUi()
+                    updateRightControlsTopMargin(navActive || externalNavSnap != null)
+                }
+            }.start()
+        } else {
+            refreshFuelUi()
+        }
+    }
+
+    private fun refreshFuelUi() {
+        val risk = activeFuelRiskNote
+        if (!risk.isNullOrBlank()) {
+            fuelRiskText.text = risk
+            fuelRiskBanner.visibility = View.VISIBLE
+            minFuelRiskText.text = risk
+            minFuelRiskBanner.visibility = View.VISIBLE
+        } else {
+            fuelRiskBanner.visibility = View.GONE
+            minFuelRiskBanner.visibility = View.GONE
+        }
+
+        val plan = activeFuelPlan
+        if (plan == null || prefs.travelMode == Prefs.TRAVEL_WALK || (destPos == null && (routeDistanceM ?: 0) <= 0)) {
+            fuelSummaryBox.visibility = View.GONE
+            minFuelCard.visibility = View.GONE
+            fuelBarsRow.removeAllViews()
+            minFuelBarsRow.removeAllViews()
+            return
+        }
+
+        val litresStr = String.format(Locale.US, "%.2f L", plan.expectedLitresUsed)
+        val effStr = String.format(Locale.US, "%.0f km/L", plan.effectiveKmpl)
+        val finishStr = when (val endB = plan.projectedEndBars) {
+            null -> "Connect Access 125 for bar markers"
+            0 -> "Finish: 0▮ RESERVE!"
+            else -> "Finish: $endB▮"
+        }
+        val summaryLine = "⛽ Est. $litresStr ($effStr) · $finishStr"
+        fuelPlanText.text = summaryLine
+        minFuelSummaryText.text = summaryLine
+        fuelSummaryBox.visibility = View.VISIBLE
+        minFuelCard.visibility = View.VISIBLE
+
+        fun populateChips(container: LinearLayout) {
+            container.removeAllViews()
+            fun addChip(text: String, barLevel: Int, idx: Int) {
+                val cInt = RouteFuelPredictor.colorIntForBars(barLevel)
+                val chip = ui.text(text, 10.5f, cInt, Ui.Weight.BOLD).apply {
+                    isSingleLine = true
+                    maxLines = 1
+                    setPadding(ui.dp(8), ui.dp(3), ui.dp(8), ui.dp(3))
+                    background = ui.rounded(withAlpha(cInt, 0x24), 8, withAlpha(cInt, 0x88))
+                }
+                container.addView(
+                    chip,
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        if (idx > 0) marginStart = ui.dp(6)
+                    },
+                )
+            }
+            val startB = plan.startBars
+            if (startB != null) {
+                addChip("Now ${startB}▮", startB, 0)
+                plan.checkpoints.forEachIndexed { idx, cp ->
+                    addChip("${cp.barsRemaining}▮ @ ${String.format(Locale.US, "%.0f", cp.atKmFromOrigin)}km", cp.barsRemaining, idx + 1)
+                }
+            }
+            if (container.childCount == 0) {
+                container.visibility = View.GONE
+            } else {
+                container.visibility = View.VISIBLE
+            }
+        }
+        populateChips(fuelBarsRow)
+        populateChips(minFuelBarsRow)
     }
 
     private data class ComputedRoute(
@@ -4025,6 +4434,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 let map, scooterMarker, destMarker, outerLine, innerLine, trafficLayer;
                 let trafficLines = [];
                 let altLines = [];
+                let fuelMarkers = [];
                 let pressTimer = null;
                 let currentTravelMode = ${prefs.travelMode};
                 let lastRelDeg = 0;
@@ -4194,6 +4604,39 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   return { outerColor: '#0D1B3E', innerColor: '#4F7CFF', dotted: false };
                 }
 
+                function fuelPinSvg(bars, kmText, colorHex) {
+                  const label = bars + '▮ ' + kmText;
+                  const svg =
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="76" height="30" viewBox="0 0 76 30">' +
+                    '<rect x="1" y="2" width="74" height="22" rx="11" fill="#0F172A" fill-opacity="0.93" stroke="' + colorHex + '" stroke-width="2"/>' +
+                    '<circle cx="13" cy="13" r="5" fill="' + colorHex + '"/>' +
+                    '<text x="45" y="16.5" text-anchor="middle" font-family="sans-serif" font-size="10.5" font-weight="700" fill="#F8FAFC">' + label + '</text>' +
+                    '<polygon points="34,24 42,24 38,29" fill="' + colorHex + '"/>' +
+                    '</svg>';
+                  return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg);
+                }
+
+                window.setFuelMarkers = function(fuels) {
+                  fuelMarkers.forEach(m => m.setMap(null));
+                  fuelMarkers = [];
+                  if (!map || !fuels || fuels.length === 0) return;
+                  fuels.forEach(f => {
+                    const m = new google.maps.Marker({
+                      position: { lat: f.lat, lng: f.lng },
+                      map: map,
+                      title: 'Fuel ' + f.bars + ' bars at ' + f.km,
+                      zIndex: 45,
+                      clickable: false,
+                      icon: {
+                        url: fuelPinSvg(f.bars, f.km, f.color || '#16A34A'),
+                        scaledSize: new google.maps.Size(76, 30),
+                        anchor: new google.maps.Point(38, 29)
+                      }
+                    });
+                    fuelMarkers.push(m);
+                  });
+                };
+
                 function clearRouteLinesOnly() {
                   if (outerLine) { outerLine.setMap(null); outerLine = null; }
                   if (innerLine) { innerLine.setMap(null); innerLine = null; }
@@ -4201,6 +4644,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   trafficLines = [];
                   altLines.forEach(l => l.setMap(null));
                   altLines = [];
+                  fuelMarkers.forEach(m => m.setMap(null));
+                  fuelMarkers = [];
                 }
 
                 function drawRouteLines(points, spans, alts) {
@@ -4336,7 +4781,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   map.panTo(dest);
                 };
 
-                window.setRoute = function(points, spans, alts, dLat, dLng, label, fitCamera) {
+                window.setRoute = function(points, spans, alts, fuels, dLat, dLng, label, fitCamera) {
                   if (!map) return;
                   clearRoute();
                   const dest = { lat: dLat, lng: dLng };
@@ -4345,6 +4790,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   lastSpans = spans || [];
                   lastAlts = alts || [];
                   drawRouteLines(points, lastSpans, lastAlts);
+                  window.setFuelMarkers(fuels || []);
                   if (fitCamera !== false) {
                     const bounds = new google.maps.LatLngBounds();
                     points.forEach(p => bounds.extend(p));
@@ -4498,34 +4944,49 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
     }
 
-    /** Sliding bottom sheet container that passes clicks to children and intercepts vertical swipes. */
+    /** Smooth finger-tracking bottom sheet matching YT Music sheet physics. */
     private class SheetContainerLayout(
         context: Context,
         private val isExpanded: () -> Boolean,
         private val onSetExpanded: (Boolean) -> Unit,
     ) : LinearLayout(context) {
         private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-        private var downX = 0f
-        private var downY = 0f
+        private var downRawX = 0f
+        private var downRawY = 0f
+        private var lastRawY = 0f
+        private var dragOffsetY = 0f
         private var dragging = false
+        private var tracker: VelocityTracker? = null
 
         override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    downX = ev.x
-                    downY = ev.y
+                    animate().cancel()
+                    downRawX = ev.rawX
+                    downRawY = ev.rawY
+                    lastRawY = ev.rawY
+                    dragOffsetY = 0f
                     dragging = false
+                    tracker?.recycle()
+                    tracker = VelocityTracker.obtain().apply { addMovement(ev) }
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = abs(ev.x - downX)
-                    val dy = ev.y - downY
-                    if (abs(dy) > touchSlop && abs(dy) > dx * 1.2f) {
-                        dragging = true
-                        return true
+                    tracker?.addMovement(ev)
+                    val dx = abs(ev.rawX - downRawX)
+                    val dy = ev.rawY - downRawY
+                    if (abs(dy) > touchSlop && abs(dy) > dx * 1.15f) {
+                        val validDir = (isExpanded() && dy > 0f) || (!isExpanded() && dy < 0f)
+                        if (validDir) {
+                            dragging = true
+                            lastRawY = ev.rawY
+                            return true
+                        }
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     dragging = false
+                    tracker?.recycle()
+                    tracker = null
                 }
             }
             return false
@@ -4533,39 +4994,65 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (tracker == null) tracker = VelocityTracker.obtain()
+            tracker?.addMovement(event)
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    downX = event.x
-                    downY = event.y
+                    animate().cancel()
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    lastRawY = event.rawY
+                    dragOffsetY = translationY
+                    dragging = false
                     return true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dy = event.y - downY
-                    if (abs(dy) > touchSlop * 2 && !dragging) {
+                    val stepY = event.rawY - lastRawY
+                    lastRawY = event.rawY
+                    if (!dragging && abs(event.rawY - downRawY) > touchSlop) {
                         dragging = true
                     }
                     if (dragging) {
-                        if (dy < -touchSlop * 2 && !isExpanded()) {
-                            onSetExpanded(true)
-                            dragging = false
-                        } else if (dy > touchSlop * 2 && isExpanded()) {
-                            onSetExpanded(false)
-                            dragging = false
+                        if (isExpanded()) {
+                            val maxDown = maxOf(height.toFloat() * 0.45f, 160f)
+                            dragOffsetY = (dragOffsetY + stepY).coerceIn(0f, maxDown)
+                            translationY = dragOffsetY
+                        } else {
+                            dragOffsetY = (dragOffsetY + stepY).coerceIn(-160f, 0f)
+                            translationY = dragOffsetY
                         }
                     }
                     return true
                 }
-                MotionEvent.ACTION_UP -> {
-                    val dy = event.y - downY
-                    if (dy < -touchSlop * 2 && !isExpanded()) {
-                        onSetExpanded(true)
-                    } else if (dy > touchSlop * 2 && isExpanded()) {
-                        onSetExpanded(false)
-                    }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val v = tracker?.let {
+                        it.computeCurrentVelocity(1000)
+                        it.yVelocity
+                    } ?: 0f
+                    tracker?.recycle()
+                    tracker = null
+                    val wasDragging = dragging
                     dragging = false
+                    if (wasDragging) {
+                        if (isExpanded()) {
+                            val threshold = maxOf(68f, height * 0.16f)
+                            if (dragOffsetY > threshold || v > 700f) {
+                                onSetExpanded(false)
+                            } else {
+                                animate().translationY(0f).setDuration(170L).setInterpolator(DecelerateInterpolator()).start()
+                            }
+                        } else {
+                            if (dragOffsetY < -48f || v < -700f) {
+                                onSetExpanded(true)
+                            } else {
+                                animate().translationY(0f).setDuration(170L).setInterpolator(DecelerateInterpolator()).start()
+                            }
+                        }
+                    } else {
+                        animate().translationY(0f).setDuration(150L).setInterpolator(DecelerateInterpolator()).start()
+                    }
                     return true
                 }
-                MotionEvent.ACTION_CANCEL -> dragging = false
             }
             return super.onTouchEvent(event)
         }

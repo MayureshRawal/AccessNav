@@ -1,14 +1,23 @@
 package com.mayureshraval.accessnav.ui
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.GridLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.mayureshraval.accessnav.ble.ClusterLink
 import com.mayureshraval.accessnav.protocol.ClusterIcon
 import com.mayureshraval.accessnav.protocol.ClusterModels
+import com.mayureshraval.accessnav.protocol.PixelArtDash
 import com.mayureshraval.accessnav.protocol.SuzukiFrames
 import com.mayureshraval.accessnav.service.DashService
 import com.mayureshraval.accessnav.util.CodeMarks
@@ -48,6 +57,33 @@ class DashTestScreen(host: MainActivity) : Screen(host) {
     private val rawIconInput = ui.input("65", "0-255", numeric = true) {}.apply { gravity = Gravity.CENTER }
     private var weatherPick = 3 // RAIN
     private val rawFrame7Text = ui.text("", 11f, Palette.MUTED).apply { typeface = android.graphics.Typeface.MONOSPACE }
+
+    // Pixel Art / Emoji / Photo Pixel Grid Studio
+    private var pixelGrid = PixelArtDash.fromPreset(PixelArtDash.PRESETS[0])
+    private var lastPhotoLuma: Array<IntArray>? = null
+    private var photoThreshold = 128
+    private var photoInvert = false
+    private var stripStreaming = false
+    private var stripStepIdx = 0
+    private var stripByteSeq: List<Int> = emptyList()
+    private val pixelPreviewText = ui.text("", 11.5f, Palette.MUTED).apply { typeface = android.graphics.Typeface.MONOSPACE }
+    private lateinit var pixelCanvas: PixelGridView
+    private lateinit var streamBytesBtn: Button
+
+    private val stripStepper = object : Runnable {
+        override fun run() {
+            if (!stripStreaming || stripByteSeq.isEmpty()) return
+            if (DashService.linkState != ClusterLink.State.READY) {
+                stopStripStream()
+                return
+            }
+            val b = stripByteSeq[stripStepIdx % stripByteSeq.size]
+            val ascii = PixelArtDash.toAsciiTriptych(pixelGrid)
+            DashService.testCustomPixel(b, ascii.left4, ascii.mid6, ascii.right4)
+            stripStepIdx++
+            view.postDelayed(this, 450L)
+        }
+    }
 
     override val view: View
 
@@ -229,6 +265,66 @@ class DashTestScreen(host: MainActivity) : Screen(host) {
             radiusDp = 22,
         )
 
+        val presetStripRow = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        PixelArtDash.PRESETS.forEachIndexed { idx, preset ->
+            val pill = ui.text("${preset.badge} ${preset.name}", 11.5f, Palette.TEXT_SOFT, Ui.Weight.BOLD).apply {
+                background = ui.pressable(Palette.INSET, 10, Palette.BORDER)
+                setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    lastPhotoLuma = null
+                    pixelGrid = PixelArtDash.fromPreset(preset)
+                    pixelCanvas.setGrid(pixelGrid)
+                    refreshPixelPreview()
+                }
+            }
+            presetStripRow.addView(
+                pill,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    if (idx > 0) marginStart = ui.dp(6)
+                },
+            )
+        }
+        val presetScroll = HorizontalScrollView(ui.ctx).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(presetStripRow)
+        }
+        pixelCanvas = PixelGridView(ui.ctx, pixelGrid) { refreshPixelPreview() }
+        streamBytesBtn = ui.button("Stream Bytes (65–255)", Ui.Btn.SECONDARY, 46) { toggleStripStream() }
+        val pixelStudioCard = ui.card(
+            ui.text("Pixel Art, Emoji & Photo Grid (14×8)", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
+            ui.text(
+                "Draw directly on the 14×8 grid, pick an emoji template, or convert a gallery photo into pixel art. " +
+                    "Sends both ASCII density art to the cluster dot-matrix text fields AND mapped probe bytes (65–255) to the slot ID (Note: Suzuki Access hardware ROM cannot store custom bitmap uploads permanently in empty slots 65–255).",
+                11.5f, Palette.MUTED,
+            ),
+            presetScroll,
+            pixelCanvas,
+            ui.hstack(
+                6,
+                ui.button("Photo", Ui.Btn.SECONDARY, 40) { pickAndConvertPhoto() },
+                ui.button("Invert", Ui.Btn.SECONDARY, 40) { invertPixels() },
+                ui.button("Thr-", Ui.Btn.SECONDARY, 40) { shiftPhotoThreshold(-20) },
+                ui.button("Thr+", Ui.Btn.SECONDARY, 40) { shiftPhotoThreshold(20) },
+                ui.button("Clear", Ui.Btn.SECONDARY, 40) { clearPixels() },
+                weighted = true,
+            ),
+            pixelPreviewText,
+            ui.hstack(
+                8,
+                ui.button("Send Pixel Art", Ui.Btn.PRIMARY, 46) { sendPixelArtFrame() },
+                streamBytesBtn,
+                weighted = true,
+            ),
+            gapDp = 10,
+            radiusDp = 22,
+        )
+        refreshPixelPreview()
+
         val back = ui.text("‹", 30f, Palette.TEXT).apply {
             isClickable = true
             isFocusable = true
@@ -251,6 +347,7 @@ class DashTestScreen(host: MainActivity) : Screen(host) {
             textCard,
             alertCard,
             protocolCard,
+            pixelStudioCard,
             probeCard,
             ui.text(ICON_WARNING, 12f, Palette.WARN),
             ui.hstack(8, cycleButton, ui.button("Share Results", Ui.Btn.SECONDARY) { share() }, weighted = true),
@@ -340,6 +437,211 @@ class DashTestScreen(host: MainActivity) : Screen(host) {
 
     override fun onHide() {
         stopCycle()
+        stopStripStream()
+    }
+
+    private fun refreshPixelPreview() {
+        val ascii = PixelArtDash.toAsciiTriptych(pixelGrid)
+        stripByteSeq = PixelArtDash.toProbeByteSequence(pixelGrid, baseByte = 65)
+        val bytesPreview = stripByteSeq.take(7).joinToString(", ") + if (stripByteSeq.size > 7) "…" else ""
+        pixelPreviewText.text = "ASCII: \"${ascii.left4}\" | \"${ascii.mid6}\" | \"${ascii.right4}\"\n65–255 Probe Bytes: [$bytesPreview]"
+    }
+
+    private fun clearPixels() {
+        lastPhotoLuma = null
+        pixelGrid = PixelArtDash.emptyGrid()
+        pixelCanvas.setGrid(pixelGrid)
+        refreshPixelPreview()
+    }
+
+    private fun invertPixels() {
+        if (lastPhotoLuma != null) {
+            photoInvert = !photoInvert
+            pixelGrid = PixelArtDash.thresholdLuminance(lastPhotoLuma!!, photoThreshold, photoInvert)
+        } else {
+            for (y in 0 until PixelArtDash.GRID_H) {
+                for (x in 0 until PixelArtDash.GRID_W) {
+                    pixelGrid[y][x] = !pixelGrid[y][x]
+                }
+            }
+        }
+        pixelCanvas.setGrid(pixelGrid)
+        refreshPixelPreview()
+    }
+
+    private fun shiftPhotoThreshold(delta: Int) {
+        val luma = lastPhotoLuma ?: run {
+            host.toast("Pick a Photo first to adjust threshold")
+            return
+        }
+        photoThreshold = (photoThreshold + delta).coerceIn(30, 225)
+        pixelGrid = PixelArtDash.thresholdLuminance(luma, photoThreshold, photoInvert)
+        pixelCanvas.setGrid(pixelGrid)
+        refreshPixelPreview()
+        host.toast("Photo threshold: $photoThreshold")
+    }
+
+    private fun pickAndConvertPhoto() {
+        host.pickPixelArtPhoto { uri ->
+            if (uri == null) return@pickPixelArtPhoto
+            Thread {
+                val luma = decodePhotoLuminance(uri)
+                view.post {
+                    if (luma == null) {
+                        host.toast("Could not convert that photo")
+                    } else {
+                        lastPhotoLuma = luma
+                        photoThreshold = 128
+                        photoInvert = false
+                        pixelGrid = PixelArtDash.thresholdLuminance(luma, photoThreshold, photoInvert)
+                        pixelCanvas.setGrid(pixelGrid)
+                        refreshPixelPreview()
+                        host.toast("Photo converted to 14×8 pixel grid")
+                    }
+                }
+            }.start()
+        }
+    }
+
+    private fun decodePhotoLuminance(uri: android.net.Uri): Array<IntArray>? {
+        return try {
+            val raw = host.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) } ?: return null
+            val side = minOf(raw.width, raw.height)
+            val cropX = (raw.width - side) / 2
+            val cropY = (raw.height - side) / 2
+            val square = Bitmap.createBitmap(raw, cropX, cropY, side, side)
+            val scaled = Bitmap.createScaledBitmap(square, PixelArtDash.GRID_W, PixelArtDash.GRID_H, true)
+            val luma = Array(PixelArtDash.GRID_H) { IntArray(PixelArtDash.GRID_W) }
+            for (y in 0 until PixelArtDash.GRID_H) {
+                for (x in 0 until PixelArtDash.GRID_W) {
+                    val px = scaled.getPixel(x, y)
+                    val r = Color.red(px)
+                    val g = Color.green(px)
+                    val b = Color.blue(px)
+                    luma[y][x] = (0.299 * r + 0.587 * g + 0.114 * b).toInt().coerceIn(0, 255)
+                }
+            }
+            luma
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun sendPixelArtFrame() {
+        if (DashService.linkState != ClusterLink.State.READY) {
+            host.toast("Connect to the bike first")
+            return
+        }
+        stopCycle()
+        val ascii = PixelArtDash.toAsciiTriptych(pixelGrid)
+        val probeByte = stripByteSeq.firstOrNull() ?: 65
+        if (!DashService.testCustomPixel(probeByte, ascii.left4, ascii.mid6, ascii.right4)) {
+            host.toast(NAVIGATING)
+        } else {
+            host.toast("Sent Pixel Art (slot $probeByte + ASCII)")
+        }
+    }
+
+    private fun toggleStripStream() {
+        if (stripStreaming) {
+            stopStripStream()
+            return
+        }
+        if (DashService.linkState != ClusterLink.State.READY) {
+            host.toast("Connect to the bike first")
+            return
+        }
+        stopCycle()
+        stripByteSeq = PixelArtDash.toProbeByteSequence(pixelGrid, baseByte = 65)
+        stripStepIdx = 0
+        stripStreaming = true
+        streamBytesBtn.text = "Stop Stream"
+        view.post(stripStepper)
+    }
+
+    private fun stopStripStream() {
+        stripStreaming = false
+        view.removeCallbacks(stripStepper)
+        streamBytesBtn.text = "Stream Bytes (65–255)"
+    }
+
+    private inner class PixelGridView(
+        ctx: android.content.Context,
+        private var grid: Array<BooleanArray>,
+        private val onEdited: () -> Unit,
+    ) : View(ctx) {
+        private val offPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.INSET }
+        private val onPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.ACCENT_MID }
+        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Palette.BORDER
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+        }
+        private var paintMode = true
+        private var lastCellKey = -1
+
+        fun setGrid(next: Array<BooleanArray>) {
+            grid = next
+            invalidate()
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val w = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(ui.dp(240))
+            val h = (w * PixelArtDash.GRID_H / PixelArtDash.GRID_W.toFloat()).toInt()
+            setMeasuredDimension(w, h)
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (width <= 0 || height <= 0) return false
+            val cx = ((event.x / width) * PixelArtDash.GRID_W).toInt().coerceIn(0, PixelArtDash.GRID_W - 1)
+            val cy = ((event.y / height) * PixelArtDash.GRID_H).toInt().coerceIn(0, PixelArtDash.GRID_H - 1)
+            val key = cy * PixelArtDash.GRID_W + cx
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    paintMode = !grid[cy][cx]
+                    grid[cy][cx] = paintMode
+                    lastCellKey = key
+                    invalidate()
+                    onEdited()
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (key != lastCellKey) {
+                        lastCellKey = key
+                        if (grid[cy][cx] != paintMode) {
+                            grid[cy][cx] = paintMode
+                            invalidate()
+                            onEdited()
+                        }
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    lastCellKey = -1
+                    return true
+                }
+            }
+            return super.onTouchEvent(event)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val cw = width.toFloat() / PixelArtDash.GRID_W
+            val ch = height.toFloat() / PixelArtDash.GRID_H
+            val pad = ui.dp(2).toFloat()
+            val rad = ui.dp(4).toFloat()
+            for (y in 0 until PixelArtDash.GRID_H) {
+                for (x in 0 until PixelArtDash.GRID_W) {
+                    val l = x * cw + pad
+                    val t = y * ch + pad
+                    val r = (x + 1) * cw - pad
+                    val b = (y + 1) * ch - pad
+                    val lit = grid[y][x]
+                    canvas.drawRoundRect(l, t, r, b, rad, rad, if (lit) onPaint else offPaint)
+                    canvas.drawRoundRect(l, t, r, b, rad, rad, borderPaint)
+                }
+            }
+        }
     }
 
     private fun legendItem(label: String, color: Int): LinearLayout = LinearLayout(ui.ctx).apply {
