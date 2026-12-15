@@ -41,9 +41,16 @@ object RouteNavigator {
         val arrived: Boolean,
     )
 
+    data class SnappedRoutePoint(
+        val point: LatLngPoint,
+        val bearingDeg: Float,
+        val distanceFromRouteMeters: Double,
+        val segmentIndex: Int,
+    )
+
     private const val EARTH_RADIUS_M = 6_371_000.0
     private const val STEP_ADVANCE_M = 28.0
-    private const val OFF_ROUTE_M = 60.0
+    private const val OFF_ROUTE_M = 38.0
     private const val ARRIVAL_M = 30.0
 
     fun evaluate(
@@ -90,22 +97,28 @@ object RouteNavigator {
             )
         }
 
-        // Look ahead up to 4 steps so fast riding / skipped corners advance naturally.
+        // Scan all remaining steps (not just +4) so shortcuts or skipped turns catch up immediately.
         var bestIdx = startIdx
         var bestDist = Double.MAX_VALUE
-        val endIdx = minOf(steps.lastIndex, startIdx + 4)
-        for (i in startIdx..endIdx) {
+        for (i in startIdx..steps.lastIndex) {
             val d = distanceToStepMeters(pos, steps[i])
-            if (d < bestDist - 8.0 || (i > bestIdx && d <= bestDist + 10.0 && d <= 22.0)) {
+            if (d < bestDist - 8.0 || (i > bestIdx && d <= bestDist + 8.0 && d <= 22.0)) {
                 bestDist = d
                 bestIdx = i
             }
         }
 
-        // If already within 28 m of the end of the chosen step, move on to the next turn.
-        while (bestIdx < steps.lastIndex && haversineMeters(pos, steps[bestIdx].end) <= STEP_ADVANCE_M) {
-            bestIdx++
-            bestDist = distanceToStepMeters(pos, steps[bestIdx])
+        // Advance promptly once near corner end or already onto the next step polyline.
+        while (bestIdx < steps.lastIndex) {
+            val nearEnd = haversineMeters(pos, steps[bestIdx].end) <= STEP_ADVANCE_M
+            val nextDist = distanceToStepMeters(pos, steps[bestIdx + 1])
+            val remHere = remainingInStepMeters(pos, steps[bestIdx])
+            if (nearEnd || (nextDist <= 18.0 && remHere <= 32.0)) {
+                bestIdx++
+                bestDist = nextDist
+            } else {
+                break
+            }
         }
 
         val currentStep = steps[bestIdx]
@@ -247,6 +260,48 @@ object RouteNavigator {
 
     fun distanceToSegmentMeters(p: LatLngPoint, a: LatLngPoint, b: LatLngPoint): Double =
         projectOnSegment(p, a, b).first
+
+    /**
+     * Snaps a raw GPS fix onto the nearest road segment of [points] when within
+     * [maxSnapMeters], returning the road-locked coordinate and forward road bearing.
+     */
+    fun snapToRoute(
+        pos: LatLngPoint,
+        points: List<LatLngPoint>,
+        maxSnapMeters: Double = OFF_ROUTE_M,
+    ): SnappedRoutePoint? {
+        if (points.size < 2) return null
+        var bestDist = Double.MAX_VALUE
+        var bestProj = points[0]
+        var bestSeg = 0
+        for (i in 0 until points.lastIndex) {
+            val (d, proj) = projectOnSegment(pos, points[i], points[i + 1])
+            if (d < bestDist) {
+                bestDist = d
+                bestProj = proj
+                bestSeg = i
+            }
+        }
+        if (bestDist > maxSnapMeters) return null
+        val bearing = bearingDegrees(points[bestSeg], points[bestSeg + 1])
+        return SnappedRoutePoint(
+            point = bestProj,
+            bearingDeg = bearing,
+            distanceFromRouteMeters = bestDist,
+            segmentIndex = bestSeg,
+        )
+    }
+
+    /** Forward compass bearing in degrees [0, 360) from [a] toward [b]. */
+    fun bearingDegrees(a: LatLngPoint, b: LatLngPoint): Float {
+        val lat1 = Math.toRadians(a.latitude)
+        val lat2 = Math.toRadians(b.latitude)
+        val dLon = Math.toRadians(b.longitude - a.longitude)
+        val y = sin(dLon) * cos(lat2)
+        val x = cos(lat1) * sin(lat2) - sin(lat1) * cos(lat2) * cos(dLon)
+        val deg = Math.toDegrees(atan2(y, x))
+        return (((deg % 360.0) + 360.0) % 360.0).toFloat()
+    }
 
     fun formatDuration(seconds: Int): String {
         val totalMins = ((seconds + 59) / 60).coerceAtLeast(1)

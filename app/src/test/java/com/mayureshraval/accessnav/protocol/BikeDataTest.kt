@@ -37,6 +37,21 @@ class BikeDataTest {
         f[25] = 0xFF.toByte()
         f[28] = SuzukiFrames.checksum(f, SuzukiFrames.Checksum.SUM)
         assertNull(BikeData.parse(f)!!.engineTempC)
+
+        // Access 125 / Burgman frame where [25..27] is 24-bit fuel consumption (non-FF [26..27]):
+        // must not report 0°C or 1°C bogus engine temperature!
+        val accessConsume = bytes(sf250)
+        accessConsume[25] = 0x01
+        accessConsume[26] = 0x12
+        accessConsume[27] = 0x34
+        accessConsume[28] = SuzukiFrames.checksum(accessConsume, SuzukiFrames.Checksum.INVERTED)
+        assertNull(BikeData.parse(accessConsume)!!.engineTempC)
+
+        // Unpopulated byte [25] = 0x00 with FF FF must also not trigger fake 0°C alerts.
+        val zeroByte = bytes(sf250)
+        zeroByte[25] = 0x00
+        zeroByte[28] = SuzukiFrames.checksum(zeroByte, SuzukiFrames.Checksum.INVERTED)
+        assertNull(BikeData.parse(zeroByte)!!.engineTempC)
     }
 
     @Test fun saveAndLoad() {

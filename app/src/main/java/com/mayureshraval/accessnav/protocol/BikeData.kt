@@ -63,7 +63,14 @@ data class BikeData(
             val tripB = digits(frame, 17, 6) ?: return null
             val f = frame[24].toInt() and 0xFF
             val bars = if (f in '0'.code..('0'.code + MAX_FUEL_BARS)) f - '0'.code else null
-            val engine = (frame[25].toInt() and 0xFF).takeIf { it != NO_ENGINE_TEMP }
+            val b25 = frame[25].toInt() and 0xFF
+            val b26 = frame[26].toInt() and 0xFF
+            val b27 = frame[27].toInt() and 0xFF
+            // Gixxer / V-Strom put whole °C in [25] and FF FF in [26..27].
+            // Access 125 / Burgman put 24-bit fuel consumption in [25..27] (where b25 is 0x00/0x01 and b26/b27 != FF),
+            // so never misread b25 = 0x00 or non-FFFF trailing bytes as 0°C engine temperature.
+            val hasEngineSensor = (b26 == NO_ENGINE_TEMP && b27 == NO_ENGINE_TEMP)
+            val engine = if (hasEngineSensor && b25 != NO_ENGINE_TEMP && b25 > 0) b25 else null
             return BikeData(speed, odo, tripA / 10.0, tripB / 10.0, bars, null, engine)
         }
 

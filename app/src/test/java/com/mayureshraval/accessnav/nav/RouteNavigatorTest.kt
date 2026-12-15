@@ -128,4 +128,28 @@ class RouteNavigatorTest {
         assertEquals("Turn right onto Ghodbunder Rd", state.nextInstruction)
         assertEquals(ClusterIcon.TURN_RIGHT, state.nextIcon)
     }
+
+    @Test fun snapsJitteredGpsOntoRoadAndComputesRoadBearing() {
+        val route = listOf(p(19.2500, 72.9700), p(19.2600, 72.9700))
+        // ~15m east off the road -> snaps directly back onto longitude 72.9700 heading ~0 deg North
+        val snap = RouteNavigator.snapToRoute(p(19.2550, 72.97015), route, maxSnapMeters = 40.0)
+        assertTrue(snap != null)
+        assertEquals(72.9700, snap!!.point.longitude, 0.00001)
+        assertTrue(snap.bearingDeg < 5f || snap.bearingDeg > 355f)
+
+        // ~80m off-road -> does NOT falsely snap
+        assertNull(RouteNavigator.snapToRoute(p(19.2550, 72.9708), route, maxSnapMeters = 40.0))
+    }
+
+    @Test fun advancesAcrossMultiStepShortcutBeyondFourSteps() {
+        // 7 sequential 150m north segments; jump straight to step 5 -> evaluator catches step 5 immediately
+        val pts = (0..7).map { i -> p(19.2500 + i * 0.0014, 72.9700) }
+        val steps = (0 until 7).map { i ->
+            RouteNavigator.RouteStep("STRAIGHT", "Seg $i", 150, 20, pts[i], pts[i + 1], listOf(pts[i], pts[i + 1]))
+        }
+        val midSeg5 = p(pts[5].latitude + 0.0007, 72.9700)
+        val state = RouteNavigator.evaluate(steps, currentStepIdx = 0, pos = midSeg5, dest = pts.last(), destLabel = "End")
+        assertEquals(5, state.stepIndex)
+        assertFalse(state.offRoute)
+    }
 }

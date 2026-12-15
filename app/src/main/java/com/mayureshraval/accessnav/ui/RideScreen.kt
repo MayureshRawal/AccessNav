@@ -271,7 +271,7 @@ class RideScreen(host: MainActivity) : Screen(host) {
             " · " + formatTime(LocalTime.now())
         val live = DashService.liveBike
         val data = live ?: prefs.lastBike
-        val range = data?.takeIf { it.fuelBars != null }?.let { FuelStore.range(host, it.odoKm) }
+        val range = data?.takeIf { it.fuelBars != null }?.let { FuelStore.range(host, it.odoKm, it.fuelBars) }
         scooterSubText.text = buildString {
             append("Matte Black ABS · Ride Connect")
             data?.let { append("\nODO ${TripFormat.odo(it.odoKm)} km") }

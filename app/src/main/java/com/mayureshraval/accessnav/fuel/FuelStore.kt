@@ -46,9 +46,14 @@ object FuelStore {
 
     fun maxBars(ctx: Context): Int = ClusterModels.fromBleName(Prefs(ctx).clusterName).maxFuelBars
 
-    fun range(ctx: Context, odoKm: Int): Range? {
+    fun range(ctx: Context, odoKm: Int, liveBarsOverride: Int? = null): Range? {
         val spec = spec(ctx) ?: return null
-        val s = state(ctx)
+        val raw = state(ctx)
+        val s = if (liveBarsOverride != null && liveBarsOverride != raw.gaugeBars) {
+            raw.copy(gaugeBars = liveBarsOverride)
+        } else {
+            raw
+        }
         return FuelBook.range(s, odoKm, spec, FuelBook.mileage(s.refills), maxBars(ctx))
     }
 

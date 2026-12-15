@@ -32,9 +32,12 @@ class ThermalsScreen(host: MainActivity) : Screen(host) {
     private val tripsCard: LinearLayout
     private var barTrips: List<Trip> = emptyList()
     private val noReading = ui.text(
-        "Your bike's dash doesn't send an engine temperature, or none has come in yet. Turn the ignition on with the app connected.",
+        "Your Suzuki Access 125 dash shows C–H on the scooter LCD, but its BLE Frame '7' sends a 24-bit fuel consumption counter in bytes [25..27] instead of engine temperature — so C–H cannot be read over Bluetooth.",
         13f, Palette.MUTED,
     )
+    private val rawDiagText = ui.text("", 11f, Palette.MUTED).apply {
+        typeface = android.graphics.Typeface.MONOSPACE
+    }
 
     private val changed: () -> Unit = { render() }
 
@@ -83,6 +86,8 @@ class ThermalsScreen(host: MainActivity) : Screen(host) {
             gaugeCard,
             monitor,
             tripsCard,
+            ui.sectionHeader(R.drawable.ic_engine_temp, "Live BLE Frame '7' Telemetry"),
+            ui.card(rawDiagText, gapDp = 6),
             ui.sectionHeader(R.drawable.ic_engine_temp, "Thermal Settings"),
             settingsCard(),
             ui.infoNote("How Dash Alerts Work") {
@@ -97,11 +102,13 @@ class ThermalsScreen(host: MainActivity) : Screen(host) {
 
     override fun onShow() {
         Thermals.addListener(changed)
+        DashService.addStateListener(changed)
         render()
     }
 
     override fun onHide() {
         Thermals.removeListener(changed)
+        DashService.removeStateListener(changed)
     }
 
     private fun render() {
@@ -109,6 +116,13 @@ class ThermalsScreen(host: MainActivity) : Screen(host) {
         val live = DashService.liveBike?.engineTempC
         val known = live ?: prefs.lastBike?.engineTempC
         noReading.visibility = if (known == null && s.lastTempC == null) View.VISIBLE else View.GONE
+        val raw7 = DashService.lastFrame7Hex
+        val liveBike = DashService.liveBike
+        rawDiagText.text = when {
+            raw7 != null -> "Latest '7' Frame (Bytes 0..29):\n$raw7\n[25..27] = ${raw7.split(" ").drop(25).take(3).joinToString(" ")} (FF FF on °C dashes; fuel pulse on Access 125)"
+            liveBike != null -> "Connected (Fuel ${liveBike.fuelBars ?: "--"}/5 · ODO ${liveBike.odoKm} km) · Waiting for next '7' frame"
+            else -> "Not connected to scooter yet."
+        }
 
         val state = if (live != null) {
             if (prefs.engineBarMode) EngineState.ofBars(EngineState.chBars(live))

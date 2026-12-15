@@ -117,8 +117,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var apiUseCountedForWebView = false
 
     private var currentPos: GeoPoint? = null
+    private var rawGpsPos: GeoPoint? = null
+    private var lastGoodGpsAtMs: Long = 0L
     private var currentBearing = 0f
     private var currentSpeedKmh = 0
+    private var rerouteGen = 0
     private var destPos: GeoPoint? = null
     private var destLabel: String? = null
     private var destPlaceId: String? = null
@@ -2020,7 +2023,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             .mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }
             .maxByOrNull { it.time }
         if (best != null) {
-            currentPos = GeoPoint(best.latitude, best.longitude)
+            val pt = GeoPoint(best.latitude, best.longitude)
+            rawGpsPos = pt
+            currentPos = pt
             if (best.hasBearing()) currentBearing = best.bearing
         } else if (currentPos == null) {
             Parking.get(host)?.let { currentPos = GeoPoint(it.lat, it.lng) }
@@ -2032,10 +2037,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (listening || !hasLocationPermission()) return
         val lm = host.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
         listening = true
-        for (provider in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
-            if (runCatching { lm.isProviderEnabled(provider) }.getOrDefault(false)) {
-                runCatching { lm.requestLocationUpdates(provider, 1_500L, 2f, locationListener, Looper.getMainLooper()) }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            if (runCatching { lm.isProviderEnabled(LocationManager.FUSED_PROVIDER) }.getOrDefault(false)) {
+                runCatching { lm.requestLocationUpdates(LocationManager.FUSED_PROVIDER, 350L, 0f, locationListener, Looper.getMainLooper()) }
             }
+        }
+        if (runCatching { lm.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false)) {
+            runCatching { lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 350L, 0f, locationListener, Looper.getMainLooper()) }
+        }
+        if (runCatching { lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) }.getOrDefault(false)) {
+            runCatching { lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 2_000L, 5f, locationListener, Looper.getMainLooper()) }
         }
     }
 
@@ -2064,12 +2075,36 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun onGpsLocation(loc: Location) {
-        currentPos = GeoPoint(loc.latitude, loc.longitude)
+        val nowMs = System.currentTimeMillis()
+        val isGps = loc.provider == LocationManager.GPS_PROVIDER ||
+            (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && loc.provider == LocationManager.FUSED_PROVIDER)
+        val acc = if (loc.hasAccuracy()) loc.accuracy else 999f
+        // Reject choppy cell/Wi-Fi triangulation jumps whenever we have a recent GPS lock or poor accuracy.
+        if (!isGps && (nowMs - lastGoodGpsAtMs < 10_000L || acc > 45f)) return
+        if (acc > 65f && rawGpsPos != null) return
+        if (isGps && acc <= 35f) lastGoodGpsAtMs = nowMs
+
+        val rawPt = GeoPoint(loc.latitude, loc.longitude)
+        rawGpsPos = rawPt
         val spd = if (loc.hasSpeed()) (loc.speed * 3.6f).toInt() else 0
         currentSpeedKmh = spd
-        if (loc.hasBearing() && (spd >= 6 || !compassListening)) {
+
+        val snapped = if (activeRoutePoints.size >= 2) {
+            RouteNavigator.snapToRoute(rawPt.toNav(), activeRoutePoints.map { it.toNav() }, maxSnapMeters = 40.0)
+        } else {
+            null
+        }
+        currentPos = if (snapped != null) {
+            GeoPoint(snapped.point.latitude, snapped.point.longitude)
+        } else {
+            rawPt
+        }
+        if (snapped != null && spd >= 4) {
+            currentBearing = snapped.bearingDeg
+        } else if (loc.hasBearing() && (spd >= 4 || !compassListening)) {
             currentBearing = loc.bearing
         }
+
         if (navActive) {
             updateInAppGuidance()
         }
@@ -2636,18 +2671,85 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun querySuggestions(query: String, origin: GeoPoint?): List<SearchSuggestion> {
+        val effOrigin = origin ?: run {
+            seedInitialLocation()
+            currentPos
+        }
         val qLower = query.lowercase(Locale.US)
-        val prefix = if (qLower.startsWith("my") || qLower.startsWith("your") || qLower.contains("loc") || qLower.contains("park")) {
-            quickLocationSuggestions()
-        } else {
+        val isLocationQuery = qLower.startsWith("my") || qLower.startsWith("your") || qLower.contains("loc") || qLower.contains("park")
+        val prefix = if (isLocationQuery) quickLocationSuggestions() else emptyList()
+
+        val k = apiKey
+        val placesItems = if (k.isNotEmpty()) fetchPlacesAutocomplete(query, effOrigin, k) else emptyList()
+        val combined = ArrayList<SearchSuggestion>(placesItems)
+
+        if (combined.size < 4) {
+            val nomItems = fetchNominatimSuggestions(query, effOrigin)
+            nomItems.forEach { n ->
+                val dup = combined.any { it.title.equals(n.title, ignoreCase = true) && it.subtitle.equals(n.subtitle, ignoreCase = true) }
+                if (!dup) combined += n
+            }
+        }
+        if (combined.isEmpty()) {
+            combined += fetchGeocoderSuggestions(query, effOrigin)
+        }
+
+        val sortedClosestFirst = combined.sortedWith(
+            compareBy<SearchSuggestion> { it.distanceMeters ?: Int.MAX_VALUE }
+                .thenBy { it.title.lowercase(Locale.US) },
+        )
+        return (prefix + sortedClosestFirst).take(6)
+    }
+
+    /** Zero-API nearby POI search via OpenStreetMap Nominatim biased within ~50 km around [origin], sorted closest-first. */
+    private fun fetchNominatimSuggestions(query: String, origin: GeoPoint?): List<SearchSuggestion> {
+        return try {
+            val q = URLEncoder.encode(query, "UTF-8")
+            val biasParam = if (origin != null) {
+                val latPad = 0.45 // ~50 km
+                val lonPad = 0.48
+                String.format(
+                    Locale.US,
+                    "&viewbox=%.4f,%.4f,%.4f,%.4f&bounded=0",
+                    origin.longitude - lonPad,
+                    origin.latitude + latPad,
+                    origin.longitude + lonPad,
+                    origin.latitude - latPad,
+                )
+            } else {
+                ""
+            }
+            val url = URL("https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&countrycodes=in&limit=8&q=$q$biasParam")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 2_500
+                readTimeout = 2_500
+                setRequestProperty("User-Agent", "MayureshAccessNav/1.0")
+            }
+            if (conn.responseCode !in 200..299) return emptyList()
+            val arr = JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
+            val out = ArrayList<SearchSuggestion>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val lat = obj.optString("lat").toDoubleOrNull() ?: continue
+                val lon = obj.optString("lon").toDoubleOrNull() ?: continue
+                val pt = GeoPoint(lat, lon)
+                val distM = origin?.let { distanceMeters(it, pt).toInt() }
+                val addr = obj.optJSONObject("address")
+                val rawDisplay = obj.optString("display_name").trim()
+                val title = obj.optString("name").trim().ifBlank {
+                    rawDisplay.substringBefore(',').trim().ifBlank { query }
+                }
+                val sub = listOfNotNull(
+                    addr?.optString("suburb")?.takeIf { it.isNotBlank() } ?: addr?.optString("neighbourhood")?.takeIf { it.isNotBlank() },
+                    addr?.optString("city")?.takeIf { it.isNotBlank() } ?: addr?.optString("town")?.takeIf { it.isNotBlank() } ?: addr?.optString("state_district")?.takeIf { it.isNotBlank() },
+                    addr?.optString("state")?.takeIf { it.isNotBlank() },
+                ).distinct().joinToString(", ").ifBlank { rawDisplay.substringAfter(',', "").trim() }
+                out += SearchSuggestion(title, sub, null, pt, distM)
+            }
+            out.sortedBy { it.distanceMeters ?: Int.MAX_VALUE }
+        } catch (_: Exception) {
             emptyList()
         }
-        val k = apiKey
-        var items = if (k.isNotEmpty()) fetchPlacesAutocomplete(query, origin, k) else emptyList()
-        if (items.isEmpty()) {
-            items = fetchGeocoderSuggestions(query, origin)
-        }
-        return (prefix + items).take(5)
     }
 
     private fun buildSuggestionRow(
@@ -3147,7 +3249,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     val distM = pred.optInt("distanceMeters", -1).takeIf { it > 0 }
                     out += SearchSuggestion(main, sec, pid, null, distM)
                 }
-                return out
+                return out.sortedBy { it.distanceMeters ?: Int.MAX_VALUE }
             } catch (_: Exception) {
                 return emptyList()
             }
@@ -3209,9 +3311,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun resolveSearchQuery(query: String, origin: GeoPoint?): ResolvedPlace? {
+        val effOrigin = origin ?: run {
+            seedInitialLocation()
+            currentPos
+        }
         val k = apiKey
         if (k.isNotEmpty()) {
-            val topSuggestion = fetchPlacesAutocomplete(query, origin, k).firstOrNull()
+            val topSuggestion = fetchPlacesAutocomplete(query, effOrigin, k).firstOrNull()
             val topId = topSuggestion?.placeId
             if (!topId.isNullOrBlank()) {
                 resolvePlaceDetails(topId)?.let { details ->
@@ -3222,6 +3328,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     )
                 }
             }
+        }
+        val nearestNom = fetchNominatimSuggestions(query, effOrigin).firstOrNull { it.point != null }
+        if (nearestNom?.point != null) {
+            val qText = if (nearestNom.subtitle.isNotBlank()) "${nearestNom.title}, ${nearestNom.subtitle}" else nearestNom.title
+            return ResolvedPlace(nearestNom.point, nearestNom.title, qText, null)
         }
         return resolveGeocoderPlace(query)
     }
@@ -3261,7 +3372,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val pt = GeoPoint(addr.latitude, addr.longitude)
                 val distM = origin?.let { distanceMeters(it, pt).toInt() }
                 SearchSuggestion(title, sub, null, pt, distM)
-            }
+            }.sortedBy { it.distanceMeters ?: Int.MAX_VALUE }
         } catch (_: Exception) {
             emptyList()
         }
@@ -3509,6 +3620,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             trafficOn = true
             jsEval("setTraffic(true);")
         }
+        startLocationUpdates()
         NavRepository.beginInAppSession(destLabel)
         lastAltCheckAtMs = System.currentTimeMillis()
         voice.mode = prefs.voiceMode
@@ -3549,13 +3661,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             yieldInAppToExternalNav(NavRepository.latestExternal ?: NavRepository.current)
             return
         }
-        val pos = currentPos ?: return
+        val rawPos = rawGpsPos ?: currentPos ?: return
         val dest = destPos
         val label = destLabel ?: "Destination"
         val guidance = RouteNavigator.evaluate(
             steps = routeSteps,
             currentStepIdx = currentStepIdx,
-            pos = pos.toNav(),
+            pos = rawPos.toNav(),
             dest = dest?.toNav(),
             destLabel = label,
             leftHandTraffic = prefs.leftHandTraffic,
@@ -3595,15 +3707,81 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
 
         val nowMs = System.currentTimeMillis()
-        if (guidance.offRoute) {
-            if (nowMs - lastRerouteAtMs >= 15_000L && dest != null && !prefs.isMapsManualLimitReached()) {
+        if (guidance.offRoute && dest != null) {
+            // Instant 0-ms switch if the rider actually turned onto one of our already-loaded alternate routes!
+            val rawNavPt = rawPos.toNav()
+            var switchedAlt = false
+            if (routeOptions.size >= 2) {
+                for ((idx, opt) in routeOptions.withIndex()) {
+                    if (idx == selectedRouteIndex || opt.points.size < 2) continue
+                    val altSnap = RouteNavigator.snapToRoute(rawNavPt, opt.points.map { it.toNav() }, maxSnapMeters = 26.0)
+                    if (altSnap != null) {
+                        selectRouteOption(idx)
+                        host.toast("Following alternate route${opt.description.takeIf { it.isNotBlank() }?.let { " via $it" } ?: ""}")
+                        switchedAlt = true
+                        break
+                    }
+                }
+            }
+            if (!switchedAlt && nowMs - lastRerouteAtMs >= 3_500L) {
                 lastRerouteAtMs = nowMs
-                setDestination(dest, label, keepNavState = true, placeId = destPlaceId, queryText = destQueryText)
+                rerouteFromCurrentPosition(rawPos, dest, label)
             }
         } else if (nowMs - lastAltCheckAtMs >= 240_000L && dest != null && hasApiKey && !prefs.isMapsManualLimitReached()) {
             lastAltCheckAtMs = nowMs
-            checkAlternativesDuringNav(pos, dest)
+            checkAlternativesDuringNav(rawPos, dest)
         }
+    }
+
+    /** Seamlessly fetches a fresh route from current off-route position without clearing the active HUD. */
+    private fun rerouteFromCurrentPosition(origin: GeoPoint, target: GeoPoint, label: String) {
+        val rGen = ++rerouteGen
+        val travelMode = prefs.travelMode
+        val preferApi3d = mode == Mode.API_3D && hasApiKey && !prefs.isMapsManualLimitReached()
+        routeStatusNote = "Recalculating route…"
+        refresh3dHud()
+        refreshMinimal()
+        Thread {
+            val routes = if (preferApi3d) {
+                recordMapsApiUseWithRotation()
+                fetchRoutesApi(origin, target).ifEmpty {
+                    OsrmRouter.fetchRoutes(origin.latitude, origin.longitude, target.latitude, target.longitude, travelMode).map { r ->
+                        ComputedRoute(r.distanceMeters, r.durationSeconds, r.description, r.points.map { GeoPoint(it.latitude, it.longitude) }, emptyList(), r.steps)
+                    }
+                }
+            } else {
+                OsrmRouter.fetchRoutes(origin.latitude, origin.longitude, target.latitude, target.longitude, travelMode).map { r ->
+                    ComputedRoute(r.distanceMeters, r.durationSeconds, r.description, r.points.map { GeoPoint(it.latitude, it.longitude) }, emptyList(), r.steps)
+                }.ifEmpty {
+                    if (hasApiKey && !prefs.isMapsManualLimitReached()) {
+                        recordMapsApiUseWithRotation()
+                        fetchRoutesApi(origin, target)
+                    } else {
+                        emptyList()
+                    }
+                }
+            }
+            val chosen = routes.firstOrNull() ?: return@Thread
+            host.runOnUiThread {
+                if (rGen != rerouteGen || !navActive || destPos != target || chosen.points.size < 2) return@runOnUiThread
+                routeOptions = routes
+                selectedRouteIndex = 0
+                dismissedFasterAltKey = null
+                activeRoutePoints = chosen.points
+                activeTrafficIntervals = chosen.trafficIntervals
+                routeSteps = chosen.steps
+                currentStepIdx = 0
+                routeDistanceM = chosen.distanceMeters
+                routeDurationSec = chosen.durationSeconds
+                routeStatusNote = chosen.description.takeIf { it.isNotBlank() }?.let { "Rerouted via $it" }
+                updateFuelPredictionAndPumpCheck(checkPumps = true)
+                pushRouteToJs(chosen.points, target, label, fitCamera = false)
+                updateInAppGuidance()
+                saveActiveNavState()
+                refresh3dHud()
+                refreshMinimal()
+            }
+        }.start()
     }
 
     private fun selectRouteOption(idx: Int) {
@@ -3689,6 +3867,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun clearRoute() {
         searchGen++
+        rerouteGen++
         if (navActive) {
             navActive = false
             voice.reset()
@@ -4835,30 +5014,59 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   }
                 };
 
+                let scooterAnim = null;
+                let curMarkerLat = null, curMarkerLng = null, curMarkerHead = 0, curCamHead = 0;
+
+                function lerpAngle(a, b, t) {
+                  let d = ((b - a + 540) % 360) - 180;
+                  return ((a + d * t) + 360) % 360;
+                }
+
                 window.updateScooter = function(lat, lng, heading, recenter, tiltDeg, navMode, northUp) {
                   if (!map || !scooterMarker) return;
-                  const pos = { lat: lat, lng: lng };
-                  scooterMarker.setPosition(pos);
                   const targetHeading = recenter
                     ? (northUp ? 0 : ((navMode || outerLine) ? (heading || 0) : (map.getHeading() || 0)))
                     : (map.getHeading() || 0);
-                  const relDeg = ((heading || 0) - targetHeading + 360) % 360;
-                  lastRelDeg = relDeg;
-                  scooterMarker.setIcon({
-                    url: riderSvg(relDeg, currentTravelMode),
-                    scaledSize: new google.maps.Size(54, 54),
-                    anchor: new google.maps.Point(27, 27)
-                  });
-                  if (recenter) {
-                    const cam = {
-                      center: pos,
-                      tilt: tiltDeg,
-                      heading: targetHeading
-                    };
-                    if (navMode) cam.zoom = 18.2;
-                    map.moveCamera(cam);
-                    AccessBridge.onCameraHeading(targetHeading);
+                  const targetHdg = heading || 0;
+                  if (curMarkerLat === null || curMarkerLng === null) {
+                    curMarkerLat = lat; curMarkerLng = lng;
+                    curMarkerHead = targetHdg; curCamHead = targetHeading;
                   }
+                  const startLat = curMarkerLat, startLng = curMarkerLng;
+                  const startHead = curMarkerHead, startCam = curCamHead;
+                  const startMs = performance.now();
+                  const durMs = 360;
+                  if (scooterAnim) cancelAnimationFrame(scooterAnim);
+
+                  function tick(now) {
+                    const p = Math.min(1, (now - startMs) / durMs);
+                    const e = 1 - Math.pow(1 - p, 2); // smooth ease-out
+                    curMarkerLat = startLat + (lat - startLat) * e;
+                    curMarkerLng = startLng + (lng - startLng) * e;
+                    curMarkerHead = lerpAngle(startHead, targetHdg, e);
+                    curCamHead = lerpAngle(startCam, targetHeading, e);
+
+                    const pos = { lat: curMarkerLat, lng: curMarkerLng };
+                    scooterMarker.setPosition(pos);
+                    const relDeg = (curMarkerHead - curCamHead + 360) % 360;
+                    if (Math.abs(relDeg - lastRelDeg) >= 1.5 || p === 1) {
+                      lastRelDeg = relDeg;
+                      scooterMarker.setIcon({
+                        url: riderSvg(relDeg, currentTravelMode),
+                        scaledSize: new google.maps.Size(54, 54),
+                        anchor: new google.maps.Point(27, 27)
+                      });
+                    }
+                    if (recenter) {
+                      const cam = { center: pos, tilt: tiltDeg, heading: curCamHead };
+                      if (navMode) cam.zoom = 18.2;
+                      map.moveCamera(cam);
+                      if (p === 1) AccessBridge.onCameraHeading(targetHeading);
+                    }
+                    if (p < 1) scooterAnim = requestAnimationFrame(tick);
+                    else scooterAnim = null;
+                  }
+                  scooterAnim = requestAnimationFrame(tick);
                 };
 
                 window.setCameraHeading = function(deg) {

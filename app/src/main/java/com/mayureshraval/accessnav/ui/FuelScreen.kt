@@ -139,22 +139,26 @@ class FuelScreen(host: MainActivity) : Screen(host) {
 
     override fun onShow() {
         FuelStore.addListener(changed)
+        DashService.addStateListener(changed)
         render()
     }
 
     override fun onHide() {
         FuelStore.removeListener(changed)
+        DashService.removeStateListener(changed)
     }
 
     private fun render() {
         val state = FuelStore.state(host)
         val maxBars = FuelStore.maxBars(host)
         val mileage = FuelBook.mileage(state.refills)
-        val odo = DashService.liveBike?.odoKm ?: prefs.lastBike?.odoKm ?: state.lastOdoKm ?: 0
-        val range = FuelStore.range(host, odo)
+        val live = DashService.liveBike
+        val data = live ?: prefs.lastBike
+        val odo = data?.odoKm ?: state.lastOdoKm ?: 0
+        val bars = live?.fuelBars ?: data?.fuelBars ?: state.gaugeBars
+        val range = FuelStore.range(host, odo, bars)
         rangeText.text = FuelFormat.range(range)
         rangeText.post { gradientText(rangeText) }
-        val bars = state.gaugeBars
         val learnedBars = (1..maxBars).count { state.bars[it].samples > 0 }
         rangeNote.text = when {
             bars == null -> "Turn the ignition on with the app connected to read the fuel gauge"
