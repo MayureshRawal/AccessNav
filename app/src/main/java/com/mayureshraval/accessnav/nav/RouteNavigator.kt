@@ -162,7 +162,7 @@ object RouteNavigator {
             val maneuverIcon = iconForStep(upcoming, leftHandTraffic)
             // Keep the rider oriented on the current road until the next maneuver
             // is within 150 m. Do not show or announce a distant turn as immediate.
-            val showTurnNow = maneuverIcon in ROUNDABOUT_ICONS || distLeftInStep <= TURN_PREVIEW_METERS
+            val showTurnNow = distLeftInStep <= TURN_PREVIEW_METERS
             bannerIcon = if (showTurnNow) maneuverIcon else ClusterIcon.STRAIGHT
             bannerInstruction = if (showTurnNow) {
                 upcoming.instruction.ifBlank { maneuverIcon.label }
