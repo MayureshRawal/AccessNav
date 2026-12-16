@@ -1993,7 +1993,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         fun onSelectAltRoute(idx: Int) {
             host.runOnUiThread {
                 if (idx in routeOptions.indices && idx != selectedRouteIndex) {
-                    confirmRouteOption(idx)
+                    previewRouteOption(idx)
                 }
             }
         }
@@ -4964,18 +4964,37 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         refresh3dHud()
     }
 
-    private fun confirmRouteOption(idx: Int) {
+    private fun restoreActiveRoutePreview() {
+        previewRouteIndex = null
+        val dest = destPos ?: return
+        if (activeRoutePoints.size >= 2) {
+            pushRouteToJs(activeRoutePoints, dest, destLabel ?: "Destination", fitCamera = false,
+                trafficIntervals = activeTrafficIntervals, alts = routeOptions, chosenIndex = selectedRouteIndex)
+        }
+    }
+
+    private fun previewRouteOption(idx: Int) {
         val chosen = routeOptions.getOrNull(idx) ?: return
+        val dest = destPos ?: return
+        if (idx == selectedRouteIndex) {
+            host.toast("This route is already selected")
+            return
+        }
+        previewRouteIndex = idx
+        pushRouteToJs(chosen.points, dest, destLabel ?: "Destination", fitCamera = false,
+            trafficIntervals = chosen.trafficIntervals, alts = routeOptions, chosenIndex = idx)
         val road = chosen.description.ifBlank { "Route ${idx + 1}" }
         AlertDialog.Builder(host, host.dialogTheme)
-            .setTitle("Confirm route")
-            .setMessage("Lock $road for this trip? You can choose another route later from the route button.")
-            .setNegativeButton("Cancel", null)
+            .setTitle("Route preview")
+            .setMessage("Previewing $road (${formatDist(chosen.distanceMeters.toDouble())}). Confirm to switch and lock this route.")
+            .setNegativeButton("Keep current route") { _, _ -> restoreActiveRoutePreview() }
             .setPositiveButton("Confirm route") { _, _ ->
                 routeSelectionLocked = true
                 selectRouteOption(idx)
+                previewRouteIndex = null
                 host.toast("Route locked: $road")
             }
+            .setOnCancelListener { restoreActiveRoutePreview() }
             .show()
     }
 
@@ -5905,7 +5924,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (faster != null && fasterKey != dismissedFasterAltKey) {
             val via = faster.summary.description.takeIf { it.isNotBlank() }?.let { " via $it" } ?: ""
             fasterAltText.text = "${faster.label}$via"
-            fasterAltSwitchBtn.setOnClickListener { confirmRouteOption(faster.index) }
+            fasterAltSwitchBtn.setOnClickListener { previewRouteOption(faster.index) }
             fasterAltBanner.visibility = View.VISIBLE
         } else {
             fasterAltBanner.visibility = View.GONE
