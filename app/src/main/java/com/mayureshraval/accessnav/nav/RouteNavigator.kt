@@ -136,9 +136,18 @@ object RouteNavigator {
         // Advance promptly once near corner end or already onto the next step polyline.
         while (bestIdx < steps.lastIndex) {
             val nearEnd = haversineMeters(pos, steps[bestIdx].end) <= STEP_ADVANCE_M
-            val nextDist = distanceToStepMeters(pos, steps[bestIdx + 1])
+            val nextStep = steps[bestIdx + 1]
+            val nextDist = distanceToStepMeters(pos, nextStep)
             val remHere = remainingInStepMeters(pos, steps[bestIdx], bearingDeg.takeIf { speedKmh >= 8 })
-            if (nearEnd || (nextDist <= 18.0 && remHere <= 32.0)) {
+            // The proximity shortcut is useful after a GPS jump, but overlapping
+            // step polylines can make a future leg look reached while the rider is
+            // still travelling the opposite way on the current carriageway. Keep
+            // the explicit corner-end transition, and require course agreement
+            // before using geometry overlap alone to advance the step.
+            val nextBearing = nearestSegmentBearing(pos, nextStep)
+            val shortcutHeadingMatches = speedKmh < 8 || bearingDeg == null || nextBearing == null ||
+                angularDifference(bearingDeg, nextBearing) <= 55f
+            if (nearEnd || (nextDist <= 18.0 && remHere <= 32.0 && shortcutHeadingMatches)) {
                 bestIdx++
                 bestDist = nextDist
             } else {
