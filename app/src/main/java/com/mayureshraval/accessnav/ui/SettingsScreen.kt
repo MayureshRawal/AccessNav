@@ -100,7 +100,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             riderCard,
             setupBanner,
             ui.listCard(
-                menuRow(PAGE_DASH, R.drawable.ic_sec_gauge, "Dash"),
+                menuRow(PAGE_DASH, R.drawable.ic_turn_right, "Navigation & Voice"),
                 menuRow(PAGE_CALLS, R.drawable.ic_set_dialer, "Calls"),
                 menuRow(PAGE_MESSAGES, R.drawable.ic_sec_message, "Messages"),
             ),
