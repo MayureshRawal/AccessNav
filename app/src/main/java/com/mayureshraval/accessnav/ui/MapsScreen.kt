@@ -137,6 +137,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var rawGpsPos: GeoPoint? = null
     private var lastGoodGpsAtMs: Long = 0L
     private var currentBearing = 0f
+    private var currentGpsBearing: Float? = null
     private var currentSpeedKmh = 0
     private var rerouteGen = 0
     private var destPos: GeoPoint? = null
@@ -2545,6 +2546,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         } else {
             rawPt
         }
+        currentGpsBearing = when {
+            snapped != null && spd >= 4 -> snapped.bearingDeg
+            loc.hasBearing() && spd >= 4 -> loc.bearing
+            else -> null
+        }
         if (snapped != null && spd >= 4) {
             currentBearing = snapped.bearingDeg
         } else if (loc.hasBearing() && (spd >= 4 || !compassListening)) {
@@ -4835,7 +4841,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             dest = dest?.toNav(),
             destLabel = label,
             leftHandTraffic = prefs.leftHandTraffic,
-            bearingDeg = currentBearing,
+            bearingDeg = currentGpsBearing,
             speedKmh = currentSpeedKmh,
         )
         currentStepIdx = guidance.stepIndex
