@@ -393,6 +393,27 @@ object RouteNavigator {
         projectOnSegment(p, a, b).first
 
     /**
+     * Keep the last road-locked marker briefly through moderate GPS degradation.
+     * Accurate fixes and large displacements must never be hidden by this grace period.
+     */
+    fun shouldRetainLastSnappedPosition(
+        rawPosition: LatLngPoint,
+        lastSnappedPosition: LatLngPoint,
+        snapAgeMs: Long,
+        accuracyMeters: Float,
+        speedMetersPerSecond: Float,
+    ): Boolean {
+        if (snapAgeMs !in 0L..4_000L) return false
+        if (accuracyMeters <= 18f || accuracyMeters > 45f) return false
+        val plausibleDisplacement = maxOf(
+            24.0,
+            accuracyMeters.toDouble() * 0.75 +
+                speedMetersPerSecond.coerceAtLeast(0f).toDouble() * (snapAgeMs / 1_000.0),
+        )
+        return haversineMeters(rawPosition, lastSnappedPosition) <= plausibleDisplacement
+    }
+
+    /**
      * Snaps a raw GPS fix onto the nearest road segment of [points] when within
      * [maxSnapMeters], returning the road-locked coordinate and forward road bearing.
      */
