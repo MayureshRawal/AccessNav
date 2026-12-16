@@ -318,6 +318,8 @@ class VoiceGuidance(context: Context) {
                 .find(withoutTail)?.value?.trim()
             if (maneuver != null) {
                 val road = Regex("""(?i)\bonto\s+([^,.;]+)""").find(withoutTail)?.groupValues?.get(1)?.trim()
+                    ?.replace(Regex("""\bRd\b""", RegexOption.IGNORE_CASE), "Road")
+                    ?.replace(Regex("""\bSt\b""", RegexOption.IGNORE_CASE), "Street")
                 return if (!road.isNullOrBlank()) "$maneuver onto $road" else maneuver
             }
             return withoutTail.replace(" Rd", " Road").replace(" St", " Street").trim()
