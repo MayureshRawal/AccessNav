@@ -51,13 +51,31 @@ class RouteNavigatorTest {
             ),
         )
 
-        // Midpoint along step 0 (~250m north) -> should show upcoming TURN_RIGHT in ~250m
+        // Midpoint along step 0 (~250m north) -> turn is close enough to preview
         val state = RouteNavigator.evaluate(steps, 0, p(19.25225, 72.9700), step1End, "Thane Station")
         assertEquals(0, state.stepIndex)
         assertEquals(ClusterIcon.TURN_RIGHT, state.icon)
         assertTrue(state.metersToTurn in 210.0..290.0)
         assertFalse(state.offRoute)
         assertFalse(state.arrived)
+    }
+
+    @Test fun keepsStraightIconUntilTurnIsWithin350Meters() {
+        val a = p(19.2500, 72.9700)
+        val b = p(19.2545, 72.9700)
+        val c = p(19.2545, 72.9745)
+        val steps = listOf(
+            RouteNavigator.RouteStep("DEPART", "Head north", 500, 60, a, b, listOf(a, b)),
+            RouteNavigator.RouteStep("TURN_RIGHT", "Turn right onto Service Rd", 470, 70, b, c, listOf(b, c)),
+        )
+        val far = RouteNavigator.evaluate(steps, 0, p(19.2513, 72.9700), c, "End")
+        assertTrue(far.metersToTurn > 350.0)
+        assertEquals(ClusterIcon.STRAIGHT, far.icon)
+        assertEquals("Continue straight", far.instruction)
+
+        val near = RouteNavigator.evaluate(steps, 0, p(19.2520, 72.9700), c, "End")
+        assertTrue(near.metersToTurn < 350.0)
+        assertEquals(ClusterIcon.TURN_RIGHT, near.icon)
     }
 
     @Test fun advancesStepNearTurnAndDetectsArrival() {
