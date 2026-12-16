@@ -42,7 +42,7 @@ class SetupScreen(host: MainActivity) : Screen(host) {
             addView(ui.vstack(
                 2,
                 ui.caption("First Run", color = Palette.ACCENT_SOFT),
-                ui.title("Set Up Mayuresh Access ABS RC"),
+                ui.title("Set Up SuperAccess"),
             ))
         }
         val intro = ui.vstack(

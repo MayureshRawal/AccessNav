@@ -147,7 +147,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var lastAutoSyncedHint: String? = null
     private var lastAutoSyncedWasRoadOnly = false
     private var pinDropMode = false
-    private var sheetExpanded = true
+    private var sheetExpanded = false
     private var satelliteOn = false
     private var northUpLocked = false
     private var mapHeadingDeg = 0f
@@ -778,6 +778,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 if (hasFocus && isEnabled && editable && text.toString().trim().length < 3 && !navActive) {
                     renderSuggestions(quickLocationSuggestions())
                 }
+                syncBottomChrome()
             }
             setOnClickListener {
                 if (isRouteLocked() && !searchEditingWhileLocked) {
@@ -1046,18 +1047,28 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         rightControlsCol = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.END
-            addView(compassBtn, LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)).apply { bottomMargin = ui.dp(10) })
-            addView(voiceFloatingRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = ui.dp(10) })
-            addView(satelliteCircleBtn, LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)).apply { bottomMargin = ui.dp(10) })
-            addView(musicCircleBtn, LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)))
+            addView(compassBtn, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)).apply { bottomMargin = ui.dp(8) })
+            addView(
+                LinearLayout(ui.ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(voicePopupStrip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        marginEnd = ui.dp(8)
+                    })
+                    addView(voiceCircleBtn, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)))
+                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = ui.dp(8) },
+            )
+            addView(satelliteCircleBtn, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)).apply { bottomMargin = ui.dp(8) })
+            addView(musicCircleBtn, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)))
         }
 
         // Bottom-left Re-centre pill shown when panned away from scooter
-        recenterPill = ui.text("⌖ Re-centre", 13f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
+        recenterPill = ui.text("⌖ Re-centre", 12f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
             gravity = Gravity.CENTER
             isSingleLine = true
             maxLines = 1
-            setPadding(ui.dp(14), ui.dp(9), ui.dp(16), ui.dp(9))
+            setPadding(ui.dp(12), ui.dp(7), ui.dp(13), ui.dp(7))
             background = ui.pressable(withAlpha(Palette.SHEET, 0xF5), 20, Palette.BORDER)
             elevation = ui.dp(5).toFloat()
             isClickable = true
@@ -1269,6 +1280,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             addView(metaText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = ui.dp(6)
             })
+            addView(fuelSummaryBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ui.dp(8)
+            })
             addView(drawerModeRow1, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = ui.dp(10)
             })
@@ -1319,15 +1333,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             onSetExpanded = { expanded -> setSheetExpanded(expanded) },
         ).apply {
             orientation = LinearLayout.VERTICAL
-            background = ui.rounded(withAlpha(Palette.SHEET, 0xF7), 22, Palette.BORDER)
+            background = ui.rounded(withAlpha(Palette.SHEET, 0xF7), 20, Palette.BORDER)
             elevation = ui.dp(8).toFloat()
-            setPadding(ui.dp(14), ui.dp(4), ui.dp(14), ui.dp(12))
+            setPadding(ui.dp(14), ui.dp(2), ui.dp(14), ui.dp(10))
             addView(sheetHandleWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(sheetPeekRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(altRoutesStrip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            addView(fuelSummaryBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = ui.dp(6)
-            })
             addView(sheetDrawerContent, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
 
@@ -1468,6 +1479,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     fun clearRouteIfOpen(): Boolean {
+        if (mode == Mode.API_3D && (searchEditingWhileLocked || suggestionsCard.visibility == View.VISIBLE || searchInput.hasFocus())) {
+            searchEditingWhileLocked = false
+            searchInput.clearFocus()
+            hideSuggestions()
+            hideKeyboard()
+            updateSearchBarsState()
+            refresh3dHud()
+            return true
+        }
         if (mode == Mode.API_3D && navActive) {
             host.showTab(MainActivity.Tab.RIDE)
             host.toast("3D Navigation active · Tap Maps tab to return")
@@ -1769,14 +1789,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         @JavascriptInterface
         fun onMapTap() {
             host.runOnUiThread {
+                val wasEditing = searchEditingWhileLocked || searchInput.hasFocus() || suggestionsCard.visibility == View.VISIBLE
                 if (suggestionsCard.visibility == View.VISIBLE) {
                     hideSuggestions()
-                    hideKeyboard()
                 }
-                if (searchEditingWhileLocked) {
+                if (wasEditing) {
                     searchEditingWhileLocked = false
+                    searchInput.clearFocus()
                     hideKeyboard()
                     updateSearchBarsState()
+                    refresh3dHud()
                 }
                 if (voicePopupOpen) {
                     voicePopupOpen = false
@@ -2333,9 +2355,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (!isRouteLocked()) return
         searchEditingWhileLocked = true
         updateSearchBarsState()
+        syncBottomChrome()
         inp.post {
             inp.requestFocus()
             inp.selectAll()
+            syncBottomChrome()
             val imm = host.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
             imm?.showSoftInput(inp, InputMethodManager.SHOW_IMPLICIT)
         }
@@ -2426,7 +2450,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         lastAutoSyncedHint = null
         lastAutoSyncedWasRoadOnly = false
         NavRepository.clear()
-        sheetExpanded = true
+        sheetExpanded = false
         jsEval("setNavCameraMode(false);")
         if (clearDrawnRoute && destPos != null) {
             clearRoute()
@@ -2611,7 +2635,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         } else if (wasActive) {
             lastAutoSyncedHint = null
             lastAutoSyncedWasRoadOnly = false
-            sheetExpanded = true
+            sheetExpanded = false
             jsEval("setNavCameraMode(false);")
             updateControlPills()
             refresh3dHud()
@@ -3216,12 +3240,20 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     // ---- Live Search Recommendations + Geocoding --------------------------
 
     private fun syncBottomChrome() {
-        val hideForSuggestions = suggestionsCard.visibility == View.VISIBLE
-        bottomStack.visibility = if (hideForSuggestions) View.GONE else View.VISIBLE
-        rightControlsCol.visibility = if (hideForSuggestions) View.GONE else View.VISIBLE
-        if (!hideForSuggestions) {
+        val hideForEditing = searchEditingWhileLocked || searchInput.hasFocus() || suggestionsCard.visibility == View.VISIBLE
+        bottomStack.visibility = if (hideForEditing) View.GONE else View.VISIBLE
+        rightControlsCol.visibility = if (hideForEditing) View.GONE else View.VISIBLE
+        if (hideForEditing) {
+            fasterAltBanner.visibility = View.GONE
+            fuelRiskBanner.visibility = View.GONE
+            permissionBanner.visibility = View.GONE
+            listenerBanner.visibility = View.GONE
+        } else {
             musicStrip.view.visibility = if (prefs.showMusicBar) View.VISIBLE else View.GONE
             sheetDrawerContent.visibility = if (sheetExpanded) View.VISIBLE else View.GONE
+            permissionBanner.visibility = if (hasLocationPermission()) View.GONE else View.VISIBLE
+            listenerBanner.visibility = if (host.hasListenerAccess()) View.GONE else View.VISIBLE
+            fuelRiskBanner.visibility = if (activeFuelRiskNote.isNullOrBlank()) View.GONE else View.VISIBLE
         }
     }
 
@@ -3709,7 +3741,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             }
             currentStepIdx = 0
             lastGuidance = null
-            sheetExpanded = true
+            sheetExpanded = false
         }
         val modeName = travelModeShortLabel(prefs.travelMode).lowercase()
         routeOptions = emptyList()
@@ -3852,7 +3884,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun stopInAppNavigation(clearRouteToo: Boolean) {
         navActive = false
         lastGuidance = null
-        sheetExpanded = true
+        sheetExpanded = false
         voice.reset()
         NavRepository.clearInApp()
         jsEval("setNavCameraMode(false);")
@@ -3911,7 +3943,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             routeStatusNote = "Arrived at $label"
             host.toast("Arrived at $label")
             navActive = false
-            sheetExpanded = true
+            sheetExpanded = false
             prefs.activeNavJson = ""
             NavRepository.scheduleInAppEnd(6_000L)
             jsEval("setNavCameraMode(false);")
@@ -4119,7 +4151,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         activeFuelRiskNote = null
         fuelRiskWarnedKey = null
         fuelCheckGen++
-        sheetExpanded = true
+        sheetExpanded = false
         prefs.activeNavJson = ""
         jsEval("clearRoute();")
         followScooter = true

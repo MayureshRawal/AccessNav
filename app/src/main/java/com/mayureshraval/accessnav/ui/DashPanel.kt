@@ -239,16 +239,40 @@ class DashPanel(private val host: MainActivity) {
         renderParked(if (nav == null) parked else null, live)
 
         if (!live) {
-            topDivider.visibility = View.GONE
+            val hasData = data != null
+            topDivider.visibility = if (hasData || nav != null) View.VISIBLE else View.GONE
             speed.visibility = View.GONE
-            fuelRow.visibility = View.GONE
-            reserveBanner.visibility = View.GONE
-            engineBlock.visibility = View.GONE
-            batteryBlock.visibility = View.GONE
+            if (data == null) {
+                fuelRow.visibility = View.GONE
+                reserveBanner.visibility = View.GONE
+            } else {
+                fuelRow.visibility = View.VISIBLE
+                val maxBars = FuelStore.maxBars(host)
+                val filled = (data.fuelBars ?: 0).coerceAtMost(maxBars)
+                fuel.showE = true
+                fuel.set(filled, maxBars)
+                fuelIcon.setImageResource(R.drawable.ic_fuel)
+                fuelIcon.setColorFilter(fuel.levelColor)
+                fuelRow.contentDescription =
+                    "Last fuel $filled of $maxBars bars" + (range?.let { ", about ${it.km} km left. Opens Fuel." } ?: "")
+                val showRange = range != null
+                rangeText.visibility = if (showRange) View.VISIBLE else View.GONE
+                rangeUnit.visibility = rangeText.visibility
+                rangeText.text = range?.let { "≈ ${it.km}" } ?: ""
+                val inReserve = data.fuelBars == 0
+                reserveBanner.visibility = if (inReserve) View.VISIBLE else View.GONE
+                reserveBanner.text = "Last Reading On Reserve" + (range?.let { " · about ${it.km} km left" } ?: "")
+                fuelRow.isClickable = true
+            }
+            renderEngine(data?.engineTempC, false)
+            renderBattery()
             etaRow.visibility = if (nav == null) View.GONE else View.VISIBLE
             eta.text = etaText ?: "--"
             remaining.text = nav?.remainingMeters?.let { formatDistance(it) } ?: "--"
-            chipsRow.visibility = View.GONE
+            chipsRow.visibility = View.VISIBLE
+            odo.text = data?.let { String.format(Locale.US, "%,d", it.odoKm) } ?: "--"
+            tripA.text = data?.let { String.format(Locale.US, "%.1f", it.tripAKm) } ?: "--"
+            tripB.text = data?.let { String.format(Locale.US, "%.1f", it.tripBKm) } ?: "--"
             sync.text = syncNote.orEmpty()
             sync.visibility = if (syncNote.isNullOrBlank()) View.GONE else View.VISIBLE
             sync.setTextColor(Palette.MUTED)
@@ -367,16 +391,22 @@ class DashPanel(private val host: MainActivity) {
         engineBlock.visibility = if (reading == null) View.GONE else View.VISIBLE
         if (reading == null) return
         if (!live) {
-            if (barMode) engineBar.setBars(null) else engineBar.set(null)
-            engineText.text = "--"
+            val bars = EngineState.chBars(reading)
+            if (barMode) {
+                engineBar.setBars(bars)
+                engineText.text = "$bars/6"
+            } else {
+                engineBar.set(reading)
+                engineText.text = reading.toString()
+            }
             engineText.setTextColor(Palette.MUTED)
             engineIcon.setColorFilter(Palette.MUTED)
             engineState.visibility = View.VISIBLE
-            engineState.text = "Bike Not Connected"
+            engineState.text = "Last Sync"
             engineState.setTextColor(Palette.MUTED)
-            engineState.background = ui.rounded(Accents.withAlpha(Palette.MUTED, 0x26), 8)
+            engineState.background = ui.rounded(Accents.withAlpha(Palette.MUTED, 0x1E), 8)
             engineState.setPadding(ui.dp(8), ui.dp(2), ui.dp(8), ui.dp(2))
-            engineBlock.contentDescription = "Engine temperature: bike not connected"
+            engineBlock.contentDescription = "Last recorded engine temp"
             return
         }
         val c = reading

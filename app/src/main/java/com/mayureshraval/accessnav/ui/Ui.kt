@@ -28,6 +28,8 @@ object Palette {
         private set
     var isAmoled = false
         private set
+    var currentMode = Mode.DARK
+        private set
 
     /** Opaque surface for sheets and dialogs. */
     var SHEET = 0
@@ -58,49 +60,130 @@ object Palette {
     // Live dash panel on the Ride tab.
     var PANEL_TOP = 0; var PANEL_BOTTOM = 0; var GLASS = 0; var GLASS_BORDER = 0; var TRACK = 0
 
-    enum class Mode { DARK, AMOLED, LIGHT }
+    enum class Mode { DARK, AMOLED, LIGHT, NORDIC, CRIMSON, FOREST, PAPER }
+
+    private data class ThemeSpec(
+        val light: Boolean,
+        val amoled: Boolean,
+        val bg: Long,
+        val surface: Long,
+        val border: Long,
+        val inset: Long,
+        val inputBorder: Long,
+        val sheet: Long,
+        val navBg: Long,
+        val text: Long,
+        val textSoft: Long,
+        val muted: Long,
+        val tile: Long,
+        val divider: Long,
+        val glass: Long,
+        val glassBorder: Long,
+        val track: Long,
+        val glow1Alpha: Int,
+        val glow2Alpha: Int,
+    )
+
+    private val specs: Map<Mode, ThemeSpec> = mapOf(
+        Mode.DARK to ThemeSpec(
+            light = false, amoled = false,
+            bg = 0xFF070A10, surface = 0x0FFFFFFF, border = 0x17FFFFFF, inset = 0x0AFFFFFF,
+            inputBorder = 0x21FFFFFF, sheet = 0xFF0D111A, navBg = 0xFF0A0D14,
+            text = 0xFFEEF2F8, textSoft = 0xFFC9D0DC, muted = 0xFF8792A6,
+            tile = 0x14FFFFFF, divider = 0x14FFFFFF, glass = 0x0DFFFFFF, glassBorder = 0x17FFFFFF, track = 0x17FFFFFF,
+            glow1Alpha = 0x52, glow2Alpha = 0x24,
+        ),
+        Mode.AMOLED to ThemeSpec(
+            light = false, amoled = true,
+            bg = 0xFF000000, surface = 0xFF0A0B0E, border = 0xFF18191E, inset = 0xFF050506,
+            inputBorder = 0xFF1F2026, sheet = 0xFF0A0B0E, navBg = 0xFF000000,
+            text = 0xFFF2F4F8, textSoft = 0xFFC9CFD9, muted = 0xFF7C8496,
+            tile = 0xFF121318, divider = 0xFF141519, glass = 0xFF0F1014, glassBorder = 0xFF1C1D22, track = 0xFF16171C,
+            glow1Alpha = 0, glow2Alpha = 0,
+        ),
+        Mode.LIGHT to ThemeSpec(
+            light = true, amoled = false,
+            bg = 0xFFF2F4F9, surface = 0xD8FFFFFF, border = 0x14101828, inset = 0x08101828,
+            inputBorder = 0x1F101828, sheet = 0xFFFFFFFF, navBg = 0xFFF7F8FB,
+            text = 0xFF0E1422, textSoft = 0xFF2E3746, muted = 0xFF667085,
+            tile = 0x0F101828, divider = 0x14101828, glass = 0x0A101624, glassBorder = 0x14101624, track = 0x17101624,
+            glow1Alpha = 0x24, glow2Alpha = 0x16,
+        ),
+        Mode.NORDIC to ThemeSpec(
+            light = false, amoled = false,
+            bg = 0xFF0C131E, surface = 0xFF151F30, border = 0xFF24344B, inset = 0xFF101826,
+            inputBorder = 0xFF2E405B, sheet = 0xFF131D2D, navBg = 0xFF0F1724,
+            text = 0xFFEAF1F9, textSoft = 0xFFC5D2E3, muted = 0xFF8396AE,
+            tile = 0xFF1D2A3F, divider = 0xFF223147, glass = 0xFF182436, glassBorder = 0xFF283A53, track = 0xFF202F45,
+            glow1Alpha = 0x3D, glow2Alpha = 0x1A,
+        ),
+        Mode.CRIMSON to ThemeSpec(
+            light = false, amoled = false,
+            bg = 0xFF10070B, surface = 0xFF1B0D13, border = 0xFF331823, inset = 0xFF140A0E,
+            inputBorder = 0xFF42202E, sheet = 0xFF190C11, navBg = 0xFF13080D,
+            text = 0xFFF7ECF0, textSoft = 0xFFD9C3CB, muted = 0xFFA28490,
+            tile = 0xFF26121A, divider = 0xFF2E1620, glass = 0xFF211017, glassBorder = 0xFF381B27, track = 0xFF2B151E,
+            glow1Alpha = 0x45, glow2Alpha = 0x1F,
+        ),
+        Mode.FOREST to ThemeSpec(
+            light = false, amoled = false,
+            bg = 0xFF06110E, surface = 0xFF0E1D18, border = 0xFF1C352C, inset = 0xFF0A1612,
+            inputBorder = 0xFF254439, sheet = 0xFF0D1A15, navBg = 0xFF081410,
+            text = 0xFFEAF6F0, textSoft = 0xFFC0D9CE, muted = 0xFF7B9B8E,
+            tile = 0xFF142821, divider = 0xFF193028, glass = 0xFF11231C, glassBorder = 0xFF203B31, track = 0xFF182F26,
+            glow1Alpha = 0x40, glow2Alpha = 0x1A,
+        ),
+        Mode.PAPER to ThemeSpec(
+            light = true, amoled = false,
+            bg = 0xFFF5F1E8, surface = 0xFFFFFDF8, border = 0xFFE3DCCD, inset = 0xFFECE6D8,
+            inputBorder = 0xFFD5CCB8, sheet = 0xFFFFFEFA, navBg = 0xFFFAF6EE,
+            text = 0xFF1A1815, textSoft = 0xFF3F3A33, muted = 0xFF736B5E,
+            tile = 0xFFEAE3D4, divider = 0xFFE3DCCD, glass = 0xFFEBE4D6, glassBorder = 0xFFDAD2C1, track = 0xFFE2DACB,
+            glow1Alpha = 0x1A, glow2Alpha = 0x10,
+        ),
+    )
 
     init { apply(null, Mode.DARK, Accents.DEFAULT) }
 
     fun apply(ctx: Context?, mode: Mode, accentKey: String) {
-        val light = mode == Mode.LIGHT
-        val amoled = mode == Mode.AMOLED
+        val spec = specs.getValue(mode)
+        val light = spec.light
+        currentMode = mode
         isLight = light
-        isAmoled = amoled
-        fun c(dark: Long, amoledColor: Long, lightColor: Long) =
-            (if (light) lightColor else if (amoled) amoledColor else dark).toInt()
-        BG = c(0xFF070A10, 0xFF000000, 0xFFF2F4F9)
-        SURFACE = c(0x0FFFFFFF, 0xFF0A0B0E, 0xC7FFFFFF)
-        BORDER = c(0x17FFFFFF, 0xFF18191E, 0x12101828)
-        INSET = c(0x0AFFFFFF, 0xFF050506, 0x08101828)
-        INPUT_BORDER = c(0x21FFFFFF, 0xFF1F2026, 0x1F101828)
-        SHEET = c(0xFF0D111A, 0xFF0A0B0E, 0xFFFFFFFF)
-        NAV_BG = c(0xFF0A0D14, 0xFF000000, 0xFFF7F8FB)
-        TEXT = c(0xFFEEF2F8, 0xFFF2F4F8, 0xFF0E1422)
-        TEXT_SOFT = c(0xFFC9D0DC, 0xFFC9CFD9, 0xFF2E3746)
-        MUTED = c(0xFF8792A6, 0xFF7C8496, 0xFF667085)
-        OK = c(0xFF4ADE9A, 0xFF4ADE9A, 0xFF16884A)
-        OK_BG = c(0x244ADE9A, 0x244ADE9A, 0xFFE3F6EA)
-        OK_BORDER = c(0x474ADE9A, 0x474ADE9A, 0xFFA9DEBE)
-        WARN = c(0xFFFFC966, 0xFFFFC966, 0xFF8F5D00)
-        WARN_BG = c(0x24FFC966, 0x24FFC966, 0xFFFFF3D6)
-        WARN_BORDER = c(0x47FFC966, 0x47FFC966, 0xFFEBCB86)
-        DANGER = c(0xFFFF7A8A, 0xFFFF7A8A, 0xFFC62F2F)
-        DANGER_BG = c(0x1FFF5A6E, 0x1FFF5A6E, 0xFFFDECEC)
-        DANGER_BORDER = c(0x47FF5A6E, 0x47FF5A6E, 0xFFF2B8B8)
-        TILE = c(0x14FFFFFF, 0xFF121318, 0x0F101828)
-        DIVIDER = c(0x14FFFFFF, 0xFF141519, 0x14101828)
-        RIPPLE = c(0x22FFFFFF, 0x22FFFFFF, 0x1A000000)
-        SWITCH_THUMB_OFF = c(0xFF8792A6, 0xFF7C8496, 0xFFFFFFFF)
-        MARK_RIGHT_FG = c(0xFFBFF3D4, 0xFFBFF3D4, 0xFF0E5A30)
-        MARK_WRONG_BG = c(0x3DFF5A6E, 0x3DFF5A6E, 0xFFFBE0E3)
-        MARK_WRONG_FG = c(0xFFFFB3BD, 0xFFFFB3BD, 0xFFA3192B)
-        UNTESTED_BORDER = c(0x21FFFFFF, 0xFF1F2026, 0x1F101828)
+        isAmoled = spec.amoled
+        fun sem(dark: Long, lightColor: Long) = (if (light) lightColor else dark).toInt()
+        BG = spec.bg.toInt()
+        SURFACE = spec.surface.toInt()
+        BORDER = spec.border.toInt()
+        INSET = spec.inset.toInt()
+        INPUT_BORDER = spec.inputBorder.toInt()
+        SHEET = spec.sheet.toInt()
+        NAV_BG = spec.navBg.toInt()
+        TEXT = spec.text.toInt()
+        TEXT_SOFT = spec.textSoft.toInt()
+        MUTED = spec.muted.toInt()
+        OK = sem(0xFF4ADE9A, 0xFF16884A)
+        OK_BG = sem(0x244ADE9A, 0xFFE3F6EA)
+        OK_BORDER = sem(0x474ADE9A, 0xFFA9DEBE)
+        WARN = sem(0xFFFFC966, 0xFF8F5D00)
+        WARN_BG = sem(0x24FFC966, 0xFFFFF3D6)
+        WARN_BORDER = sem(0x47FFC966, 0xFFEBCB86)
+        DANGER = sem(0xFFFF7A8A, 0xFFC62F2F)
+        DANGER_BG = sem(0x1FFF5A6E, 0xFFFDECEC)
+        DANGER_BORDER = sem(0x47FF5A6E, 0xFFF2B8B8)
+        TILE = spec.tile.toInt()
+        DIVIDER = spec.divider.toInt()
+        RIPPLE = sem(0x22FFFFFF, 0x1A000000)
+        SWITCH_THUMB_OFF = if (light) 0xFFFFFFFF.toInt() else MUTED
+        MARK_RIGHT_FG = sem(0xFFBFF3D4, 0xFF0E5A30)
+        MARK_WRONG_BG = sem(0x3DFF5A6E, 0xFFFBE0E3)
+        MARK_WRONG_FG = sem(0xFFFFB3BD, 0xFFA3192B)
+        UNTESTED_BORDER = INPUT_BORDER
         PANEL_TOP = SURFACE
         PANEL_BOTTOM = SURFACE
-        GLASS = c(0x0DFFFFFF, 0xFF0F1014, 0x0A101624)
-        GLASS_BORDER = c(0x17FFFFFF, 0xFF1C1D22, 0x14101624)
-        TRACK = c(0x17FFFFFF, 0xFF16171C, 0x17101624)
+        GLASS = spec.glass.toInt()
+        GLASS_BORDER = spec.glassBorder.toInt()
+        TRACK = spec.track.toInt()
 
         val a = Accents.resolve(ctx, accentKey, light)
         ACCENT = a[0]
@@ -111,8 +194,8 @@ object Palette {
         ACCENT_SOFT = if (light) a[0] else a[1]
         ACCENT_BG = Accents.withAlpha(ACCENT, if (light) 0x1F else 0x2E)
         ACCENT_GLOW = if (light) 0 else Accents.withAlpha(ACCENT_MID, 0x8C)
-        BG_GLOW_1 = when (mode) { Mode.DARK -> Accents.withAlpha(ACCENT, 0x61); Mode.LIGHT -> Accents.withAlpha(ACCENT, 0x29); Mode.AMOLED -> 0 }
-        BG_GLOW_2 = when (mode) { Mode.DARK -> Accents.withAlpha(ACCENT_END, 0x29); Mode.LIGHT -> Accents.withAlpha(ACCENT_END, 0x1A); Mode.AMOLED -> 0 }
+        BG_GLOW_1 = if (spec.glow1Alpha == 0) 0 else Accents.withAlpha(ACCENT, spec.glow1Alpha)
+        BG_GLOW_2 = if (spec.glow2Alpha == 0) 0 else Accents.withAlpha(ACCENT_END, spec.glow2Alpha)
     }
 
     /** Older callers: Dark or Light with the default accent. */

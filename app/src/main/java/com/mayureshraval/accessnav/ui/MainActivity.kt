@@ -68,7 +68,7 @@ class MainActivity : Activity() {
         AppLog.attach(this)
         prefs = Prefs(this)
         val mode = themeMode()
-        val light = mode == Palette.Mode.LIGHT
+        val light = mode == Palette.Mode.LIGHT || mode == Palette.Mode.PAPER
         Palette.apply(this, mode, prefs.accent)
         setTheme(if (light) R.style.Theme_MayureshNav_Light else R.style.Theme_MayureshNav)
         super.onCreate(savedInstanceState)
@@ -124,18 +124,18 @@ class MainActivity : Activity() {
         Prefs.THEME_LIGHT -> Palette.Mode.LIGHT
         Prefs.THEME_DARK -> Palette.Mode.DARK
         Prefs.THEME_AMOLED -> Palette.Mode.AMOLED
+        Prefs.THEME_NORDIC -> Palette.Mode.NORDIC
+        Prefs.THEME_CRIMSON -> Palette.Mode.CRIMSON
+        Prefs.THEME_FOREST -> Palette.Mode.FOREST
+        Prefs.THEME_PAPER -> Palette.Mode.PAPER
         else -> if ((resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES
         ) Palette.Mode.DARK else Palette.Mode.LIGHT
     }
 
-    private fun currentMode(): Palette.Mode = when {
-        Palette.isLight -> Palette.Mode.LIGHT
-        Palette.isAmoled -> Palette.Mode.AMOLED
-        else -> Palette.Mode.DARK
-    }
+    private fun currentMode(): Palette.Mode = Palette.currentMode
 
-    /** Switches between System, Light, Dark and AMOLED; the screen is rebuilt in the new colours. */
+    /** Switches app surface theme; the screen is rebuilt cleanly in the new colours. */
     fun setThemeChoice(choice: Int) {
         if (prefs.theme == choice) return
         prefs.theme = choice
@@ -183,7 +183,7 @@ class MainActivity : Activity() {
             when (s) {
                 is Updater.State.Available -> {
                     launchCheckPending = false
-                    toast("Mayuresh Access ABS RC v${s.release.version} is available. See Settings > Updates.")
+                    toast("SuperAccess v${s.release.version} is available. See Settings > Updates.")
                 }
                 is Updater.State.UpToDate, is Updater.State.Failed -> launchCheckPending = false
                 else -> Unit
@@ -293,7 +293,7 @@ class MainActivity : Activity() {
             ui.vstack(
                 4,
                 ui.text("Bluetooth Is Off", 18f, Palette.TEXT, Ui.Weight.BOLD).apply { gravity = Gravity.CENTER },
-                ui.text("Mayuresh Nav needs Bluetooth to talk to your dash. This closes by itself once it's on.", 13f, Palette.MUTED)
+                ui.text("SuperAccess needs Bluetooth to talk to your dash. This closes by itself once it's on.", 13f, Palette.MUTED)
                     .apply { gravity = Gravity.CENTER },
             ),
             ui.button("Turn On Bluetooth", Ui.Btn.PRIMARY, 50) { turnOnBluetooth() },
@@ -924,21 +924,21 @@ class MainActivity : Activity() {
                 val info = try {
                     contentResolver.openInputStream(uri)?.use { com.mayureshraval.accessnav.backup.Backup.peek(it) }
                 } catch (e: com.mayureshraval.accessnav.backup.Backup.NewerBackup) {
-                    runOnUiThread { toast(e.message ?: "Update Mayuresh Nav first") }
+                    runOnUiThread { toast(e.message ?: "Update SuperAccess first") }
                     return@Thread
                 } catch (e: Exception) {
                     null
                 }
                 runOnUiThread {
                     if (info == null) {
-                        toast("That isn't a Mayuresh Nav backup")
+                        toast("That isn't a SuperAccess backup")
                         return@runOnUiThread
                     }
                     val made = backupTime(info.createdAt)
                     AlertDialog.Builder(this, dialogTheme)
                         .setTitle("Restore This Backup?")
                         .setMessage(
-                            "From $made (Mayuresh Nav v${info.appVersion})\n" +
+                            "From $made (SuperAccess v${info.appVersion})\n" +
                                 "${info.trips} trips · ${info.routes} routes · bike, fuel, papers, reminders and settings\n\n" +
                                 "This replaces what's in the app now. The app restarts when it's done.",
                         )

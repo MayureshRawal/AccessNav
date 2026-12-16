@@ -90,7 +90,7 @@ class RideScreen(host: MainActivity) : Screen(host) {
     private val bondedCard = ui.card(
         ui.text("Bike Paired In Android Settings", 14f, Palette.WARN, Ui.Weight.BOLD),
         ui.text(
-            "The dash won't let Mayuresh Nav connect while the bike is paired in your phone's Bluetooth settings. " +
+            "The dash won't let SuperAccess connect while the bike is paired in your phone's Bluetooth settings. " +
                 "Tap here, open the bike there and tap Forget (or Unpair).",
             12f, Palette.TEXT_SOFT,
         ),
@@ -108,11 +108,11 @@ class RideScreen(host: MainActivity) : Screen(host) {
         }
     }
 
-    private val scooterSubText = ui.text("Matte Black Edition · 124 cc", 12f, Palette.MUTED).apply {
-        maxLines = 2
+    private val scooterSubText = ui.text("Matte Black ABS · Ride Connect", 12f, Palette.MUTED).apply {
+        maxLines = 1
         ellipsize = android.text.TextUtils.TruncateAt.END
     }
-    private val scooterMetaChip = ui.text("Access 125 ABS RC", 10f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
+    private val scooterMetaChip = ui.text("SuperAccess 125", 10f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
         background = ui.rounded(Palette.ACCENT_BG, 8)
         setPadding(ui.dp(8), ui.dp(3), ui.dp(8), ui.dp(3))
     }
@@ -203,13 +203,13 @@ class RideScreen(host: MainActivity) : Screen(host) {
         scooterHeroCard = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = ui.pressable(Palette.SURFACE, 22, Palette.BORDER)
-            setPadding(ui.dp(16), ui.dp(12), ui.dp(12), ui.dp(12))
+            background = ui.pressable(Palette.SURFACE, 20, Palette.BORDER)
+            setPadding(ui.dp(16), ui.dp(10), ui.dp(12), ui.dp(10))
             isClickable = true
             isFocusable = true
             setOnClickListener { host.showTab(MainActivity.Tab.BIKE) }
             addView(scooterLeft, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = ui.dp(8) })
-            addView(scooterImg, LinearLayout.LayoutParams(ui.dp(146), ui.dp(98)))
+            addView(scooterImg, LinearLayout.LayoutParams(ui.dp(132), ui.dp(84)))
         }
 
         view = host.page(header, bondedCard, engineHotCard, lowRangeCard, panel.view, panel.chips, scooterHeroCard, musicStrip.view, rideCard, monthCard.view, linkButton)
@@ -272,12 +272,7 @@ class RideScreen(host: MainActivity) : Screen(host) {
         val live = DashService.liveBike
         val data = live ?: prefs.lastBike
         val range = data?.takeIf { it.fuelBars != null }?.let { FuelStore.range(host, it.odoKm, it.fuelBars) }
-        scooterSubText.text = buildString {
-            append("Matte Black ABS · Ride Connect")
-            data?.let { append("\nODO ${TripFormat.odo(it.odoKm)} km") }
-            val v = prefs.scooterBatteryVolts
-            if (v > 0f) append(String.format(Locale.US, " · %.1f V", v))
-        }
+        scooterSubText.text = if (live != null) "Live telemetry · Matte Black ABS" else "Matte Black ABS · Ride Connect"
         // Only from a live reading: an old one from a parked bike is no reason to warn.
         val engine = live?.engineTempC
         val hot = engine != null && if (prefs.engineBarMode) {

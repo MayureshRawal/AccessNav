@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Mayuresh Access ABS RC</string>
+    <string name="app_name">SuperAccess</string>
     <string name="channel_link">Dash Link</string>
     <string name="widget_range_description">Fuel range, ODO and whether the bike is connected</string>
 </resources>

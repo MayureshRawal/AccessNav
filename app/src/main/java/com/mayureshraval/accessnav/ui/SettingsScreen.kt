@@ -3,6 +3,7 @@ package com.mayureshraval.accessnav.ui
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.mayureshraval.accessnav.R
@@ -119,7 +120,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 menuRow(PAGE_TROUBLESHOOTING, R.drawable.ic_sec_wrench, "Troubleshooting"),
                 menuRow(null, R.drawable.ic_heart, "About & Support") { host.showAbout() },
             ),
-            ui.text("Mayuresh Access ABS RC ${host.versionName()} · Unofficial, not affiliated with Suzuki", 12f, Palette.MUTED)
+            ui.text("SuperAccess ${host.versionName()} · Unofficial, not affiliated with Suzuki", 12f, Palette.MUTED)
                 .apply { gravity = Gravity.CENTER },
         )
         (noResults.parent as? android.view.ViewGroup)?.let { box ->
@@ -269,8 +270,8 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             android.app.AlertDialog.Builder(host, host.dialogTheme)
                 .setTitle("Wake On Ignition")
                 .setMessage(
-                    "While the bike is parked, Mayuresh Nav stops completely. Android watches for your bike with the phone's own " +
-                        "Bluetooth and wakes Mayuresh Nav when the ignition comes on. Bluetooth has to stay on for this.",
+                    "While the bike is parked, SuperAccess stops completely. Android watches for your bike with the phone's own " +
+                        "Bluetooth and wakes SuperAccess when the ignition comes on. Bluetooth has to stay on for this.",
                 )
                 .setPositiveButton("OK", null)
                 .setNegativeButton("Turn Off") { _, _ ->
@@ -287,9 +288,9 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         android.app.AlertDialog.Builder(host, host.dialogTheme)
             .setTitle("Turn The Ignition On")
             .setMessage(
-                "Android needs to see your bike once. Turn the ignition on and tap Continue: Mayuresh Nav lets go of the dash " +
+                "Android needs to see your bike once. Turn the ignition on and tap Continue: SuperAccess lets go of the dash " +
                     "for a moment so Android can find it, then shows your bike in a list. Pick it and allow access. " +
-                    "After that, Mayuresh Nav sleeps while the bike is parked and wakes when you turn it on.",
+                    "After that, SuperAccess sleeps while the bike is parked and wakes when you turn it on.",
             )
             .setPositiveButton("Continue") { _, _ ->
                 host.setUpWake { ok ->
@@ -331,8 +332,12 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
 
     private fun themeName(t: Int) = when (t) {
         Prefs.THEME_LIGHT -> "Light"
-        Prefs.THEME_DARK -> "Dark"
+        Prefs.THEME_DARK -> "Midnight"
         Prefs.THEME_AMOLED -> "AMOLED"
+        Prefs.THEME_NORDIC -> "Nordic"
+        Prefs.THEME_CRIMSON -> "Crimson"
+        Prefs.THEME_FOREST -> "Forest"
+        Prefs.THEME_PAPER -> "Paper"
         else -> "System"
     }
 
@@ -668,7 +673,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 ui.infoNote("How Unknown Callers Are Spotted") {
                     host.showInfo(
                         "Unknown Callers",
-                        "With Contacts allowed, Mayuresh Nav checks the caller's number against your saved contacts. Without it, " +
+                        "With Contacts allowed, SuperAccess checks the caller's number against your saved contacts. Without it, " +
                             "it goes by your phone app's incoming-call notification: a saved contact shows a name, " +
                             "anyone else a number, Unknown or Private number. It then presses the notification's own " +
                             "Decline button, so it doesn't replace your caller ID app.\n\nIt needs a phone app with a Decline " +
@@ -747,7 +752,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 ui.infoNote("How Auto-Reply Works") {
                     host.showInfo(
                         "Auto-Reply",
-                        "When a WhatsApp message arrives while the bike is connected, Mayuresh Nav presses the Reply button on " +
+                        "When a WhatsApp message arrives while the bike is connected, SuperAccess presses the Reply button on " +
                             "WhatsApp's own notification and sends your reply, the same as replying from the notification " +
                             "yourself. Each chat gets one reply per window, however many messages it sends.\n\n" +
                             "SMS isn't answered: that would need the Send SMS permission. WhatsApp calls aren't answered either. " +
@@ -758,36 +763,81 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         )
     }
 
-    private fun appearancePage(): SettingsPage = SettingsPage(
-        host, "Appearance",
-        listOf(
-            ui.card(
-                ui.text("Theme", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
-                ui.segmented(listOf("System", "Light", "Dark", "AMOLED"), themeIndex(prefs.theme), padDp = 6, fill = true) { i ->
-                    host.setThemeChoice(
-                        when (i) {
-                            1 -> Prefs.THEME_LIGHT
-                            2 -> Prefs.THEME_DARK
-                            3 -> Prefs.THEME_AMOLED
-                            else -> Prefs.THEME_SYSTEM
-                        },
+    private fun appearancePage(): SettingsPage {
+        data class ThemeOpt(val id: Int, val label: String, val bg: Int, val card: Int, val dot: Int)
+        val options = listOf(
+            ThemeOpt(Prefs.THEME_SYSTEM, "System", 0xFF141824.toInt(), 0xFF22283A.toInt(), Palette.ACCENT),
+            ThemeOpt(Prefs.THEME_DARK, "Midnight", 0xFF070A10.toInt(), 0xFF151B28.toInt(), 0xFF60A5FA.toInt()),
+            ThemeOpt(Prefs.THEME_AMOLED, "AMOLED", 0xFF000000.toInt(), 0xFF0E1015.toInt(), 0xFF94A3B8.toInt()),
+            ThemeOpt(Prefs.THEME_LIGHT, "Light", 0xFFF2F4F9.toInt(), 0xFFFFFFFF.toInt(), 0xFF2563EB.toInt()),
+            ThemeOpt(Prefs.THEME_NORDIC, "Nordic Slate", 0xFF0C131E.toInt(), 0xFF182436.toInt(), 0xFF38BDF8.toInt()),
+            ThemeOpt(Prefs.THEME_CRIMSON, "Crimson", 0xFF10070B.toInt(), 0xFF241118.toInt(), 0xFFFB7185.toInt()),
+            ThemeOpt(Prefs.THEME_FOREST, "Forest", 0xFF06110E.toInt(), 0xFF12261E.toInt(), 0xFF34D399.toInt()),
+            ThemeOpt(Prefs.THEME_PAPER, "Warm Paper", 0xFFF5F1E8.toInt(), 0xFFFFFDF8.toInt(), 0xFFB45309.toInt()),
+        )
+        val themeGrid = ui.vstack(8)
+        options.chunked(2).forEach { pair ->
+            val row = LinearLayout(ui.ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            pair.forEachIndexed { idx, opt ->
+                val chosen = prefs.theme == opt.id
+                val swatch = LinearLayout(ui.ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(ui.dp(10), ui.dp(10), ui.dp(10), ui.dp(10))
+                    background = ui.pressable(
+                        if (chosen) Palette.ACCENT_BG else Palette.INSET,
+                        12,
+                        if (chosen) Palette.ACCENT_MID else Palette.BORDER,
                     )
-                },
-                ui.vstack(
-                    2,
-                    ui.text("Accent", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
-                    ui.text(
-                        if (Accents.wallpaperSupported) "Colours for the gauge, rings and buttons. Wallpaper takes them from your phone's wallpaper."
-                        else "Colours for the gauge, rings and buttons",
-                        12f, Palette.MUTED,
+                    isClickable = true
+                    isFocusable = true
+                    addView(
+                        FrameLayout(ui.ctx).apply {
+                            background = ui.rounded(opt.bg, 8, opt.dot)
+                            addView(
+                                View(ui.ctx).apply { background = ui.rounded(opt.card, 4) },
+                                FrameLayout.LayoutParams(ui.dp(14), ui.dp(10), Gravity.CENTER),
+                            )
+                        },
+                        LinearLayout.LayoutParams(ui.dp(28), ui.dp(22)).apply { marginEnd = ui.dp(8) },
+                    )
+                    addView(
+                        ui.text(opt.label, 12.5f, if (chosen) Palette.TEXT else Palette.TEXT_SOFT, if (chosen) Ui.Weight.BOLD else Ui.Weight.MEDIUM)
+                            .apply { maxLines = 1 },
+                    )
+                    setOnClickListener { host.setThemeChoice(opt.id) }
+                }
+                row.addView(
+                    swatch,
+                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (idx == 0) marginEnd = ui.dp(8)
+                    },
+                )
+            }
+            themeGrid.addView(row)
+        }
+        return SettingsPage(
+            host, "Appearance",
+            listOf(
+                ui.card(
+                    ui.text("Theme", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
+                    themeGrid,
+                    ui.vstack(
+                        2,
+                        ui.text("Accent", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
+                        ui.text(
+                            if (Accents.wallpaperSupported) "Colours for the gauge, rings and buttons. Wallpaper takes them from your phone's wallpaper."
+                            else "Colours for the gauge, rings and buttons",
+                            12f, Palette.MUTED,
+                        ),
                     ),
+                    ui.accentPicker(prefs.accent) { host.setAccentChoice(it) },
+                    ui.text("Fuel and warning colours stay consistent across themes.", 12f, Palette.MUTED),
+                    gapDp = 14,
                 ),
-                ui.accentPicker(prefs.accent) { host.setAccentChoice(it) },
-                ui.text("Fuel and warning colours stay the same in every accent.", 12f, Palette.MUTED),
-                gapDp = 14,
             ),
-        ),
-    )
+        )
+    }
 
     private fun updatesPage(): SettingsPage {
         val updates = UpdatesSection(host)
@@ -915,7 +965,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             listOf(
                 ui.listCard(
                     dashTest,
-                    ui.row("Arrow Status", "What Mayuresh Nav is sending to the dash right now", arrowStatus),
+                    ui.row("Arrow Status", "What SuperAccess is sending to the dash right now", arrowStatus),
                     ui.row("Traffic Side", "Decides roundabout and U-turn icons",
                         ui.segmented("Left", "Right", if (prefs.leftHandTraffic) 0 else 1) { prefs.leftHandTraffic = it == 0 }),
                     reload,
@@ -941,13 +991,6 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 arrowStatus.setTextColor(if (ready) Palette.OK else Palette.MUTED)
             },
         )
-    }
-
-    private fun themeIndex(t: Int) = when (t) {
-        Prefs.THEME_LIGHT -> 1
-        Prefs.THEME_DARK -> 2
-        Prefs.THEME_AMOLED -> 3
-        else -> 0
     }
 
     companion object {

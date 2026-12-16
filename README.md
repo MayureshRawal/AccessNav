@@ -1,8 +1,8 @@
 <div align="center">
 
-# 🛵 Suzuki Access Turn By Turn
+# 🛵 SuperAccess
 
-**Mayuresh Access ABS RC — Google Maps turn-by-turn navigation, ride diary, and smart fuel tracking on your Suzuki Ride Connect dashboard, hardened for privacy.**
+**SuperAccess — minimalist Google Maps turn-by-turn cockpit, ride diary, and smart fuel tracking for Suzuki Access 125 ABS Ride Connect, hardened for privacy.**
 
 [![Latest Release](https://img.shields.io/github/v/release/MayureshRawal/AccessNav?label=Latest%20APK&color=2D6BFF&style=for-the-badge)](https://github.com/MayureshRawal/AccessNav/releases/latest)
 [![Build Status](https://img.shields.io/github/actions/workflow/status/MayureshRawal/AccessNav/build.yml?label=Build&style=for-the-badge)](https://github.com/MayureshRawal/AccessNav/actions/workflows/build.yml)
@@ -17,7 +17,7 @@
 
 ## ✨ What This App Does (In Plain English)
 
-Instead of forcing you to use Suzuki's Mappls app, **Mayuresh Access ABS RC** connects directly to your scooter's digital console over Bluetooth LE and sends **real Google Maps directions** straight to your dashboard — while keeping your personal data strictly on your phone.
+Instead of forcing you to use Suzuki's Mappls app, **SuperAccess** connects directly to your scooter's digital console over Bluetooth LE and sends **real Google Maps directions** straight to your dashboard — while keeping your personal data strictly on your phone.
 
 | Feature | What it means for your ride |
 |---|---|

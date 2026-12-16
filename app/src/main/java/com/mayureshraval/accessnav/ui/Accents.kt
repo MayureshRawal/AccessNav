@@ -37,6 +37,8 @@ object Accents {
 
     val presets: List<Preset> = listOf(
         Preset("aurora", "Aurora", c(0xFF2D6BFF, 0xFF7FE0FF, 0xFFFF4F8B), c(0xFF2D6BFF, 0xFF1FA0D6, 0xFFE0336F), WHITE),
+        Preset("cobalt", "Cobalt", c(0xFF2563EB, 0xFF38BDF8, 0xFF22D3EE), c(0xFF1D4ED8, 0xFF0284C7, 0xFF0891B2), WHITE),
+        Preset("titanium", "Super Chrome", c(0xFFFF3B5C, 0xFFFF6B3D, 0xFFFBBF24), c(0xFFE11D48, 0xFFEA580C, 0xFFD97706), WHITE),
         Preset("ember", "Ember", c(0xFFFF3D2E, 0xFFFF8A3D, 0xFFFFC24A), c(0xFFE02A1C, 0xFFEC6A16, 0xFFD08F0C), WHITE),
         Preset("viridian", "Viridian", c(0xFF00A884, 0xFF3DE0B5, 0xFFB6F36A), c(0xFF00866A, 0xFF10A487, 0xFF5E9A16), WHITE),
         Preset("ultraviolet", "Ultraviolet", c(0xFF6B3DFF, 0xFFB06BFF, 0xFFFF5AC8), c(0xFF5A2EE8, 0xFF8E45E6, 0xFFD43AA2), WHITE),
