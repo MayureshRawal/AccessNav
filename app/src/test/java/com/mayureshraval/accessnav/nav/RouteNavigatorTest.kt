@@ -257,8 +257,8 @@ class RouteNavigatorTest {
 
 
     @Test fun routeSnapStaysNearPreviousSegmentAtSelfCrossing() {
-        val p0 = p(19.2500, 72.9700)
-        val p1 = p(19.2500, 72.9710)
+        val p0 = p(19.25005, 72.9695)
+        val p1 = p(19.25005, 72.9710)
         val p2 = p(19.2510, 72.9710)
         val p3 = p(19.2510, 72.9700)
         val crossing = p(19.2500, 72.9700)
