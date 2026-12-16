@@ -575,6 +575,9 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                     ui.switchRow("In-App Music Controls", "Show track info and play/pause/skip bar on Maps & Ride tabs", prefs.showMusicBar) {
                         prefs.showMusicBar = it
                     },
+                    ui.switchRow("Ask Destination On Google Maps Nav", "When you start navigation in Google Maps, offer to pick the same destination here so the route line can be drawn", prefs.askDestinationOnGmapsNav) {
+                        prefs.askDestinationOnGmapsNav = it
+                    },
                 ),
             ),
             showHook = { refreshKeyStatus() },

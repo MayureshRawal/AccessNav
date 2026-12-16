@@ -34,6 +34,11 @@ class Prefs(context: Context) {
         get() = sp.getString(K_RIDER, "") ?: ""
         set(v) = sp.edit().putString(K_RIDER, v).apply()
 
+    /** Ask for the destination here when Google Maps navigation starts without one we can read. */
+    var askDestinationOnGmapsNav: Boolean
+        get() = sp.getBoolean("ask_dest_gmaps_nav", true)
+        set(v) = sp.edit().putBoolean("ask_dest_gmaps_nav", v).apply()
+
     /** India drives on the left, which decides U-turn and roundabout artwork. */
     var leftHandTraffic: Boolean
         get() = sp.getBoolean(K_LHT, true)

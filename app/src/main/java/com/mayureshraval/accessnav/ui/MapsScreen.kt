@@ -169,6 +169,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var lastAutoSyncedHint: String? = null
     private var lastAutoSyncedWasRoadOnly = false
     @Volatile private var syncedRouteRejectedHint: String? = null
+    private var gmapsDestPromptShown = false
     private var pinDropMode = false
     private var sheetExpanded = false
     private var satelliteOn = false
@@ -3046,6 +3047,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             if (extRemS != null && extRemS > 0) routeDurationSec = extRemS
             dropMismatchedSyncedRoute(external)
             maybeAutoDrawSyncedRoute(external)
+            maybePromptForGmapsDestination(external)
             if (routeChangedInGmaps) {
                 updateFuelPredictionAndPumpCheck(checkPumps = true)
             } else if (activeFuelPlan == null && extRemM != null && extRemM > 0) {
@@ -3054,6 +3056,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             updateControlPills()
             refresh3dHud()
         } else if (wasActive) {
+            gmapsDestPromptShown = false
             lastAutoSyncedHint = null
             lastAutoSyncedWasRoadOnly = false
             sheetExpanded = false
@@ -3121,6 +3124,34 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 refreshMinimal()
             }
         }.start()
+    }
+
+    /**
+     * Google Maps navigation started but its notification gives no destination name, so no route can be
+     * drawn. Ask once per trip: pick the same destination here and the route is drawn, matched to the
+     * distance Google says is left.
+     */
+    private fun maybePromptForGmapsDestination(ext: NavSnapshot) {
+        if (gmapsDestPromptShown || !prefs.askDestinationOnGmapsNav) return
+        if (destPos != null || navActive) return
+        if (!ext.destinationHint.isNullOrBlank()) return
+        gmapsDestPromptShown = true
+        uiHandler.postDelayed({
+            if (externalNavSnap == null || destPos != null || navActive) return@postDelayed
+            val left = externalNavSnap?.remainingMeters?.takeIf { it > 0 }?.let { " (Google says ${formatDist(it)} left)" }.orEmpty()
+            AlertDialog.Builder(host, host.dialogTheme)
+                .setTitle("Google Maps navigation detected")
+                .setMessage("Google Maps doesn't share its destination, so the route line can't be drawn yet. Choose the same destination here and the app will draw the route that matches Google's$left.")
+                .setPositiveButton("Choose destination") { _, _ ->
+                    beginEditingLockedSearch(if (mode == Mode.API_3D) searchInput else minSearchInput)
+                }
+                .setNegativeButton("Not now", null)
+                .setNeutralButton("Don't ask again") { _, _ ->
+                    prefs.askDestinationOnGmapsNav = false
+                    host.toast("You can turn this back on in Settings")
+                }
+                .show()
+        }, 1500L)
     }
 
     /** Remove a drawn route that cannot be Google's: its end is farther away than Google's distance left. */
