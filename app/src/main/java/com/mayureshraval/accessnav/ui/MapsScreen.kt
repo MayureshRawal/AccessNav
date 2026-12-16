@@ -2721,6 +2721,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val ext = if (!navActive) externalNavSnap else null
         if (ext != null) {
             voice.reset()
+            if (clamped == Prefs.VOICE_CONCISE) {
+                if (closePopup) voicePopupOpen = false
+                updateControlPills()
+                refreshMinimal()
+                host.toast("Concise voice is available in in-app navigation; Google Maps voice is unchanged")
+                return
+            }
             val sent = NavRepository.sendExternalVoiceAction(clamped)
             if (closePopup) voicePopupOpen = false
             updateControlPills()
