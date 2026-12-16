@@ -8,6 +8,7 @@ on:
   push:
     branches:
       - "fix/3d-route-guidance"
+      - "fix/route-step-heading-guard"
       - "main"
       - "master"
     tags:
