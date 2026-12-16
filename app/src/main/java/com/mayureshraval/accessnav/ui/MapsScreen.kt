@@ -4823,16 +4823,20 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             yieldInAppToExternalNav(NavRepository.latestExternal ?: NavRepository.current)
             return
         }
-        val rawPos = rawGpsPos ?: currentPos ?: return
+        // Prefer the route-snapped fix when the GPS accuracy gate allowed one.
+        // This keeps countdown/progression aligned with the displayed scooter puck.
+        val navPos = currentPos ?: rawGpsPos ?: return
         val dest = destPos
         val label = destLabel ?: "Destination"
         val guidance = RouteNavigator.evaluate(
             steps = routeSteps,
             currentStepIdx = currentStepIdx,
-            pos = rawPos.toNav(),
+            pos = navPos.toNav(),
             dest = dest?.toNav(),
             destLabel = label,
             leftHandTraffic = prefs.leftHandTraffic,
+            bearingDeg = currentBearing,
+            speedKmh = currentSpeedKmh,
         )
         currentStepIdx = guidance.stepIndex
         lastGuidance = guidance
