@@ -6,6 +6,8 @@ name: Build
 # commits since the previous tag.
 on:
   push:
+    branches:
+      - "fix/3d-route-guidance"
     tags:
       - "v*"
   workflow_dispatch:
