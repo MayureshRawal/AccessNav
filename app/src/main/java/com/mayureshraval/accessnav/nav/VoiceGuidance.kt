@@ -309,26 +309,24 @@ class VoiceGuidance(context: Context) {
             else String.format(Locale.US, "%.1f kilometers", km)
         }
 
-        internal fun cleanInstruction(raw: String): String {
-            val withoutTail = raw.substringBefore(Regex("""\bpass by\b""").find(raw)?.value ?: "\u0000")
+        internal fun cleanInstruction(raw: String): String =
+            raw.replace(Regex("""\s+"""), " ")
+                .replace(" Rd", " Road")
+                .replace(" St", " Street")
+                .trim()
+
+        internal fun conciseInstruction(raw: String): String {
+            val clean = raw.substringBefore(Regex("""\bpass by\b""").find(raw)?.value ?: "\u0000")
                 .replace(Regex("""\([^)]*\)"""), " ")
                 .replace(Regex("""\brestricted usage road\b""", RegexOption.IGNORE_CASE), " ")
                 .replace(Regex("""\s+"""), " ").trim()
             val maneuver = Regex("""(?i)\b(turn (?:sharp |slight )?(?:left|right)|keep (?:left|right)|make a u-turn|u-turn|take (?:the )?exit|merge|continue straight|at (?:the )?roundabout[^,.;]*)""")
-                .find(withoutTail)?.value?.trim()
+                .find(clean)?.value?.trim()
             if (maneuver != null) {
-                val road = Regex("""(?i)\bonto\s+([^,.;]+)""").find(withoutTail)?.groupValues?.get(1)?.trim()
-                    ?.replace(Regex("""\bRd\b""", RegexOption.IGNORE_CASE), "Road")
-                    ?.replace(Regex("""\bSt\b""", RegexOption.IGNORE_CASE), "Street")
+                val road = Regex("""(?i)\bonto\s+([^,.;]+)""").find(clean)?.groupValues?.get(1)?.trim()
                 return if (!road.isNullOrBlank()) "$maneuver onto $road" else maneuver
             }
-            return withoutTail.replace(" Rd", " Road").replace(" St", " Street").trim()
-        }
-
-        internal fun conciseInstruction(raw: String): String {
-            val clean = cleanInstruction(raw)
-            return Regex("""(?i)\b(turn (?:sharp |slight )?(?:left|right)|keep (?:left|right)|make a u-turn|u-turn|take (?:the )?exit|merge|continue straight|at (?:the )?roundabout[^,.;]*)""")
-                .find(clean)?.value?.trim() ?: clean
+            return clean
         }
     }
 }
