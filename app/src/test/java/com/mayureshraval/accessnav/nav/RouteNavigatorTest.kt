@@ -198,6 +198,41 @@ class RouteNavigatorTest {
         assertTrue(state.offRoute)
     }
 
+
+    @Test fun doesNotRecoverToNearbyFutureLegWhenGpsHeadingDisagrees() {
+        val a = p(19.2500, 72.9700)
+        val b = p(19.2520, 72.9700)
+        val c = p(19.2540, 72.9700)
+        val d = p(19.2540, 72.9720)
+        val steps = listOf(
+            RouteNavigator.RouteStep("DEPART", "Head north", 220, 25, a, b, listOf(a, b)),
+            RouteNavigator.RouteStep("TURN_RIGHT", "Turn right", 220, 25, b, c, listOf(b, c)),
+            RouteNavigator.RouteStep("STRAIGHT", "Continue east", 220, 25, c, d, listOf(c, d)),
+        )
+        val state = RouteNavigator.evaluate(
+            steps, currentStepIdx = 0, pos = p(19.2530, 72.97005), dest = d,
+            destLabel = "End", bearingDeg = 180f, speedKmh = 25,
+        )
+        assertEquals(0, state.stepIndex)
+    }
+
+    @Test fun recoversOneLegWhenGpsHeadingMatchesNextLeg() {
+        val a = p(19.2500, 72.9700)
+        val b = p(19.2520, 72.9700)
+        val c = p(19.2540, 72.9700)
+        val d = p(19.2560, 72.9700)
+        val steps = listOf(
+            RouteNavigator.RouteStep("DEPART", "Head north", 220, 25, a, b, listOf(a, b)),
+            RouteNavigator.RouteStep("STRAIGHT", "Continue north", 220, 25, b, c, listOf(b, c)),
+            RouteNavigator.RouteStep("STRAIGHT", "Continue north", 220, 25, c, d, listOf(c, d)),
+        )
+        val state = RouteNavigator.evaluate(
+            steps, currentStepIdx = 0, pos = p(19.2530, 72.97005), dest = d,
+            destLabel = "End", bearingDeg = 0f, speedKmh = 25,
+        )
+        assertEquals(1, state.stepIndex)
+    }
+
     @Test fun formatsShortAndHourPlusDurationsCleanly() {
         assertEquals("27 min", RouteNavigator.formatDuration(27 * 60))
         assertEquals("2h", RouteNavigator.formatDuration(120 * 60))
@@ -257,9 +292,13 @@ class RouteNavigatorTest {
         val steps = (0 until 7).map { i ->
             RouteNavigator.RouteStep("STRAIGHT", "Seg $i", 150, 20, pts[i], pts[i + 1], listOf(pts[i], pts[i + 1]))
         }
-        val midSeg5 = p(pts[5].latitude + 0.0007, 72.9700)
-        val state = RouteNavigator.evaluate(steps, currentStepIdx = 0, pos = midSeg5, dest = pts.last(), destLabel = "End")
-        assertEquals(5, state.stepIndex)
+        val midSeg5 = p(pts[5].latitude + 0.00005, 72.9700)
+        val state = RouteNavigator.evaluate(
+            steps, currentStepIdx = 0, pos = midSeg5, dest = pts.last(),
+            destLabel = "End", bearingDeg = 0f, speedKmh = 25,
+        )
+        // A large GPS jump recovers conservatively, one leg per fix.
+        assertEquals(1, state.stepIndex)
         assertFalse(state.offRoute)
     }
 }
