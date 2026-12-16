@@ -64,10 +64,10 @@ class RouteNavigatorTest {
         )
 
         // Midpoint along step 0 (~250m north) -> turn is close enough to preview
-        val state = RouteNavigator.evaluate(steps, 0, p(19.25225, 72.9700), step1End, "Thane Station")
+        val state = RouteNavigator.evaluate(steps, 0, p(19.2534, 72.9700), step1End, "Thane Station")
         assertEquals(0, state.stepIndex)
         assertEquals(ClusterIcon.TURN_RIGHT, state.icon)
-        assertTrue(state.metersToTurn in 210.0..290.0)
+        assertTrue(state.metersToTurn in 90.0..150.0)
         assertFalse(state.offRoute)
         assertFalse(state.arrived)
     }
@@ -125,7 +125,8 @@ class RouteNavigatorTest {
         )
         val state = RouteNavigator.evaluate(steps, 0, p(19.2510, 72.9700), steps.last().end, "End")
         assertEquals(0, state.stepIndex)
-        assertEquals(ClusterIcon.TURN_RIGHT, state.icon)
+        assertEquals(ClusterIcon.STRAIGHT, state.icon)
+        assertEquals("Continue straight", state.instruction)
         assertTrue(state.metersToTurn > 300.0)
     }
 
@@ -140,8 +141,8 @@ class RouteNavigatorTest {
             RouteNavigator.RouteStep("TURN_RIGHT", "Turn right onto Service Road", 450, 50, c, d, listOf(c, d)),
         )
         val state = RouteNavigator.evaluate(steps, 0, p(19.2520, 72.9700), d, "End")
-        assertTrue(state.nextMetersToTurn != null)
-        assertTrue(state.nextMetersToTurn!! > state.metersToTurn + 300.0)
+        assertNull(state.nextMetersToTurn)
+        assertNull(state.nextInstruction)
     }
 
     @Test fun detectsOffRouteWhenFarFromPolyline() {
@@ -172,7 +173,7 @@ class RouteNavigatorTest {
             RouteNavigator.RouteStep("TURN_LEFT", "  turn left   toward Waghbil Rd ", 330, 45, p2, p3, listOf(p2, p3)),
         )
 
-        val state = RouteNavigator.evaluate(steps, 0, p(19.2520, 72.9700), p3, "Waghbil")
+        val state = RouteNavigator.evaluate(steps, 0, p(19.2531, 72.9700), p3, "Waghbil")
         assertEquals("Turn left toward Waghbil Rd", state.instruction)
         assertNull(state.nextInstruction)
         assertNull(state.nextIcon)
@@ -189,7 +190,7 @@ class RouteNavigatorTest {
             RouteNavigator.RouteStep("TURN_RIGHT", "Turn right onto Ghodbunder Rd", 330, 45, p2, p3, listOf(p2, p3)),
         )
 
-        val state = RouteNavigator.evaluate(steps, 0, p(19.2520, 72.9700), p3, "Thane")
+        val state = RouteNavigator.evaluate(steps, 0, p(19.2531, 72.9700), p3, "Thane")
         assertEquals("Turn left toward Waghbil Rd", state.instruction)
         assertEquals("Turn right onto Ghodbunder Rd", state.nextInstruction)
         assertEquals(ClusterIcon.TURN_RIGHT, state.nextIcon)
