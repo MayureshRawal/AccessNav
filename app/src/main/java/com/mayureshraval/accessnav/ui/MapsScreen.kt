@@ -158,6 +158,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var routeSteps: List<RouteNavigator.RouteStep> = emptyList()
     private var routeOptions: List<ComputedRoute> = emptyList()
     private var selectedRouteIndex: Int = 0
+    private var previewRouteIndex: Int? = null
     /** Explicitly confirmed route; prevents automatic switching to a preloaded alternative. */
     private var routeSelectionLocked: Boolean = false
     private var dismissedFasterAltKey: String? = null
@@ -179,6 +180,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     /** Last positive remaining-distance value reported by the active external Google Maps trip. */
     private var lastExternalRemainingMeters: Int? = null
     private var externalReroutePending = false
+    private var externalOffRouteFixes = 0
     private var lastExternalRerouteAtMs = 0L
     private var externalRerouteGen = 0
 
@@ -212,6 +214,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var suppressMinSearchWatch = false
     private var viewsReady = false
     private var searchEditingWhileLocked = false
+    private var showAllRecentSearches = false
+    private val recentSearchPrefs by lazy { host.getSharedPreferences("accessnav_recent_searches", Context.MODE_PRIVATE) }
     private var lastProgressSegIdx = -1
     private var lastProgressPoint: GeoPoint? = null
     private var lastJsProgressPoint: GeoPoint? = null
@@ -1940,11 +1944,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                             val nextKey = rotateKeyAndNotify(loadedWithKey.ifEmpty { apiKey }, "Server HTTP 429 (Maps JS OverQuota)")
                             if (nextKey != null) return true
                         }
-                        val friendly = parseGoogleMapsConsoleError(text)
-                        host.runOnUiThread {
-                            mapAuthError = true
-                            routeStatusNote = friendly
-                            refresh3dHud()
+                        val authFailure = listOf("BillingNotEnabledMapError", "RefererNotAllowedMapError", "InvalidKeyMapError", "MissingKeyMapError", "ExpiredKeyMapError", "ApiNotActivatedMapError", "ApiTargetBlockedMapError", "ApiProjectMapError").any { text.contains(it) }
+                        if (authFailure) {
+                            val friendly = parseGoogleMapsConsoleError(text)
+                            host.runOnUiThread {
+                                mapAuthError = true
+                                routeStatusNote = "Maps JavaScript API: $friendly"
+                                refresh3dHud()
+                            }
+                        } else {
+                            AppLog.d("Maps", "Non-auth Google Maps console message: ${text.take(180)}")
                         }
                     }
                     return true
@@ -2074,13 +2083,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val nextKey = rotateKeyAndNotify(loadedWithKey.ifEmpty { apiKey }, "Server HTTP 429 (Maps JS)")
                 if (nextKey != null) return
             }
+            val authFailure = listOf("BillingNotEnabledMapError", "RefererNotAllowedMapError", "InvalidKeyMapError", "MissingKeyMapError", "ExpiredKeyMapError", "ApiNotActivatedMapError", "ApiTargetBlockedMapError", "ApiProjectMapError").any { msg.contains(it) }
             host.runOnUiThread {
-                mapAuthError = true
-                if (routeStatusNote.isNullOrBlank()) {
-                    routeStatusNote = msg
+                if (authFailure) {
+                    mapAuthError = true
+                    routeStatusNote = "Maps JavaScript API: ${parseGoogleMapsConsoleError(msg)}"
+                    refresh3dHud()
+                } else {
+                    AppLog.d("Maps", "Map warning (not an API-key rejection): ${msg.take(180)}")
                 }
-                refresh3dHud()
-                host.toast(routeStatusNote ?: msg)
             }
         }
     }
@@ -2507,8 +2518,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val spd = if (loc.hasSpeed()) (loc.speed * 3.6f).toInt() else 0
         currentSpeedKmh = spd
 
-        val snapped = if (activeRoutePoints.size >= 2) {
-            RouteNavigator.snapToRoute(rawPt.toNav(), activeRoutePoints.map { it.toNav() }, maxSnapMeters = 40.0)
+        val snapped = if (activeRoutePoints.size >= 2 && acc <= 25f) {
+            // Avoid snapping across a divided or parallel carriageway.
+            RouteNavigator.snapToRoute(rawPt.toNav(), activeRoutePoints.map { it.toNav() }, maxSnapMeters = 16.0)
         } else {
             null
         }
@@ -2540,7 +2552,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             updateScooterOnMap(animate = followScooter)
             refresh3dHud()
         }
-        if (externalReroutePending && externalNavSnap != null && isGps && acc <= 35f) {
+        if (externalNavSnap != null && !navActive && isGps && acc <= 25f && activeRoutePoints.size >= 2) {
+            val routeSnap = RouteNavigator.snapToRoute(rawPt.toNav(), activeRoutePoints.map { it.toNav() }, maxSnapMeters = 22.0)
+            externalOffRouteFixes = if (routeSnap == null) externalOffRouteFixes + 1 else 0
+            if (externalOffRouteFixes >= 2) externalReroutePending = true
+        }
+        if (externalReroutePending && externalNavSnap != null && isGps && acc <= 25f) {
             maybeAutoRerouteSyncedRoute(externalNavSnap!!, distanceIncreased = false, freshGpsFix = true)
         }
     }
@@ -3207,8 +3224,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             startLocationUpdates()
             return
         }
-        val origin = currentPos ?: return
-        if (now - lastExternalRerouteAtMs < 15_000L) {
+        val origin = rawGpsPos ?: currentPos ?: return
+        if (now - lastExternalRerouteAtMs < 5_000L) {
             externalReroutePending = false
             return
         }
@@ -3226,7 +3243,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val generation = ++externalRerouteGen
         val destinationLabel = destLabel ?: ext.destinationHint ?: "Destination"
         val googleRemaining = ext.remainingMeters?.toInt()?.takeIf { it > 0 }
-        routeStatusNote = "Google Maps rerouted · refreshing route preview…"
+        routeStatusNote = "Rerouting from your current GPS position…"
         refresh3dHud()
         refreshMinimal()
 
