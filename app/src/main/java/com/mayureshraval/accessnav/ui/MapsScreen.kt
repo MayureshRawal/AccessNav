@@ -167,6 +167,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var minSuggestGen = 0
     private var suppressSearchWatch = false
     private var suppressMinSearchWatch = false
+    private var viewsReady = false
     private var searchEditingWhileLocked = false
     private var lastProgressSegIdx = -1
     private var lastProgressPoint: GeoPoint? = null
@@ -1019,7 +1020,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             addView(voicePopupStrip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 marginEnd = ui.dp(8)
             })
-            addView(voiceCircleBtn, LinearLayout.LayoutParams(ui.dp(44), ui.dp(44)))
+            addView(voiceCircleBtn, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)))
         }
 
         satelliteCircleBtn = LayersButtonView(ui.ctx, ui::dp).apply {
@@ -1029,14 +1030,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             isFocusable = true
             setOnClickListener { toggleSatellite() }
         }
-        val ytIcon = MusicControl.YtMusicIconView(ui.ctx, ui::dp, 26)
+        val ytIcon = MusicControl.YtMusicIconView(ui.ctx, ui::dp, 24)
         musicCircleBtn = FrameLayout(ui.ctx).apply {
-            background = ui.rounded(withAlpha(Palette.SHEET, 0xF2), 22, Palette.BORDER)
+            background = ui.rounded(withAlpha(Palette.SHEET, 0xF2), 20, Palette.BORDER)
             elevation = ui.dp(4).toFloat()
             contentDescription = "YouTube Music controls (hold to open YT Music)"
             isClickable = true
             isFocusable = true
-            addView(ytIcon, FrameLayout.LayoutParams(ui.dp(26), ui.dp(26), Gravity.CENTER))
+            addView(ytIcon, FrameLayout.LayoutParams(ui.dp(24), ui.dp(24), Gravity.CENTER))
             setOnClickListener { onMusicCircleClick() }
             setOnLongClickListener {
                 MusicControl.openYtMusicApp(host)
@@ -1048,17 +1049,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.END
             addView(compassBtn, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)).apply { bottomMargin = ui.dp(8) })
-            addView(
-                LinearLayout(ui.ctx).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    addView(voicePopupStrip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        marginEnd = ui.dp(8)
-                    })
-                    addView(voiceCircleBtn, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)))
-                },
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = ui.dp(8) },
-            )
+            addView(voiceFloatingRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = ui.dp(8) })
             addView(satelliteCircleBtn, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)).apply { bottomMargin = ui.dp(8) })
             addView(musicCircleBtn, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)))
         }
@@ -1389,6 +1380,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
         rootContainer.addView(minimalPage, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         rootContainer.addView(api3dContainer, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        viewsReady = true
         restoreSavedNavSession()
         if (prefs.mapsView3d && hasApiKey) {
             mode = Mode.API_3D
@@ -1490,7 +1482,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             return true
         }
         if (mode == Mode.API_3D && navActive) {
-            host.showTab(MainActivity.Tab.RIDE)
+            host.navigateBackTabOrHome()
             host.toast("3D Navigation active · Tap Maps tab to return")
             return true
         }
@@ -3241,6 +3233,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     // ---- Live Search Recommendations + Geocoding --------------------------
 
     private fun syncBottomChrome() {
+        if (!viewsReady) return
         val hideForEditing = searchEditingWhileLocked || searchInput.hasFocus() || suggestionsCard.visibility == View.VISIBLE
         bottomStack.visibility = if (hideForEditing) View.GONE else View.VISIBLE
         rightControlsCol.visibility = if (hideForEditing) View.GONE else View.VISIBLE

@@ -62,6 +62,7 @@ class MainActivity : Activity() {
     private val screens = HashMap<String, Screen>()
     private var current: Screen? = null
     private var currentTab: Tab? = null
+    private val tabHistory = TabBackStack<Tab>()
     private var resumed = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -325,16 +326,41 @@ class MainActivity : Activity() {
         }
     }
 
-    @Deprecated("Back from Setup returns to the tabs")
+    @Deprecated("Back navigates through tab and sub-screen history before exiting")
     override fun onBackPressed() {
         if (current is MapsScreen && (current as MapsScreen).clearRouteIfOpen()) return
-        if (current is TripDetailScreen) showTab(Tab.TRIPS)
-        else if (current is StopsScreen) showTrip((current as StopsScreen).tripId)
-        else if (current is DashTestScreen) showSettingsPage(SettingsScreen.PAGE_TROUBLESHOOTING)
-        else if (current is AboutScreen || current is SettingsPage) showTab(Tab.SETTINGS)
-        else if (current is SetupScreen && setupComplete()) showTab(Tab.RIDE) else {
+        if (current is TripDetailScreen) {
+            showTab(Tab.TRIPS, recordHistory = false)
+        } else if (current is StopsScreen) {
+            showTrip((current as StopsScreen).tripId)
+        } else if (current is DashTestScreen) {
+            showSettingsPage(SettingsScreen.PAGE_TROUBLESHOOTING)
+        } else if (current is AboutScreen || current is SettingsPage) {
+            showTab(Tab.SETTINGS, recordHistory = false)
+        } else if (current is SetupScreen && setupComplete()) {
+            showTab(Tab.RIDE, recordHistory = false)
+        } else if (!tabHistory.isEmpty) {
+            val prev = tabHistory.popOrNull()!!
+            if (prev.first == Tab.BIKE) {
+                bikeSection = prev.second
+            }
+            showTab(prev.first, recordHistory = false)
+        } else if (currentTab != null && currentTab != Tab.RIDE) {
+            showTab(Tab.RIDE, recordHistory = false)
+        } else {
             @Suppress("DEPRECATION")
             super.onBackPressed()
+        }
+    }
+
+    /** Returns to the previous tab in history, or [Tab.RIDE] if none. */
+    fun navigateBackTabOrHome() {
+        val prev = tabHistory.popOrNull()
+        if (prev != null) {
+            if (prev.first == Tab.BIKE) bikeSection = prev.second
+            showTab(prev.first, recordHistory = false)
+        } else {
+            showTab(Tab.RIDE, recordHistory = false)
         }
     }
 
@@ -412,7 +438,12 @@ class MainActivity : Activity() {
         if (resumed) next.onShow()
     }
 
-    fun showTab(tab: Tab) {
+    fun showTab(tab: Tab, recordHistory: Boolean = true) {
+        val prevTab = currentTab
+        if (recordHistory) {
+            tabHistory.pushIfChanged(prevTab, prevBikeSectionForHistory, tab, bikeSection)
+        }
+        prevBikeSectionForHistory = bikeSection
         currentTab = tab
         tabDock.visibility = View.VISIBLE
         padContent()
@@ -450,11 +481,13 @@ class MainActivity : Activity() {
 
     /** Which part of the Bike tab is open: Fuel, Thermals or Service. */
     private var bikeSection = BIKE_FUEL
+    private var prevBikeSectionForHistory = BIKE_FUEL
 
     /** Opens the Bike tab on Fuel, Thermals or Service. */
     fun showBikeSection(section: Int) {
+        prevBikeSectionForHistory = bikeSection
         bikeSection = section
-        showTab(Tab.BIKE)
+        showTab(Tab.BIKE, recordHistory = true)
     }
 
     /** "Bike" and the Fuel / Thermals / Service switcher, at the top of each of the three. */
