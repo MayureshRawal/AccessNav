@@ -234,7 +234,7 @@ class VoiceGuidance(context: Context) {
             if (band > lastMilestoneBand) {
                 lastMilestoneBand = band
                 return when (mode) {
-                    MODE_ALERTS_ONLY -> if (band == 2) inst else null
+                    MODE_ALERTS_ONLY -> if (band == 2) fullInst else null
                     MODE_ALL_TURNS -> when (band) {
                         1 -> "In ${formatSpokenDistance(state.metersToTurn)}, $fullInst"
                         2 -> fullInst
