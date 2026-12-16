@@ -240,7 +240,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var suggestRunnable: Runnable? = null
     private var minSuggestRunnable: Runnable? = null
 
-    private val voice = VoiceGuidance(host).apply { mode = prefs.voiceMode }
+    private val voice = VoiceGuidance(host).apply {
+        mode = prefs.voiceMode
+        speechVolume = prefs.navVoiceVolume
+        speechLocale = prefs.navVoiceLocale
+    }
     private val rotMatrix = FloatArray(9)
     private val compassListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent?) {
