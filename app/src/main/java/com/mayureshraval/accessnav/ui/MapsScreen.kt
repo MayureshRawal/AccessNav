@@ -4856,6 +4856,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         // Prefer the route-snapped fix when the GPS accuracy gate allowed one.
         // This keeps countdown/progression aligned with the displayed scooter puck.
         val navPos = currentPos ?: rawGpsPos ?: return
+        // Keep rerouting and alternate-route checks anchored to the raw GPS fix when available.
+        val rawPos = rawGpsPos ?: navPos
         val dest = destPos
         val label = destLabel ?: "Destination"
         val guidance = RouteNavigator.evaluate(
