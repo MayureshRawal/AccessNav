@@ -170,6 +170,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var lastAutoSyncedWasRoadOnly = false
     @Volatile private var syncedRouteRejectedHint: String? = null
     private var gmapsDestPromptShown = false
+    private var syncedExternalTripSeq = -1L
+    private var gmapsDestPromptRunnable: Runnable? = null
+    private var gmapsDestPromptDialog: AlertDialog? = null
+
+    private fun cancelGmapsDestPrompt() {
+        gmapsDestPromptRunnable?.let { uiHandler.removeCallbacks(it) }
+        gmapsDestPromptRunnable = null
+        gmapsDestPromptDialog?.dismiss()
+        gmapsDestPromptDialog = null
+    }
     private var pinDropMode = false
     private var sheetExpanded = false
     private var satelliteOn = false
@@ -1603,16 +1613,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         MusicControl.startListening(host, minMusicStrip.listener)
         MapsNavListener.refreshActive(host)
         voice.mode = prefs.voiceMode
+        if (prefs.mapsView3d && hasApiKey && mode != Mode.API_3D) {
+            mode = Mode.API_3D
+            minimalPage.visibility = View.GONE
+            api3dContainer.visibility = View.VISIBLE
+        }
         if (navActive && NavRepository.shouldYieldInAppToExternal()) {
             yieldInAppToExternalNav(NavRepository.latestExternal ?: NavRepository.current)
         } else if (!navActive) {
             val ext = NavRepository.latestExternal ?: NavRepository.current?.takeIf { it.fromExternalGoogleMaps }
             syncWithExternalNav(ext, fromShow = true)
-        }
-        if (prefs.mapsView3d && hasApiKey && mode != Mode.API_3D) {
-            mode = Mode.API_3D
-            minimalPage.visibility = View.GONE
-            api3dContainer.visibility = View.VISIBLE
         }
         refreshMinimal()
         if (mode == Mode.API_3D) {
@@ -1641,6 +1651,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         FuelStore.removeListener(dashListener)
         MusicControl.stopListening(musicStrip.listener)
         MusicControl.stopListening(minMusicStrip.listener)
+        cancelGmapsDestPrompt()
         quotaDialog?.dismiss()
         quotaDialog = null
         saveActiveNavState()
@@ -1648,6 +1659,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     fun onDestroyMap() {
+        cancelGmapsDestPrompt()
         suggestRunnable?.let { uiHandler.removeCallbacks(it) }
         minSuggestRunnable?.let { uiHandler.removeCallbacks(it) }
         saveActiveNavState()
@@ -2752,14 +2764,34 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
     }
 
-    private fun beginEditingLockedSearch(inp: EditText) {
+    private fun beginEditingLockedSearch(inp: EditText, clearFirst: Boolean = false) {
         if (!isRouteLocked()) return
         searchEditingWhileLocked = true
+        if (clearFirst) {
+            if (inp === searchInput) {
+                suppressSearchWatch = true
+                inp.setText("")
+                suppressSearchWatch = false
+                searchClearBtn.visibility = View.GONE
+            } else {
+                suppressMinSearchWatch = true
+                inp.setText("")
+                suppressMinSearchWatch = false
+                minSearchClearBtn.visibility = View.GONE
+            }
+        }
         updateSearchBarsState()
+        refresh3dHud()
+        if (mode == Mode.API_3D) searchBar.visibility = View.VISIBLE
         syncBottomChrome()
         inp.post {
             inp.requestFocus()
-            inp.selectAll()
+            if (!clearFirst) inp.selectAll()
+            if (inp === searchInput) {
+                renderSuggestions(quickLocationSuggestions())
+            } else {
+                renderMinimalSuggestions(quickLocationSuggestions())
+            }
             syncBottomChrome()
             val imm = host.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
             imm?.showSoftInput(inp, InputMethodManager.SHOW_IMPLICIT)
@@ -2848,6 +2880,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun dismissExternalNav(clearDrawnRoute: Boolean = false) {
+        cancelGmapsDestPrompt()
+        gmapsDestPromptShown = false
         externalNavSnap = null
         lastAutoSyncedHint = null
         lastAutoSyncedWasRoadOnly = false
@@ -3017,6 +3051,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             return
         }
         val external = snap?.takeIf { it.fromExternalGoogleMaps }
+        val curTripSeq = NavRepository.externalTripSeq
+        if (curTripSeq != syncedExternalTripSeq) {
+            syncedExternalTripSeq = curTripSeq
+            cancelGmapsDestPrompt()
+            gmapsDestPromptShown = false
+            lastAutoSyncedHint = null
+            lastAutoSyncedWasRoadOnly = false
+            syncedRouteRejectedHint = null
+        }
         val wasActive = externalNavSnap != null
         externalNavSnap = external
         if (external != null) {
@@ -3056,6 +3099,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             updateControlPills()
             refresh3dHud()
         } else if (wasActive) {
+            cancelGmapsDestPrompt()
             gmapsDestPromptShown = false
             lastAutoSyncedHint = null
             lastAutoSyncedWasRoadOnly = false
@@ -3132,26 +3176,39 @@ class MapsScreen(host: MainActivity) : Screen(host) {
      * distance Google says is left.
      */
     private fun maybePromptForGmapsDestination(ext: NavSnapshot) {
-        if (gmapsDestPromptShown || !prefs.askDestinationOnGmapsNav) return
+        if (!screenVisible || gmapsDestPromptShown || !prefs.askDestinationOnGmapsNav) return
+        if (gmapsDestPromptDialog?.isShowing == true || gmapsDestPromptRunnable != null) return
         if (destPos != null || navActive) return
         if (!ext.destinationHint.isNullOrBlank()) return
-        gmapsDestPromptShown = true
-        uiHandler.postDelayed({
-            if (externalNavSnap == null || destPos != null || navActive) return@postDelayed
-            val left = externalNavSnap?.remainingMeters?.takeIf { it > 0 }?.let { " (Google says ${formatDist(it)} left)" }.orEmpty()
-            AlertDialog.Builder(host, host.dialogTheme)
+        val tripSeq = NavRepository.externalTripSeq
+        val r = Runnable {
+            gmapsDestPromptRunnable = null
+            if (!screenVisible || host.isFinishing || host.isDestroyed) return@Runnable
+            if (gmapsDestPromptShown || !prefs.askDestinationOnGmapsNav) return@Runnable
+            if (externalNavSnap == null || destPos != null || navActive) return@Runnable
+            if (NavRepository.externalTripSeq != tripSeq) return@Runnable
+            gmapsDestPromptShown = true
+            val left = externalNavSnap?.remainingMeters?.takeIf { it > 0 }
+                ?.let { " (Google says ${formatDist(it)} left)" }.orEmpty()
+            gmapsDestPromptDialog = AlertDialog.Builder(host, host.dialogTheme)
                 .setTitle("Google Maps navigation detected")
                 .setMessage("Google Maps doesn't share its destination, so the route line can't be drawn yet. Choose the same destination here and the app will draw the route that matches Google's$left.")
                 .setPositiveButton("Choose destination") { _, _ ->
-                    beginEditingLockedSearch(if (mode == Mode.API_3D) searchInput else minSearchInput)
+                    gmapsDestPromptDialog = null
+                    val targetInput = if (mode == Mode.API_3D) searchInput else minSearchInput
+                    beginEditingLockedSearch(targetInput, clearFirst = true)
                 }
-                .setNegativeButton("Not now", null)
+                .setNegativeButton("Not now") { _, _ -> gmapsDestPromptDialog = null }
                 .setNeutralButton("Don't ask again") { _, _ ->
+                    gmapsDestPromptDialog = null
                     prefs.askDestinationOnGmapsNav = false
                     host.toast("You can turn this back on in Settings")
                 }
+                .setOnDismissListener { gmapsDestPromptDialog = null }
                 .show()
-        }, 1500L)
+        }
+        gmapsDestPromptRunnable = r
+        uiHandler.postDelayed(r, 1500L)
     }
 
     /** Remove a drawn route that cannot be Google's: its end is farther away than Google's distance left. */
@@ -5407,9 +5464,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val tMode = prefs.travelMode
 
         if (isNav) {
-            searchBar.visibility = View.GONE
+            val showSearchWhileNav = searchEditingWhileLocked && ext != null
+            searchBar.visibility = if (showSearchWhileNav) View.VISIBLE else View.GONE
             pinBanner.visibility = View.GONE
-            suggestionsCard.visibility = View.GONE
+            if (!showSearchWhileNav) suggestionsCard.visibility = View.GONE
             navTopWrap.visibility = View.VISIBLE
             if (navActive) {
                 val g = lastGuidance

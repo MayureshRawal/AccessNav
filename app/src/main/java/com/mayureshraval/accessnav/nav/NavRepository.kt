@@ -68,6 +68,8 @@ object NavRepository {
     @Volatile private var appInForeground: Boolean = false
     @Volatile private var inAppSessionActive: Boolean = false
     @Volatile private var inAppSessionStartedAt: Long = 0L
+    @Volatile var externalTripSeq: Long = 0L
+        private set
     @Volatile private var externalHandoffPending: Boolean = false
     @Volatile private var externalDestinationHint: String? = null
     @Volatile private var inAppDestinationHint: String? = null
@@ -86,6 +88,7 @@ object NavRepository {
             externalOverrideActive = false
             externalDestinationHint = null
             externalHandoffPending = false
+            externalTripSeq++
             muteActionIntent = null
             alertsActionIntent = null
             unmuteActionIntent = null
@@ -140,6 +143,12 @@ object NavRepository {
                 lastExternalUpdateAt = s.updatedAt
                 val newlyStartedExternal = latestExternal == null
                 val incomingHint = s.destinationHint?.trim()?.takeIf { it.isNotEmpty() }
+                if (newlyStartedExternal) {
+                    externalTripSeq++
+                    if (!externalHandoffPending && incomingHint == null) {
+                        externalDestinationHint = null
+                    }
+                }
                 if (incomingHint != null) {
                     externalDestinationHint = incomingHint
                 }
@@ -260,6 +269,7 @@ object NavRepository {
             externalOverrideActive = false
             externalHandoffPending = false
             externalDestinationHint = null
+            externalTripSeq++
             inAppDestinationHint = null
         }
         main.post {
