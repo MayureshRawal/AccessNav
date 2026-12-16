@@ -13,6 +13,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.mayureshraval.accessnav.fuel.RouteFuelPredictor
@@ -411,4 +412,98 @@ fun clipRoundedView(view: View, radiusPx: Float) {
         }
     }
     view.clipToOutline = true
+}
+
+/** Animated Google-Maps-style Infinity (Figure-8) phone calibration visualizer. */
+class Figure8CalibrationView(
+    context: Context,
+    private val dp: (Int) -> Int,
+) : View(context) {
+    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val activePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val phoneFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val phoneStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val figPath = Path()
+    private var phase = 0f
+    private var highAccuracy = false
+    private val anim = ValueAnimator.ofFloat(0f, (Math.PI * 2.0).toFloat()).apply {
+        duration = 2_400L
+        repeatCount = ValueAnimator.INFINITE
+        interpolator = LinearInterpolator()
+        addUpdateListener {
+            phase = it.animatedValue as Float
+            invalidate()
+        }
+    }
+
+    fun setCalibrated(isHigh: Boolean) {
+        if (highAccuracy == isHigh) return
+        highAccuracy = isHigh
+        invalidate()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (!anim.isStarted) anim.start()
+    }
+
+    override fun onDetachedFromWindow() {
+        anim.cancel()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), dp(126))
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val ax = (w * 0.34f).coerceAtMost(dp(115).toFloat())
+        val ay = h * 0.30f
+
+        figPath.reset()
+        val steps = 72
+        for (i in 0..steps) {
+            val t = (i.toFloat() / steps) * (Math.PI * 2.0).toFloat()
+            val x = cx + ax * kotlin.math.sin(t)
+            val y = cy + ay * kotlin.math.sin(2f * t) * 0.85f
+            if (i == 0) figPath.moveTo(x, y) else figPath.lineTo(x, y)
+        }
+
+        trackPaint.color = Palette.TRACK
+        trackPaint.strokeWidth = dp(5).toFloat()
+        canvas.drawPath(figPath, trackPaint)
+
+        activePaint.color = if (highAccuracy) 0xFF4ADE80.toInt() else Palette.ACCENT_MID
+        activePaint.strokeWidth = dp(3).toFloat()
+        canvas.drawPath(figPath, activePaint)
+
+        val px = cx + ax * kotlin.math.sin(phase)
+        val py = cy + ay * kotlin.math.sin(2f * phase) * 0.85f
+        val tiltDeg = 28f * kotlin.math.cos(phase)
+
+        canvas.save()
+        canvas.translate(px, py)
+        canvas.rotate(tiltDeg)
+        val pw = dp(18).toFloat()
+        val ph = dp(30).toFloat()
+        val phoneRect = RectF(-pw / 2f, -ph / 2f, pw / 2f, ph / 2f)
+        phoneFillPaint.color = Palette.SHEET
+        phoneStrokePaint.color = if (highAccuracy) 0xFF4ADE80.toInt() else Palette.ACCENT_SOFT
+        phoneStrokePaint.strokeWidth = dp(2).toFloat()
+        canvas.drawRoundRect(phoneRect, dp(4).toFloat(), dp(4).toFloat(), phoneFillPaint)
+        canvas.drawRoundRect(phoneRect, dp(4).toFloat(), dp(4).toFloat(), phoneStrokePaint)
+        phoneFillPaint.color = if (highAccuracy) 0xFF4ADE80.toInt() else Palette.ACCENT
+        canvas.drawCircle(0f, -ph * 0.25f, dp(2).toFloat(), phoneFillPaint)
+        canvas.restore()
+    }
 }

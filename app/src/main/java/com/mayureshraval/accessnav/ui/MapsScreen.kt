@@ -57,6 +57,7 @@ import com.mayureshraval.accessnav.nav.MapsNavListener
 import com.mayureshraval.accessnav.nav.NavRepository
 import com.mayureshraval.accessnav.nav.NavSnapshot
 import com.mayureshraval.accessnav.nav.NearbySearchLogic
+import com.mayureshraval.accessnav.nav.OrientationMath
 import com.mayureshraval.accessnav.nav.OsrmRouter
 import com.mayureshraval.accessnav.nav.RouteNavigator
 import com.mayureshraval.accessnav.nav.RouteTrafficLogic
@@ -77,6 +78,10 @@ import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.ln
+import kotlin.math.tan
 
 /**
  * In-app Maps tab inside [MainActivity] with an API-quota guard:
@@ -184,34 +189,75 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var mapAuthError = false
     private var lastCompassPushMs = 0L
     private var lastCompassDeg = -1f
+    private var lastRawCompassDeg = -1f
+    private var compassUprightMode = false
+    private var compassPitchDeg = 0f
+    private var compassBiasDeg = 0f
+    private var compassAccuracy = SensorManager.SENSOR_STATUS_ACCURACY_HIGH
+    private var lastMagUt: Float? = null
+    private var lowMagStartMs = 0L
+    private var lowAccuracyPrompted = false
+    private var calDialog: AlertDialog? = null
+    private var calStatusView: TextView? = null
+    private var calFigView: Figure8CalibrationView? = null
+    private val suggestCache = object : LinkedHashMap<String, List<SearchSuggestion>>(40, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<SearchSuggestion>>?): Boolean = size > 36
+    }
     private val uiHandler = Handler(Looper.getMainLooper())
     private var suggestRunnable: Runnable? = null
     private var minSuggestRunnable: Runnable? = null
 
     private val voice = VoiceGuidance(host).apply { mode = prefs.voiceMode }
     private val rotMatrix = FloatArray(9)
-    private val orientationAngles = FloatArray(3)
     private val compassListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent?) {
             val ev = event ?: return
+            if (ev.sensor.type == Sensor.TYPE_MAGNETIC_FIELD) {
+                val magUt = OrientationMath.magneticFieldMicroTesla(ev.values[0], ev.values[1], ev.values[2])
+                lastMagUt = magUt
+                val nowMs = System.currentTimeMillis()
+                if (magUt < 16f || magUt > 110f) {
+                    if (lowMagStartMs == 0L) lowMagStartMs = nowMs
+                    if (nowMs - lowMagStartMs > 2_500L) {
+                        uiHandler.post {
+                            refreshCompassCalUi()
+                            if (screenVisible && mode == Mode.API_3D && !lowAccuracyPrompted && calDialog?.isShowing != true) {
+                                lowAccuracyPrompted = true
+                                showCompassCalibrationDialog()
+                            }
+                        }
+                    }
+                } else {
+                    lowMagStartMs = 0L
+                    if (calDialog?.isShowing == true) uiHandler.post { refreshCompassCalUi() }
+                }
+                return
+            }
+
             if (mode != Mode.API_3D || !mapReady) return
-            // At riding speed (>= 6 km/h) GPS bearing is immune to handlebar magnets.
-            if (currentSpeedKmh >= 6) return
             SensorManager.getRotationMatrixFromVector(rotMatrix, ev.values)
-            SensorManager.getOrientation(rotMatrix, orientationAngles)
-            val rawDeg = ((Math.toDegrees(orientationAngles[0].toDouble()).toFloat()) + 360f) % 360f
+            val sample = OrientationMath.computeTiltCompensatedHeading(
+                r = rotMatrix,
+                prevUprightMode = compassUprightMode,
+                biasOffsetDeg = compassBiasDeg,
+            )
+            compassUprightMode = sample.uprightMode
+            compassPitchDeg = sample.pitchDeg
+            lastRawCompassDeg = sample.rawAzimuthDeg
+            if (calDialog?.isShowing == true) uiHandler.post { refreshCompassCalUi() }
+
+            // At riding speed (>= 6 km/h) GPS bearing is authoritative; stationary/slow uses tilt-compensated compass.
+            if (currentSpeedKmh >= 6) return
+            val corrected = sample.correctedAzimuthDeg
             val smoothed = if (lastCompassDeg < 0f) {
-                rawDeg
+                corrected
             } else {
-                var diff = rawDeg - lastCompassDeg
-                while (diff > 180f) diff -= 360f
-                while (diff < -180f) diff += 360f
-                (lastCompassDeg + diff * 0.35f + 360f) % 360f
+                val diff = OrientationMath.shortestAngleDiff(lastCompassDeg, corrected)
+                OrientationMath.normalizeDeg(lastCompassDeg + diff * 0.35f)
             }
             val nowMs = System.currentTimeMillis()
-            var delta = abs(smoothed - currentBearing)
-            if (delta > 180f) delta = 360f - delta
-            if (delta >= 4f && nowMs - lastCompassPushMs >= 120L) {
+            val delta = abs(OrientationMath.shortestAngleDiff(currentBearing, smoothed))
+            if (delta >= 3.5f && nowMs - lastCompassPushMs >= 100L) {
                 lastCompassDeg = smoothed
                 lastCompassPushMs = nowMs
                 currentBearing = smoothed
@@ -220,7 +266,19 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 lastCompassDeg = smoothed
             }
         }
-        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+            compassAccuracy = accuracy
+            uiHandler.post {
+                refreshCompassCalUi()
+                if (OrientationMath.needsFigure8Calibration(compassAccuracy, lastMagUt) &&
+                    screenVisible && mode == Mode.API_3D && !lowAccuracyPrompted && calDialog?.isShowing != true
+                ) {
+                    lowAccuracyPrompted = true
+                    showCompassCalibrationDialog()
+                }
+            }
+        }
     }
 
     private val locationListener = LocationListener { loc -> onGpsLocation(loc) }
@@ -347,6 +405,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val navSpeedNum: TextView
     private val navSpeedBubble: LinearLayout
     private val recenterPill: TextView
+    private val compassCalPill: TextView
     private val externalMapsBtn: TextView
     private val modeTabBar: TravelModeTabBar
     private val routeForkBtn: RouteForkButtonView
@@ -1006,10 +1065,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         // Right-edge circular floating controls (never wrap vertically)
         compassBtn = CompassButtonView(ui.ctx, ui::dp).apply {
             elevation = ui.dp(4).toFloat()
-            contentDescription = "Compass: toggle North-up or follow bearing"
+            contentDescription = "Compass: toggle North-up or follow bearing (hold to calibrate)"
             isClickable = true
             isFocusable = true
             setOnClickListener { toggleCompassMode() }
+            setOnLongClickListener {
+                showCompassCalibrationDialog()
+                true
+            }
         }
 
         voicePopupButtons = voiceModes.map { (modeVal, label) ->
@@ -1159,11 +1222,24 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             visibility = View.GONE
             setOnClickListener { centerOnScooter() }
         }
+        compassCalPill = ui.text("⚠ Compass ∞", 11.5f, Palette.WARN, Ui.Weight.BOLD).apply {
+            gravity = Gravity.CENTER
+            isSingleLine = true
+            maxLines = 1
+            setPadding(ui.dp(11), ui.dp(7), ui.dp(11), ui.dp(7))
+            background = ui.pressable(withAlpha(Palette.SHEET, 0xF5), 20, Palette.WARN_BORDER)
+            elevation = ui.dp(5).toFloat()
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            setOnClickListener { showCompassCalibrationDialog() }
+        }
         val recenterRow = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(navSpeedBubble, LinearLayout.LayoutParams(ui.dp(54), ui.dp(54)).apply { marginEnd = ui.dp(8) })
-            addView(recenterPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(recenterPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = ui.dp(8) })
+            addView(compassCalPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
 
         externalMapsBtn = compactPill("📍 Open Maps ↗") { openExternalTurnByTurn() }
@@ -1179,7 +1255,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             scaleType = ImageView.ScaleType.CENTER_CROP
             visibility = View.GONE
             contentDescription = "Destination preview"
+            isClickable = true
+            isFocusable = true
             clipRoundedView(this, ui.dp(12).toFloat())
+            setOnClickListener { setSheetExpanded(!sheetExpanded) }
         }
         destBannerPhotoView = ImageView(ui.ctx).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
@@ -2196,11 +2275,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun startCompassUpdates() {
         if (compassListening) return
         val sm = host.getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
-        val sensor = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+        val rotSensor = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
             ?: sm.getDefaultSensor(Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR)
             ?: return
+        val magSensor = sm.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
         compassListening = true
-        runCatching { sm.registerListener(compassListener, sensor, SensorManager.SENSOR_DELAY_UI) }
+        runCatching { sm.registerListener(compassListener, rotSensor, SensorManager.SENSOR_DELAY_UI) }
+        magSensor?.let { runCatching { sm.registerListener(compassListener, it, SensorManager.SENSOR_DELAY_UI) } }
     }
 
     private fun stopCompassUpdates() {
@@ -2208,6 +2289,65 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         compassListening = false
         val sm = host.getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
         runCatching { sm.unregisterListener(compassListener) }
+    }
+
+    private fun refreshCompassCalUi() {
+        if (!viewsReady) return
+        val low = OrientationMath.needsFigure8Calibration(compassAccuracy, lastMagUt)
+        compassCalPill.visibility = if (low) View.VISIBLE else View.GONE
+        val stView = calStatusView ?: return
+        val accText = when (compassAccuracy) {
+            SensorManager.SENSOR_STATUS_ACCURACY_HIGH -> "High ✓"
+            SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM -> "Medium"
+            SensorManager.SENSOR_STATUS_ACCURACY_LOW -> "Low (Calibrate ∞)"
+            else -> "Unreliable (Calibrate ∞)"
+        }
+        val mountMode = if (compassUprightMode) "Upright / Handlebar (${compassPitchDeg.toInt()}°)" else "Flat / Angled (${compassPitchDeg.toInt()}°)"
+        val magStr = lastMagUt?.let { "${it.toInt()} µT" } ?: "-- µT"
+        stView.text = "Accuracy: $accText\nOrientation: $mountMode\nField: $magStr · Offset: ${compassBiasDeg.toInt()}°"
+        stView.setTextColor(if (compassAccuracy >= SensorManager.SENSOR_STATUS_ACCURACY_HIGH) 0xFF4ADE80.toInt() else Palette.WARN)
+        calFigView?.setCalibrated(compassAccuracy >= SensorManager.SENSOR_STATUS_ACCURACY_HIGH && !low)
+    }
+
+    private fun showCompassCalibrationDialog() {
+        if (calDialog?.isShowing == true) return
+        val figView = Figure8CalibrationView(ui.ctx, ui::dp)
+        val statusText = ui.text("", 12.5f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM).apply {
+            gravity = Gravity.CENTER
+        }
+        calFigView = figView
+        calStatusView = statusText
+        val box = ui.vstack(
+            10,
+            ui.text(
+                "Tilt and move your phone in a Figure-8 (∞) pattern twice to recalibrate the compass for handlebar or hand tilt.",
+                13f,
+                Palette.MUTED,
+            ).apply { gravity = Gravity.CENTER },
+            figView,
+            statusText,
+        ).apply {
+            setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(4))
+        }
+        calDialog = AlertDialog.Builder(host, host.dialogTheme)
+            .setTitle("Calibrate Compass (Figure 8)")
+            .setView(box)
+            .setPositiveButton("Done") { d, _ ->
+                d.dismiss()
+            }
+            .setNeutralButton("Reset Bias") { _, _ ->
+                compassBiasDeg = 0f
+                lastCompassDeg = -1f
+                refreshCompassCalUi()
+                host.toast("Compass mounting bias reset")
+            }
+            .setOnDismissListener {
+                calDialog = null
+                calStatusView = null
+                calFigView = null
+            }
+            .show()
+        refreshCompassCalUi()
     }
 
     private fun onGpsLocation(loc: Location) {
@@ -2245,6 +2385,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             currentBearing = snapped.bearingDeg
         } else if (loc.hasBearing() && (spd >= 4 || !compassListening)) {
             currentBearing = loc.bearing
+        }
+        val authBearing = snapped?.bearingDeg ?: if (loc.hasBearing()) loc.bearing else null
+        if (spd >= 8 && authBearing != null && lastRawCompassDeg >= 0f) {
+            compassBiasDeg = OrientationMath.updateBiasOffset(compassBiasDeg, authBearing, lastRawCompassDeg, spd)
         }
 
         if (navActive) {
@@ -2863,7 +3007,17 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         return out
     }
 
-    private fun querySuggestions(query: String, origin: GeoPoint?): List<SearchSuggestion> {
+    private fun suggestCacheKey(query: String, origin: GeoPoint?): String {
+        val q = query.trim().lowercase(Locale.US)
+        val o = origin?.let { String.format(Locale.US, "%.2f,%.2f", it.latitude, it.longitude) }.orEmpty()
+        return "$q|$o"
+    }
+
+    private fun querySuggestions(
+        query: String,
+        origin: GeoPoint?,
+        onPartial: ((List<SearchSuggestion>) -> Unit)? = null,
+    ): List<SearchSuggestion> {
         val effOrigin = origin ?: run {
             seedInitialLocation()
             rawGpsPos ?: currentPos
@@ -2871,8 +3025,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val qLower = query.lowercase(Locale.US)
         val isLocationQuery = qLower.startsWith("my") || qLower.startsWith("your") || qLower.contains("loc") || qLower.contains("park")
         val prefix = if (isLocationQuery) quickLocationSuggestions() else emptyList()
+        val toRanked: (SearchSuggestion) -> NearbySearchLogic.RankedItem<SearchSuggestion> = { s ->
+            NearbySearchLogic.RankedItem(s.title, s.subtitle, s.point?.latitude, s.point?.longitude, s.distanceMeters, s)
+        }
 
-        // Run Google Places + 0-API Overpass nearby POI search in parallel so local stores ("DMart") never get crowded out by distant famous branches.
+        // Run Google Places + 0-API Overpass in parallel, and stream Places results to UI immediately without blocking on Overpass/Nominatim.
         val k = apiKey
         var placesItems: List<SearchSuggestion> = emptyList()
         var osmItems: List<SearchSuggestion> = emptyList()
@@ -2889,19 +3046,26 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         } else {
             null
         }
-        placesThread?.let { runCatching { it.join(3_200L) } }
-        osmThread?.let { runCatching { it.join(3_200L) } }
 
-        val toRanked: (SearchSuggestion) -> NearbySearchLogic.RankedItem<SearchSuggestion> = { s ->
-            NearbySearchLogic.RankedItem(s.title, s.subtitle, s.point?.latitude, s.point?.longitude, s.distanceMeters, s)
+        placesThread?.let { runCatching { it.join(2_200L) } }
+        if (placesItems.isNotEmpty() && onPartial != null) {
+            val fast = NearbySearchLogic.mergeAndSortClosestFirst(
+                placesItems.map(toRanked),
+                emptyList(),
+                query = query,
+            ).map { it.payload }
+            onPartial.invoke((prefix + fast).take(6))
         }
+
+        osmThread?.let { runCatching { it.join(if (placesItems.isNotEmpty()) 700L else 1_800L) } }
+
         var merged = NearbySearchLogic.mergeAndSortClosestFirst(
             placesItems.map(toRanked),
             osmItems.map(toRanked),
             query = query,
         ).map { it.payload }
 
-        if (merged.size < 3) {
+        if (merged.size < 2 && placesItems.isEmpty()) {
             val nomItems = fetchNominatimSuggestions(query, effOrigin)
             merged = NearbySearchLogic.mergeAndSortClosestFirst(
                 merged.map(toRanked),
@@ -2921,7 +3085,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (pattern.isEmpty()) return emptyList()
         val ql = String.format(
             Locale.US,
-            "[out:json][timeout:4];(node[\"name\"~\"%s\",i](around:25000,%.5f,%.5f);way[\"name\"~\"%s\",i](around:25000,%.5f,%.5f);node[\"brand\"~\"%s\",i](around:25000,%.5f,%.5f);way[\"brand\"~\"%s\",i](around:25000,%.5f,%.5f););out center 12;",
+            "[out:json][timeout:2];(node[\"name\"~\"%s\",i](around:25000,%.5f,%.5f);way[\"name\"~\"%s\",i](around:25000,%.5f,%.5f);node[\"brand\"~\"%s\",i](around:25000,%.5f,%.5f);way[\"brand\"~\"%s\",i](around:25000,%.5f,%.5f););out center 10;",
             pattern, origin.latitude, origin.longitude,
             pattern, origin.latitude, origin.longitude,
             pattern, origin.latitude, origin.longitude,
@@ -2935,8 +3099,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             try {
                 val conn = (URL(ep).openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
-                    connectTimeout = 2_400
-                    readTimeout = 2_800
+                    connectTimeout = 1_600
+                    readTimeout = 1_800
                     doOutput = true
                     setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
                     setRequestProperty("User-Agent", "MayureshAccessNav/1.0")
@@ -3096,17 +3260,42 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             renderMinimalSuggestions(quickLocationSuggestions())
             return
         }
+        if (currentPos == null) seedInitialLocation()
+        val origin = rawGpsPos ?: currentPos
+        val cKey = suggestCacheKey(query, origin)
+        val cached = synchronized(suggestCache) { suggestCache[cKey] }
+        if (cached != null) {
+            renderMinimalSuggestions(cached)
+            return
+        }
         val r = Runnable { fetchMinimalSuggestions(query) }
         minSuggestRunnable = r
-        uiHandler.postDelayed(r, 420L)
+        uiHandler.postDelayed(r, 110L)
     }
 
     private fun fetchMinimalSuggestions(query: String) {
         val gen = ++minSuggestGen
         if (currentPos == null) seedInitialLocation()
         val origin = rawGpsPos ?: currentPos
+        val cKey = suggestCacheKey(query, origin)
+        synchronized(suggestCache) { suggestCache[cKey] }?.let { cached ->
+            renderMinimalSuggestions(cached)
+            return
+        }
         Thread {
-            val items = querySuggestions(query, origin)
+            val items = querySuggestions(query, origin) { partial ->
+                if (partial.isNotEmpty()) {
+                    host.runOnUiThread {
+                        if (gen == minSuggestGen) renderMinimalSuggestions(partial)
+                    }
+                }
+            }
+            if (items.isNotEmpty()) {
+                synchronized(suggestCache) {
+                    if (suggestCache.size > 24) suggestCache.keys.firstOrNull()?.let { suggestCache.remove(it) }
+                    suggestCache[cKey] = items
+                }
+            }
             host.runOnUiThread {
                 if (gen != minSuggestGen) return@runOnUiThread
                 renderMinimalSuggestions(items)
@@ -3396,17 +3585,42 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             renderSuggestions(quickLocationSuggestions())
             return
         }
+        if (currentPos == null) seedInitialLocation()
+        val origin = rawGpsPos ?: currentPos
+        val cKey = suggestCacheKey(query, origin)
+        val cached = synchronized(suggestCache) { suggestCache[cKey] }
+        if (cached != null) {
+            renderSuggestions(cached)
+            return
+        }
         val r = Runnable { fetchSuggestions(query) }
         suggestRunnable = r
-        uiHandler.postDelayed(r, 420L)
+        uiHandler.postDelayed(r, 110L)
     }
 
     private fun fetchSuggestions(query: String) {
         val gen = ++suggestGen
         if (currentPos == null) seedInitialLocation()
         val origin = rawGpsPos ?: currentPos
+        val cKey = suggestCacheKey(query, origin)
+        synchronized(suggestCache) { suggestCache[cKey] }?.let { cached ->
+            renderSuggestions(cached)
+            return
+        }
         Thread {
-            val items = querySuggestions(query, origin)
+            val items = querySuggestions(query, origin) { partial ->
+                if (partial.isNotEmpty()) {
+                    host.runOnUiThread {
+                        if (gen == suggestGen && !navActive) renderSuggestions(partial)
+                    }
+                }
+            }
+            if (items.isNotEmpty()) {
+                synchronized(suggestCache) {
+                    if (suggestCache.size > 24) suggestCache.keys.firstOrNull()?.let { suggestCache.remove(it) }
+                    suggestCache[cKey] = items
+                }
+            }
             host.runOnUiThread {
                 if (gen != suggestGen || navActive) return@runOnUiThread
                 renderSuggestions(items)
@@ -3508,8 +3722,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val url = URL("https://places.googleapis.com/v1/places:searchText")
                 val conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
-                    connectTimeout = 3_500
-                    readTimeout = 3_500
+                    connectTimeout = 2_000
+                    readTimeout = 2_200
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                     setRequestProperty("X-Goog-Api-Key", curKey)
@@ -3580,8 +3794,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val url = URL("https://places.googleapis.com/v1/places:autocomplete")
                 val conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
-                    connectTimeout = 4_500
-                    readTimeout = 4_500
+                    connectTimeout = 2_000
+                    readTimeout = 2_200
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                     setRequestProperty("X-Goog-Api-Key", curKey)
@@ -4293,9 +4507,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun coordPhotoKey(target: GeoPoint?, label: String?): String? {
         if (target == null) return null
-        val lbl = label?.trim().orEmpty()
-        if (lbl.isBlank() || lbl.equals("Pinned Destination", ignoreCase = true) || lbl.startsWith("🅿️")) return null
-        return String.format(Locale.US, "%.4f,%.4f:%s", target.latitude, target.longitude, lbl)
+        val lbl = label?.trim().orEmpty().takeUnless { it.equals("Pinned Destination", ignoreCase = true) || it.startsWith("🅿️") }.orEmpty()
+        return if (lbl.isNotBlank()) {
+            String.format(Locale.US, "%.4f,%.4f:%s", target.latitude, target.longitude, lbl)
+        } else {
+            String.format(Locale.US, "%.4f,%.4f", target.latitude, target.longitude)
+        }
     }
 
     private fun refreshDestPhoto(target: GeoPoint, placeId: String?, explicitPhotoName: String?, label: String?) {
@@ -4309,37 +4526,186 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         destThumbView.visibility = View.GONE
         destBannerPhotoView.visibility = View.GONE
-        if (!hasApiKey) return
-        if (prefs.isMapsManualLimitReached() || prefs.allMapsKeysExhaustedToday()) return
         val hasNamedFallback = !label.isNullOrBlank() &&
             !label.equals("Pinned Destination", ignoreCase = true) &&
             !label.startsWith("🅿️")
-        if (explicitPhotoName.isNullOrBlank() && placeId.isNullOrBlank() && !hasNamedFallback) return
+        val canUseGooglePlaces = hasApiKey && !prefs.isMapsManualLimitReached() && !prefs.allMapsKeysExhaustedToday()
+
         Thread {
-            val resolvedPhotoName = explicitPhotoName?.takeIf { it.isNotBlank() }
-                ?: placeId?.let { resolvePlaceDetails(it)?.photoName }
-                ?: if (hasNamedFallback) {
-                    fetchPlacesTextSearch(label!!, target, apiKey).firstOrNull { !it.photoName.isNullOrBlank() }?.photoName
-                } else {
-                    null
+            var resolvedPhotoName: String? = explicitPhotoName?.takeIf { it.isNotBlank() }
+            var bmp: Bitmap? = null
+
+            // Layer 1: Google Places Photo (high-res real photo if API key + Places photo SKU allowed)
+            if (canUseGooglePlaces) {
+                resolvedPhotoName = resolvedPhotoName
+                    ?: placeId?.let { resolvePlaceDetails(it)?.photoName }
+                    ?: if (hasNamedFallback) {
+                        fetchPlacesTextSearch(label!!, target, apiKey).firstOrNull { !it.photoName.isNullOrBlank() }?.photoName
+                    } else {
+                        null
+                    }
+                if (!resolvedPhotoName.isNullOrBlank()) {
+                    bmp = placePhotoCache[resolvedPhotoName] ?: fetchPlacePhotoBitmap(resolvedPhotoName!!)
                 }
-            if (resolvedPhotoName.isNullOrBlank()) {
-                AppLog.d("Maps", "No Google Places photo found for \"$label\"")
-                return@Thread
             }
-            val bmp = placePhotoCache[resolvedPhotoName] ?: fetchPlacePhotoBitmap(resolvedPhotoName) ?: return@Thread
+
+            // Layer 2: Free Wikipedia / Wikimedia Geosearch landmark thumbnail (0 API keys)
+            if (bmp == null) {
+                bmp = fetchWikipediaPhotoBitmap(target, label)
+            }
+
+            // Layer 3: Crisp Zoom-17 OSM / Carto map tile snapshot centered on destination with red marker pin
+            if (bmp == null) {
+                bmp = fetchGeoTileSnapshot(target)
+            }
+
+            if (bmp == null) return@Thread
+            val finalBmp = bmp
+            val finalPhotoName = resolvedPhotoName
             host.runOnUiThread {
                 if (gen != photoFetchGen || destPos == null) return@runOnUiThread
-                destPhotoName = resolvedPhotoName
+                if (!finalPhotoName.isNullOrBlank()) destPhotoName = finalPhotoName
                 synchronized(placePhotoCache) {
-                    if (placePhotoCache.size > 12) placePhotoCache.clear()
-                    placePhotoCache[resolvedPhotoName] = bmp
-                    if (!placeId.isNullOrBlank()) placePhotoCache[placeId] = bmp
-                    if (!coordKey.isNullOrBlank()) placePhotoCache[coordKey] = bmp
+                    if (placePhotoCache.size > 16) placePhotoCache.clear()
+                    if (!finalPhotoName.isNullOrBlank()) placePhotoCache[finalPhotoName] = finalBmp
+                    if (!placeId.isNullOrBlank()) placePhotoCache[placeId] = finalBmp
+                    if (!coordKey.isNullOrBlank()) placePhotoCache[coordKey] = finalBmp
                 }
-                applyDestPhotoBitmap(bmp)
+                applyDestPhotoBitmap(finalBmp)
             }
         }.start()
+    }
+
+    /** Free 0-API nearby landmark photo via Wikipedia Geosearch & PageImages. */
+    private fun fetchWikipediaPhotoBitmap(target: GeoPoint, label: String?): Bitmap? {
+        try {
+            val geoUrl = URL(
+                String.format(
+                    Locale.US,
+                    "https://en.wikipedia.org/w/api.php?action=query&generator=geosearch&ggscoord=%.5f%%7C%.5f&ggsradius=900&ggslimit=5&prop=pageimages&piprop=thumbnail&pithumbsize=480&format=json",
+                    target.latitude,
+                    target.longitude,
+                ),
+            )
+            val conn = (geoUrl.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 2_200
+                readTimeout = 2_500
+                setRequestProperty("User-Agent", "MayureshAccessNav/1.0")
+            }
+            if (conn.responseCode in 200..299) {
+                val pages = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                    .optJSONObject("query")
+                    ?.optJSONObject("pages")
+                if (pages != null) {
+                    val labelTokens = label.orEmpty().lowercase(Locale.US)
+                        .split(Regex("[^a-z0-9]+"))
+                        .filter { it.length >= 3 }
+                    var bestUrl: String? = null
+                    var bestScore = -1
+                    val keys = pages.keys()
+                    while (keys.hasNext()) {
+                        val p = pages.optJSONObject(keys.next()) ?: continue
+                        val thumb = p.optJSONObject("thumbnail")?.optString("source")?.trim() ?: continue
+                        if (thumb.isBlank() || thumb.endsWith(".svg", ignoreCase = true)) continue
+                        val title = p.optString("title").lowercase(Locale.US)
+                        val matchScore = labelTokens.count { title.contains(it) }
+                        if (matchScore > bestScore) {
+                            bestScore = matchScore
+                            bestUrl = thumb
+                        }
+                    }
+                    // Only accept Wikipedia thumbnail if title matches at least one destination word or place is general
+                    if (!bestUrl.isNullOrBlank() && (bestScore > 0 || label.isNullOrBlank())) {
+                        val imgConn = (URL(bestUrl).openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 2_500
+                            readTimeout = 3_000
+                            setRequestProperty("User-Agent", "MayureshAccessNav/1.0")
+                        }
+                        if (imgConn.responseCode in 200..299) {
+                            return imgConn.inputStream.use { BitmapFactory.decodeStream(it) }
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return null
+    }
+
+    /** Zoom-17 Web Mercator street-tile preview with red destination pin — works 100% free without API keys. */
+    private fun fetchGeoTileSnapshot(target: GeoPoint): Bitmap? {
+        val z = 17
+        val n = 1 shl z
+        val xExact = (target.longitude + 180.0) / 360.0 * n
+        val latRad = Math.toRadians(target.latitude.coerceIn(-85.0, 85.0))
+        val yExact = (1.0 - ln(tan(latRad) + 1.0 / cos(latRad)) / Math.PI) / 2.0 * n
+        val tileX = floor(xExact).toInt().coerceIn(0, n - 1)
+        val tileY = floor(yExact).toInt().coerceIn(0, n - 1)
+        val pinX = ((xExact - tileX).toFloat() * 256f).coerceIn(28f, 228f)
+        val pinY = ((yExact - tileY).toFloat() * 256f).coerceIn(34f, 232f)
+
+        val tileStyle = if (Palette.isDark) "dark_all" else "voyager"
+        val urls = listOf(
+            "https://basemaps.cartocdn.com/rastertiles/$tileStyle/$z/$tileX/$tileY.png",
+            "https://tile.openstreetmap.org/$z/$tileX/$tileY.png",
+        )
+        var rawTile: Bitmap? = null
+        for (u in urls) {
+            try {
+                val conn = (URL(u).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 2_500
+                    readTimeout = 3_000
+                    setRequestProperty("User-Agent", "MayureshAccessNav/1.0")
+                }
+                if (conn.responseCode in 200..299) {
+                    val decoded = conn.inputStream.use { BitmapFactory.decodeStream(it) }
+                    if (decoded != null) {
+                        rawTile = decoded
+                        break
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        val out = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        if (rawTile != null) {
+            canvas.drawBitmap(rawTile, null, android.graphics.Rect(0, 0, 256, 256), null)
+        } else {
+            canvas.drawColor(if (Palette.isDark) 0xFF141B29.toInt() else 0xFFE5ECF6.toInt())
+            val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (Palette.isDark) 0xFF23304A.toInt() else 0xFFCBD7EA.toInt()
+                strokeWidth = 2f
+            }
+            for (step in 32..224 step 48) {
+                canvas.drawLine(step.toFloat(), 0f, step.toFloat(), 256f, gridPaint)
+                canvas.drawLine(0f, step.toFloat(), 256f, step.toFloat(), gridPaint)
+            }
+        }
+
+        // Crisp destination pin marker + white ring at destination coordinate
+        val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x55EA4335 }
+        val pinPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFEA4335.toInt() }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 3f
+        }
+        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        canvas.drawCircle(pinX, pinY, 16f, haloPaint)
+        val pinPath = Path().apply {
+            moveTo(pinX, pinY)
+            cubicTo(pinX - 16f, pinY - 14f, pinX - 15f, pinY - 34f, pinX, pinY - 34f)
+            cubicTo(pinX + 15f, pinY - 34f, pinX + 16f, pinY - 14f, pinX, pinY)
+            close()
+        }
+        canvas.drawPath(pinPath, pinPaint)
+        canvas.drawPath(pinPath, strokePaint)
+        canvas.drawCircle(pinX, pinY - 22f, 5f, dotPaint)
+        return out
     }
 
     private fun applyDestPhotoBitmap(bmp: Bitmap?) {
