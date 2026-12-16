@@ -169,8 +169,8 @@ object RouteNavigator {
             } else {
                 "Continue straight"
             }
-            rawNextIcon = thenStep?.let { iconForStep(it, leftHandTraffic) }
-            rawNextInst = thenStep?.instruction?.takeIf { it.isNotBlank() }
+            rawNextIcon = if (showTurnNow) thenStep?.let { iconForStep(it, leftHandTraffic) } else null
+            rawNextInst = if (showTurnNow) thenStep?.instruction?.takeIf { it.isNotBlank() } else null
         } else {
             val rawLast = currentStep.instruction.ifBlank { "Arrive at $destLabel" }
             val lastIcon = mapManeuverToIcon(currentStep.maneuver, rawLast, leftHandTraffic)
