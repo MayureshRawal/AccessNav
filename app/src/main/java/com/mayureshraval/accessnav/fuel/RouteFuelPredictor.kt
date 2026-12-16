@@ -5,6 +5,7 @@ import com.mayureshraval.accessnav.nav.RouteNavigator.LatLngPoint
 import com.mayureshraval.accessnav.nav.RouteTrafficLogic
 import com.mayureshraval.accessnav.nav.RouteTrafficLogic.TrafficInterval
 import com.mayureshraval.accessnav.nav.RouteTrafficLogic.TrafficSpeed
+import java.util.Locale
 
 /**
  * Predicts petrol consumed during a route (factoring in real-time traffic
@@ -210,5 +211,51 @@ object RouteFuelPredictor {
             dropToTwoKm = drop2Km,
             dropToOnePoint = drop1?.point,
         )
+    }
+
+    const val E20_PETROL_RATE_INR = 111.90
+    const val ACCESS_KMPL_LOW = 47.0
+    const val ACCESS_KMPL_MID = 51.0
+    const val ACCESS_KMPL_HIGH = 55.0
+
+    data class E20CostEstimate(
+        val distanceKm: Double,
+        val expectedKmpl: Double,
+        val expectedLitres: Double,
+        val minCostInr: Double,
+        val maxCostInr: Double,
+        val expectedCostInr: Double,
+        val ratePerLitreInr: Double,
+    )
+
+    /**
+     * Estimates Access 125 ride fuel cost using daily E20 petrol rate (default Rs 111.90/L)
+     * across the 47–55 km/L real-world mileage range scaled by traffic slowdown.
+     */
+    fun estimateE20Cost(
+        distanceMeters: Int,
+        durationSeconds: Int = 0,
+        trafficIntervals: List<TrafficInterval> = emptyList(),
+        pointCount: Int = 0,
+        rateInrPerLitre: Double = E20_PETROL_RATE_INR,
+    ): E20CostEstimate {
+        if (distanceMeters <= 0) {
+            return E20CostEstimate(0.0, ACCESS_KMPL_MID, 0.0, 0.0, 0.0, 0.0, rateInrPerLitre)
+        }
+        val km = distanceMeters / 1000.0
+        val mult = trafficEfficiencyMultiplier(distanceMeters, durationSeconds, trafficIntervals, pointCount)
+        val expectedKmpl = (ACCESS_KMPL_MID * mult).coerceIn(ACCESS_KMPL_LOW, ACCESS_KMPL_HIGH)
+        val expectedLitres = km / expectedKmpl
+        val minCost = (km / ACCESS_KMPL_HIGH) * rateInrPerLitre
+        val maxCost = (km / ACCESS_KMPL_LOW) * rateInrPerLitre
+        val expectedCost = expectedLitres * rateInrPerLitre
+        return E20CostEstimate(km, expectedKmpl, expectedLitres, minCost, maxCost, expectedCost, rateInrPerLitre)
+    }
+
+    fun formatCostRupees(inr: Double): String = when {
+        inr >= 100.0 -> "₹" + String.format(Locale.US, "%.0f", inr)
+        inr >= 1.0 -> "₹" + String.format(Locale.US, "%.1f", inr)
+        inr > 0.0 -> "₹" + String.format(Locale.US, "%.2f", inr)
+        else -> "₹0"
     }
 }

@@ -153,4 +153,16 @@ class FuelAndPixelTest {
         assertEquals(false, normal[0][1])
         assertEquals(true, inverted[0][1])
     }
+
+    @Test
+    fun estimatesE20CostAcrossAccessMileageBand() {
+        val est = RouteFuelPredictor.estimateE20Cost(distanceMeters = 10_000, durationSeconds = 1_200)
+        assertEquals(111.90, est.ratePerLitreInr, 0.001)
+        assertEquals(10.0, est.distanceKm, 0.001)
+        assertEquals((10.0 / 55.0) * 111.90, est.minCostInr, 0.01)
+        assertEquals((10.0 / 47.0) * 111.90, est.maxCostInr, 0.01)
+        assertTrue(est.expectedCostInr in est.minCostInr..est.maxCostInr)
+        assertEquals("₹21.9", RouteFuelPredictor.formatCostRupees(21.94))
+        assertEquals("₹112", RouteFuelPredictor.formatCostRupees(111.9))
+    }
 }
