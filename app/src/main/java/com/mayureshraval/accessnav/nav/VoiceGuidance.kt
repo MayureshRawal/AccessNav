@@ -162,9 +162,9 @@ class VoiceGuidance(context: Context) {
 
     /** Pure-JVM speech planner for all 3 voice modes so unit tests can verify prompts without Android TTS. */
     internal class VoicePlanner(initialMode: Int = MODE_ALL_TURNS) {
-        var mode: Int = initialMode.coerceIn(MODE_MUTE, MODE_ALL_TURNS)
+        var mode: Int = initialMode.coerceIn(MODE_MUTE, MODE_CONCISE)
             set(value) {
-                field = value.coerceIn(MODE_MUTE, MODE_ALL_TURNS)
+                field = value.coerceIn(MODE_MUTE, MODE_CONCISE)
             }
 
         private var lastSpokenKey: String = ""
@@ -237,7 +237,7 @@ class VoiceGuidance(context: Context) {
                 lastMilestoneBand = band
                 return when (mode) {
                     MODE_ALERTS_ONLY -> if (band == 2) fullInst else null
-                    MODE_CONCISE -> if (band <= 1) "In ${formatSpokenDistance(state.metersToTurn)}, $conciseInst" else conciseInst
+                    MODE_CONCISE -> when (band) { 1 -> "In ${formatSpokenDistance(state.metersToTurn)}, $conciseInst"; 2 -> conciseInst; else -> null }
                     MODE_ALL_TURNS -> if (band == 2) fullInst else "In ${formatSpokenDistance(state.metersToTurn)}, $fullInst"
                     else -> null
                 }
