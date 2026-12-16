@@ -2552,9 +2552,17 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             updateScooterOnMap(animate = followScooter)
             refresh3dHud()
         }
-        if (externalNavSnap != null && !navActive && isGps && acc <= 25f && activeRoutePoints.size >= 2) {
+        if (externalNavSnap != null && !navActive && isGps && acc <= 18f && activeRoutePoints.size >= 2) {
             val routeSnap = RouteNavigator.snapToRoute(rawPt.toNav(), activeRoutePoints.map { it.toNav() }, maxSnapMeters = 22.0)
-            externalOffRouteFixes = if (routeSnap == null) externalOffRouteFixes + 1 else 0
+            val lateralMeters = routeSnap?.let {
+                distanceMeters(rawPt, GeoPoint(it.point.latitude, it.point.longitude))
+            } ?: Double.POSITIVE_INFINITY
+            val headingMismatch = routeSnap != null && loc.hasBearing() && spd >= 8 &&
+                abs(((loc.bearing - routeSnap.bearingDeg + 540f) % 360f) - 180f) > 55f
+            // Two consecutive accurate GPS fixes off the route, too far laterally from its centreline,
+            // or travelling against the route's direction trigger a fresh route preview.
+            val offRouteFix = routeSnap == null || lateralMeters > 12.0 || headingMismatch
+            externalOffRouteFixes = if (offRouteFix) externalOffRouteFixes + 1 else 0
             if (externalOffRouteFixes >= 2) externalReroutePending = true
         }
         if (externalReroutePending && externalNavSnap != null && isGps && acc <= 25f) {
