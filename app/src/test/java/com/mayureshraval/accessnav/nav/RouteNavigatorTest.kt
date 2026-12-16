@@ -60,7 +60,7 @@ class RouteNavigatorTest {
         assertFalse(state.arrived)
     }
 
-    @Test fun keepsStraightIconUntilTurnIsWithin350Meters() {
+    @Test fun keepsStraightIconUntilTurnIsWithin150Meters() {
         val a = p(19.2500, 72.9700)
         val b = p(19.2545, 72.9700)
         val c = p(19.2545, 72.9745)
@@ -69,12 +69,12 @@ class RouteNavigatorTest {
             RouteNavigator.RouteStep("TURN_RIGHT", "Turn right onto Service Rd", 470, 70, b, c, listOf(b, c)),
         )
         val far = RouteNavigator.evaluate(steps, 0, p(19.2513, 72.9700), c, "End")
-        assertTrue(far.metersToTurn > 350.0)
+        assertTrue(far.metersToTurn > 150.0)
         assertEquals(ClusterIcon.STRAIGHT, far.icon)
         assertEquals("Continue straight", far.instruction)
 
         val near = RouteNavigator.evaluate(steps, 0, p(19.2520, 72.9700), c, "End")
-        assertTrue(near.metersToTurn < 350.0)
+        assertTrue(near.metersToTurn < 150.0)
         assertEquals(ClusterIcon.TURN_RIGHT, near.icon)
     }
 
