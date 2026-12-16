@@ -137,7 +137,7 @@ object RouteNavigator {
         while (bestIdx < steps.lastIndex) {
             val nearEnd = haversineMeters(pos, steps[bestIdx].end) <= STEP_ADVANCE_M
             val nextDist = distanceToStepMeters(pos, steps[bestIdx + 1])
-            val remHere = remainingInStepMeters(pos, steps[bestIdx])
+            val remHere = remainingInStepMeters(pos, steps[bestIdx], bearingDeg.takeIf { speedKmh >= 8 })
             if (nearEnd || (nextDist <= 18.0 && remHere <= 32.0)) {
                 bestIdx++
                 bestDist = nextDist
@@ -147,7 +147,7 @@ object RouteNavigator {
         }
 
         val currentStep = steps[bestIdx]
-        val distLeftInStep = remainingInStepMeters(pos, currentStep)
+        val distLeftInStep = remainingInStepMeters(pos, currentStep, bearingDeg.takeIf { speedKmh >= 8 })
 
         var totalRemM = distLeftInStep
         var totalRemSec = if (currentStep.distanceMeters > 0) {
@@ -340,15 +340,26 @@ object RouteNavigator {
         return minD
     }
 
-    private fun remainingInStepMeters(pos: LatLngPoint, step: RouteStep): Double {
+    private fun remainingInStepMeters(
+        pos: LatLngPoint,
+        step: RouteStep,
+        travelBearingDeg: Float? = null,
+    ): Double {
         val pts = stepPolyline(step)
         var bestSeg = 0
         var bestProj = pts[0]
-        var bestDist = Double.MAX_VALUE
+        var bestScore = Double.MAX_VALUE
         for (i in 0 until pts.lastIndex) {
-            val (d, proj) = projectOnSegment(pos, pts[i], pts[i + 1])
-            if (d < bestDist) {
-                bestDist = d
+            val (lateralDistance, proj) = projectOnSegment(pos, pts[i], pts[i + 1])
+            // At a self-crossing or overlapping segment, several projections can
+            // be equally close. Prefer the segment matching the actual GPS course
+            // while moving; never let compass-only heading influence countdown.
+            val headingPenalty = travelBearingDeg?.let { course ->
+                angularDifference(course, bearingDegrees(pts[i], pts[i + 1])).toDouble() * 0.35
+            } ?: 0.0
+            val score = lateralDistance + headingPenalty
+            if (score < bestScore) {
+                bestScore = score
                 bestSeg = i
                 bestProj = proj
             }
