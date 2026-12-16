@@ -78,6 +78,39 @@ class RouteNavigatorTest {
         assertEquals(ClusterIcon.DESTINATION, atDest.icon)
     }
 
+    @Test fun doesNotJumpToNearbyFutureParallelRouteStep() {
+        val a = p(19.2500, 72.9700)
+        val b = p(19.2540, 72.9700)
+        val parallelNear = p(19.2505, 72.97008) // about 7m beside the current road
+        val parallelFar = p(19.2545, 72.97008)
+        val steps = listOf(
+            RouteNavigator.RouteStep("DEPART", "Head north", 450, 50, a, b, listOf(a, b)),
+            RouteNavigator.RouteStep("TURN_RIGHT", "Turn right onto parallel road", 390, 45,
+                b, parallelNear, listOf(b, parallelFar, parallelNear)),
+            RouteNavigator.RouteStep("TURN_LEFT", "Turn left", 250, 30,
+                parallelNear, p(19.2505, 72.9730), listOf(parallelNear, p(19.2505, 72.9730))),
+        )
+        val state = RouteNavigator.evaluate(steps, 0, p(19.2510, 72.9700), steps.last().end, "End")
+        assertEquals(0, state.stepIndex)
+        assertEquals(ClusterIcon.TURN_RIGHT, state.icon)
+        assertTrue(state.metersToTurn > 300.0)
+    }
+
+    @Test fun exposesDistanceToFollowingManoeuvre() {
+        val a = p(19.2500, 72.9700)
+        val b = p(19.2540, 72.9700)
+        val c = p(19.2540, 72.9740)
+        val d = p(19.2580, 72.9740)
+        val steps = listOf(
+            RouteNavigator.RouteStep("DEPART", "Head north", 450, 50, a, b, listOf(a, b)),
+            RouteNavigator.RouteStep("ROUNDABOUT_LEFT", "At roundabout, take the 3rd exit", 400, 45, b, c, listOf(b, c)),
+            RouteNavigator.RouteStep("TURN_RIGHT", "Turn right onto Service Road", 450, 50, c, d, listOf(c, d)),
+        )
+        val state = RouteNavigator.evaluate(steps, 0, p(19.2520, 72.9700), d, "End")
+        assertTrue(state.nextMetersToTurn != null)
+        assertTrue(state.nextMetersToTurn!! > state.metersToTurn + 300.0)
+    }
+
     @Test fun detectsOffRouteWhenFarFromPolyline() {
         val a = p(19.2500, 72.9700)
         val b = p(19.2550, 72.9700)
