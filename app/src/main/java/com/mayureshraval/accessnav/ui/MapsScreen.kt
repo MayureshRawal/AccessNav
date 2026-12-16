@@ -56,6 +56,7 @@ import com.mayureshraval.accessnav.media.MusicControl
 import com.mayureshraval.accessnav.nav.MapsNavListener
 import com.mayureshraval.accessnav.nav.NavRepository
 import com.mayureshraval.accessnav.nav.NavSnapshot
+import com.mayureshraval.accessnav.nav.ExternalRerouteLogic
 import com.mayureshraval.accessnav.nav.NearbySearchLogic
 import com.mayureshraval.accessnav.nav.OrientationMath
 import com.mayureshraval.accessnav.nav.OsrmRouter
@@ -78,10 +79,6 @@ import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.floor
-import kotlin.math.ln
-import kotlin.math.tan
 
 /**
  * In-app Maps tab inside [MainActivity] with an API-quota guard:
@@ -140,6 +137,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var rawGpsPos: GeoPoint? = null
     private var lastGoodGpsAtMs: Long = 0L
     private var currentBearing = 0f
+    private var currentGpsBearing: Float? = null
     private var currentSpeedKmh = 0
     private var rerouteGen = 0
     private var destPos: GeoPoint? = null
@@ -149,7 +147,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var destPhotoNames: List<String> = emptyList()
     private val placePhotosCache = HashMap<String, List<Bitmap>>()
     private var photoFetchGen = 0
-    private var destPhotosFallback = false
+    @Volatile private var photoFailNote: String? = null
     private var inspectedPlace: InspectedPlace? = null
     private var inspectReqGen = 0
     private var startNavWhenRouteReady = false
@@ -161,6 +159,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var routeSteps: List<RouteNavigator.RouteStep> = emptyList()
     private var routeOptions: List<ComputedRoute> = emptyList()
     private var selectedRouteIndex: Int = 0
+    private var previewRouteIndex: Int? = null
+    /** Explicitly confirmed route; prevents automatic switching to a preloaded alternative. */
+    private var routeSelectionLocked: Boolean = false
     private var dismissedFasterAltKey: String? = null
     private var lastAltCheckAtMs: Long = 0L
     private var activeFuelPlan: RouteFuelPredictor.RouteFuelPlan? = null
@@ -172,6 +173,24 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var externalNavSnap: NavSnapshot? = null
     private var lastAutoSyncedHint: String? = null
     private var lastAutoSyncedWasRoadOnly = false
+    @Volatile private var syncedRouteRejectedHint: String? = null
+    private var gmapsDestPromptShown = false
+    private var syncedExternalTripSeq = -1L
+    private var gmapsDestPromptRunnable: Runnable? = null
+    private var gmapsDestPromptDialog: AlertDialog? = null
+    /** Last positive remaining-distance value reported by the active external Google Maps trip. */
+    private var lastExternalRemainingMeters: Int? = null
+    private var externalReroutePending = false
+    private var externalOffRouteFixes = 0
+    private var lastExternalRerouteAtMs = 0L
+    private var externalRerouteGen = 0
+
+    private fun cancelGmapsDestPrompt() {
+        gmapsDestPromptRunnable?.let { uiHandler.removeCallbacks(it) }
+        gmapsDestPromptRunnable = null
+        gmapsDestPromptDialog?.dismiss()
+        gmapsDestPromptDialog = null
+    }
     private var pinDropMode = false
     private var sheetExpanded = false
     private var satelliteOn = false
@@ -196,8 +215,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var suppressMinSearchWatch = false
     private var viewsReady = false
     private var searchEditingWhileLocked = false
+    private var showAllRecentSearches = false
+    private val recentSearchPrefs by lazy { host.getSharedPreferences("accessnav_recent_searches", Context.MODE_PRIVATE) }
     private var lastProgressSegIdx = -1
     private var lastProgressPoint: GeoPoint? = null
+    private var lastSnappedPosition: GeoPoint? = null
+    private var lastSnappedAtMs: Long = 0L
     private var lastJsProgressPoint: GeoPoint? = null
     private var mapAuthError = false
     private var lastCompassPushMs = 0L
@@ -220,7 +243,17 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var suggestRunnable: Runnable? = null
     private var minSuggestRunnable: Runnable? = null
 
-    private val voice = VoiceGuidance(host).apply { mode = prefs.voiceMode }
+    private val voice = VoiceGuidance(host).apply {
+        mode = prefs.voiceMode
+        speechVolume = prefs.navVoiceVolume
+        speechLocale = prefs.navVoiceLocale
+    }
+
+    private fun applyVoiceSettings() {
+        voice.mode = prefs.voiceMode
+        voice.speechVolume = prefs.navVoiceVolume
+        voice.speechLocale = prefs.navVoiceLocale
+    }
     private val rotMatrix = FloatArray(9)
     private val compassListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent?) {
@@ -1605,16 +1638,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         MusicControl.startListening(host, minMusicStrip.listener)
         MapsNavListener.refreshActive(host)
         voice.mode = prefs.voiceMode
+        if (prefs.mapsView3d && hasApiKey && mode != Mode.API_3D) {
+            mode = Mode.API_3D
+            minimalPage.visibility = View.GONE
+            api3dContainer.visibility = View.VISIBLE
+        }
         if (navActive && NavRepository.shouldYieldInAppToExternal()) {
             yieldInAppToExternalNav(NavRepository.latestExternal ?: NavRepository.current)
         } else if (!navActive) {
             val ext = NavRepository.latestExternal ?: NavRepository.current?.takeIf { it.fromExternalGoogleMaps }
             syncWithExternalNav(ext, fromShow = true)
-        }
-        if (prefs.mapsView3d && hasApiKey && mode != Mode.API_3D) {
-            mode = Mode.API_3D
-            minimalPage.visibility = View.GONE
-            api3dContainer.visibility = View.VISIBLE
         }
         refreshMinimal()
         if (mode == Mode.API_3D) {
@@ -1643,6 +1676,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         FuelStore.removeListener(dashListener)
         MusicControl.stopListening(musicStrip.listener)
         MusicControl.stopListening(minMusicStrip.listener)
+        cancelGmapsDestPrompt()
         quotaDialog?.dismiss()
         quotaDialog = null
         saveActiveNavState()
@@ -1650,6 +1684,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     fun onDestroyMap() {
+        cancelGmapsDestPrompt()
         suggestRunnable?.let { uiHandler.removeCallbacks(it) }
         minSuggestRunnable?.let { uiHandler.removeCallbacks(it) }
         saveActiveNavState()
@@ -1922,11 +1957,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                             val nextKey = rotateKeyAndNotify(loadedWithKey.ifEmpty { apiKey }, "Server HTTP 429 (Maps JS OverQuota)")
                             if (nextKey != null) return true
                         }
-                        val friendly = parseGoogleMapsConsoleError(text)
-                        host.runOnUiThread {
-                            mapAuthError = true
-                            routeStatusNote = friendly
-                            refresh3dHud()
+                        val authFailure = listOf("BillingNotEnabledMapError", "RefererNotAllowedMapError", "InvalidKeyMapError", "MissingKeyMapError", "ExpiredKeyMapError", "ApiNotActivatedMapError", "ApiTargetBlockedMapError", "ApiProjectMapError").any { text.contains(it) }
+                        if (authFailure) {
+                            val friendly = parseGoogleMapsConsoleError(text)
+                            host.runOnUiThread {
+                                mapAuthError = true
+                                routeStatusNote = "Maps JavaScript API: $friendly"
+                                refresh3dHud()
+                            }
+                        } else {
+                            AppLog.d("Maps", "Non-auth Google Maps console message: ${text.take(180)}")
                         }
                     }
                     return true
@@ -1966,7 +2006,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         fun onSelectAltRoute(idx: Int) {
             host.runOnUiThread {
                 if (idx in routeOptions.indices && idx != selectedRouteIndex) {
-                    selectRouteOption(idx)
+                    previewRouteOption(idx)
                 }
             }
         }
@@ -2056,13 +2096,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val nextKey = rotateKeyAndNotify(loadedWithKey.ifEmpty { apiKey }, "Server HTTP 429 (Maps JS)")
                 if (nextKey != null) return
             }
+            val authFailure = listOf("BillingNotEnabledMapError", "RefererNotAllowedMapError", "InvalidKeyMapError", "MissingKeyMapError", "ExpiredKeyMapError", "ApiNotActivatedMapError", "ApiTargetBlockedMapError", "ApiProjectMapError").any { msg.contains(it) }
             host.runOnUiThread {
-                mapAuthError = true
-                if (routeStatusNote.isNullOrBlank()) {
-                    routeStatusNote = msg
+                if (authFailure) {
+                    mapAuthError = true
+                    routeStatusNote = "Maps JavaScript API: ${parseGoogleMapsConsoleError(msg)}"
+                    refresh3dHud()
+                } else {
+                    AppLog.d("Maps", "Map warning (not an API-key rejection): ${msg.take(180)}")
                 }
-                refresh3dHud()
-                host.toast(routeStatusNote ?: msg)
             }
         }
     }
@@ -2130,27 +2172,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         val activeDistM = routeDistanceM ?: points.sumDistanceMetersApprox()
         val activeDurS = routeDurationSec ?: 0
-        val is24 = DateFormat.is24HourFormat(host)
-        val clockFmt = DateTimeFormatter.ofPattern(if (is24) "HH:mm" else "h:mm a", Locale.US)
-        fun formatRouteBubble(dM: Int, sec: Int, tr: List<RouteTrafficLogic.TrafficInterval>, pCnt: Int): Pair<String, String> {
-            val mins = (sec / 60).coerceAtLeast(1)
-            val etaStr = LocalTime.now().plusSeconds(sec.toLong()).format(clockFmt)
-            val l1 = "$mins min · ETA $etaStr"
-            val distText = formatDist(dM.toDouble())
-            val l2 = if (prefs.travelMode == Prefs.TRAVEL_WALK) {
-                distText
-            } else {
-                val est = RouteFuelPredictor.estimateE20Cost(dM, sec, tr, pCnt)
-                "$distText · ${RouteFuelPredictor.formatCostRupees(est.expectedCostInr)}"
-            }
-            return l1 to l2
+        fun formatRouteBubble(dM: Int): Pair<String, String> {
+            // Keep map labels useful for comparing geometry without exposing ETA or fuel-cost estimates.
+            return "Route" to formatDist(dM.toDouble())
         }
         val tiers = computeRouteTiers()
         val activeTier = tiers.getOrElse(chosenIndex) { RouteTrafficLogic.RouteTier.GREEN }
         val activeLabelObj = JSONObject()
         if (points.size >= 2 && activeDurS > 0) {
             val midPt = points[(points.size * 0.44).toInt().coerceIn(0, points.lastIndex)]
-            val (l1, l2) = formatRouteBubble(activeDistM, activeDurS, trafficIntervals, points.size)
+            val (l1, l2) = formatRouteBubble(activeDistM)
             activeLabelObj
                 .put("lat", midPt.latitude)
                 .put("lng", midPt.longitude)
@@ -2167,7 +2198,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 }
                 val ratio = (0.58 + (idx % 3) * 0.11).coerceAtMost(0.78)
                 val altMid = r.points[(r.points.size * ratio).toInt().coerceIn(0, r.points.lastIndex)]
-                val (a1, a2) = formatRouteBubble(r.distanceMeters, r.durationSeconds, r.trafficIntervals, r.points.size)
+                val (a1, a2) = formatRouteBubble(r.distanceMeters)
                 val altTier = tiers.getOrElse(idx) { RouteTrafficLogic.RouteTier.YELLOW }
                 altsArr.put(
                     JSONObject()
@@ -2500,21 +2531,49 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val spd = if (loc.hasSpeed()) (loc.speed * 3.6f).toInt() else 0
         currentSpeedKmh = spd
 
-        val snapped = if (activeRoutePoints.size >= 2) {
-            RouteNavigator.snapToRoute(rawPt.toNav(), activeRoutePoints.map { it.toNav() }, maxSnapMeters = 40.0)
+        val gpsCourse = loc.bearing.takeIf { loc.hasBearing() && spd >= 8 }
+        val routeNavPoints = activeRoutePoints.map { it.toNav() }
+        val snapped = if (routeNavPoints.size >= 2 && acc <= 18f) {
+            // Keep matching near the last segment instead of globally jumping to
+            // a crossing/parallel leg elsewhere on the route.
+            RouteNavigator.snapToRoute(
+                pos = rawPt.toNav(),
+                points = routeNavPoints,
+                maxSnapMeters = 12.0,
+                previousSegmentIndex = lastProgressSegIdx.takeIf { it >= 0 },
+                travelBearingDeg = gpsCourse,
+            )
         } else {
             null
         }
         currentPos = if (snapped != null) {
             val sp = GeoPoint(snapped.point.latitude, snapped.point.longitude)
-            val distFromStart = distanceMeters(activeRoutePoints.first(), sp)
-            if (snapped.segmentIndex >= 1 || distFromStart >= 12.0) {
-                lastProgressSegIdx = snapped.segmentIndex
-                lastProgressPoint = sp
-            }
+            lastProgressSegIdx = snapped.segmentIndex
+            lastProgressPoint = sp
+            lastSnappedPosition = sp
+            lastSnappedAtMs = nowMs
             sp
         } else {
-            rawPt
+            // A moderately inaccurate fix can briefly fall outside the strict
+            // 12m snap gate. Hold the last road-locked marker only while the fix
+            // remains plausible and the previous snap is no more than 4s old.
+            val held = lastSnappedPosition?.takeIf { previous ->
+                lastProgressSegIdx >= 0 && routeNavPoints.size >= 2 &&
+                    RouteNavigator.shouldRetainLastSnappedPosition(
+                        rawPosition = rawPt.toNav(),
+                        lastSnappedPosition = previous.toNav(),
+                        snapAgeMs = nowMs - lastSnappedAtMs,
+                        accuracyMeters = acc,
+                        speedMetersPerSecond = if (loc.hasSpeed()) loc.speed else 0f,
+                    )
+            }
+            // Accurate off-route fixes and implausible jumps remain visible as raw GPS.
+            held ?: rawPt
+        }
+        currentGpsBearing = when {
+            snapped != null && spd >= 4 -> snapped.bearingDeg
+            loc.hasBearing() && spd >= 4 -> loc.bearing
+            else -> null
         }
         if (snapped != null && spd >= 4) {
             currentBearing = snapped.bearingDeg
@@ -2532,6 +2591,22 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (mode == Mode.API_3D) {
             updateScooterOnMap(animate = followScooter)
             refresh3dHud()
+        }
+        if (externalNavSnap != null && !navActive && isGps && acc <= 18f && activeRoutePoints.size >= 2) {
+            val routeSnap = RouteNavigator.snapToRoute(rawPt.toNav(), activeRoutePoints.map { it.toNav() }, maxSnapMeters = 22.0)
+            val lateralMeters = routeSnap?.let {
+                distanceMeters(rawPt, GeoPoint(it.point.latitude, it.point.longitude))
+            } ?: Double.POSITIVE_INFINITY
+            val headingMismatch = routeSnap != null && loc.hasBearing() && spd >= 8 &&
+                abs(((loc.bearing - routeSnap.bearingDeg + 540f) % 360f) - 180f) > 55f
+            // Two consecutive accurate GPS fixes off the route, too far laterally from its centreline,
+            // or travelling against the route's direction trigger a fresh route preview.
+            val offRouteFix = routeSnap == null || lateralMeters > 12.0 || headingMismatch
+            externalOffRouteFixes = if (offRouteFix) externalOffRouteFixes + 1 else 0
+            if (externalOffRouteFixes >= 2) externalReroutePending = true
+        }
+        if (externalReroutePending && externalNavSnap != null && isGps && acc <= 25f) {
+            maybeAutoRerouteSyncedRoute(externalNavSnap!!, distanceIncreased = false, freshGpsFix = true)
         }
     }
 
@@ -2754,14 +2829,34 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
     }
 
-    private fun beginEditingLockedSearch(inp: EditText) {
+    private fun beginEditingLockedSearch(inp: EditText, clearFirst: Boolean = false) {
         if (!isRouteLocked()) return
         searchEditingWhileLocked = true
+        if (clearFirst) {
+            if (inp === searchInput) {
+                suppressSearchWatch = true
+                inp.setText("")
+                suppressSearchWatch = false
+                searchClearBtn.visibility = View.GONE
+            } else {
+                suppressMinSearchWatch = true
+                inp.setText("")
+                suppressMinSearchWatch = false
+                minSearchClearBtn.visibility = View.GONE
+            }
+        }
         updateSearchBarsState()
+        refresh3dHud()
+        if (mode == Mode.API_3D) searchBar.visibility = View.VISIBLE
         syncBottomChrome()
         inp.post {
             inp.requestFocus()
-            inp.selectAll()
+            if (!clearFirst) inp.selectAll()
+            if (inp === searchInput) {
+                renderSuggestions(quickLocationSuggestions())
+            } else {
+                renderMinimalSuggestions(quickLocationSuggestions())
+            }
             syncBottomChrome()
             val imm = host.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
             imm?.showSoftInput(inp, InputMethodManager.SHOW_IMPLICIT)
@@ -2850,6 +2945,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun dismissExternalNav(clearDrawnRoute: Boolean = false) {
+        cancelGmapsDestPrompt()
+        gmapsDestPromptShown = false
         externalNavSnap = null
         lastAutoSyncedHint = null
         lastAutoSyncedWasRoadOnly = false
@@ -3019,6 +3116,19 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             return
         }
         val external = snap?.takeIf { it.fromExternalGoogleMaps }
+        val curTripSeq = NavRepository.externalTripSeq
+        if (curTripSeq != syncedExternalTripSeq) {
+            syncedExternalTripSeq = curTripSeq
+            lastExternalRemainingMeters = null
+            externalReroutePending = false
+            lastExternalRerouteAtMs = 0L
+            externalRerouteGen++
+            cancelGmapsDestPrompt()
+            gmapsDestPromptShown = false
+            lastAutoSyncedHint = null
+            lastAutoSyncedWasRoadOnly = false
+            syncedRouteRejectedHint = null
+        }
         val wasActive = externalNavSnap != null
         externalNavSnap = external
         if (external != null) {
@@ -3043,11 +3153,19 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             }
             val extRemM = external.remainingMeters?.toInt()
             val extRemS = external.remainingSeconds
+            val externalDistanceIncreased = ExternalRerouteLogic.isSignificantIncrease(
+                previousMeters = lastExternalRemainingMeters,
+                currentMeters = extRemM,
+            )
+            if (extRemM != null && extRemM > 0) lastExternalRemainingMeters = extRemM
             val prevDistM = routeDistanceM
             val routeChangedInGmaps = !wasActive || (extRemM != null && (prevDistM == null || abs(extRemM - prevDistM) > 1500))
             if (extRemM != null && extRemM > 0) routeDistanceM = extRemM
             if (extRemS != null && extRemS > 0) routeDurationSec = extRemS
+            dropMismatchedSyncedRoute(external)
             maybeAutoDrawSyncedRoute(external)
+            maybeAutoRerouteSyncedRoute(external, externalDistanceIncreased)
+            maybePromptForGmapsDestination(external)
             if (routeChangedInGmaps) {
                 updateFuelPredictionAndPumpCheck(checkPumps = true)
             } else if (activeFuelPlan == null && extRemM != null && extRemM > 0) {
@@ -3056,6 +3174,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             updateControlPills()
             refresh3dHud()
         } else if (wasActive) {
+            lastExternalRemainingMeters = null
+            externalReroutePending = false
+            lastExternalRerouteAtMs = 0L
+            externalRerouteGen++
+            cancelGmapsDestPrompt()
+            gmapsDestPromptShown = false
             lastAutoSyncedHint = null
             lastAutoSyncedWasRoadOnly = false
             sheetExpanded = false
@@ -3065,57 +3189,250 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
     }
 
+    /**
+     * Google Maps never shares its route, only a notification (next turn, distance left, ETA).
+     * So the route is rebuilt: only from a real destination NAME in that notification (the road of the
+     * next turn is NOT a destination), and only accepted when it agrees with Google's own distance left.
+     */
     private fun maybeAutoDrawSyncedRoute(ext: NavSnapshot) {
-        val exactHint = ext.destinationHint?.trim()?.takeIf { it.length >= 3 }
-        val roadFallback = ext.roadHint?.trim()?.takeIf { it.length >= 3 }
-        val hint = exactHint ?: roadFallback ?: return
-        val isRoadOnly = exactHint == null
+        val hint = ext.destinationHint?.trim()?.takeIf { it.length >= 3 } ?: return
+        val remM = ext.remainingMeters?.takeIf { it > 0 }
         val alreadyHasRoute = destPos != null && activeRoutePoints.size >= 2
-        if (alreadyHasRoute && (!lastAutoSyncedWasRoadOnly || isRoadOnly)) return
-        if (hint.equals(lastAutoSyncedHint, ignoreCase = true) && !(!isRoadOnly && lastAutoSyncedWasRoadOnly)) return
+        if (alreadyHasRoute && hint.equals(lastAutoSyncedHint, ignoreCase = true)) return
+        if (hint.equals(lastAutoSyncedHint, ignoreCase = true) && syncedRouteRejectedHint == hint) return
         if (currentPos == null) seedInitialLocation()
         val origin = currentPos ?: Parking.get(host)?.let { GeoPoint(it.lat, it.lng) } ?: return
         lastAutoSyncedHint = hint
-        lastAutoSyncedWasRoadOnly = isRoadOnly
+        lastAutoSyncedWasRoadOnly = false
+        syncedRouteRejectedHint = null
         val gen = ++searchGen
         Thread {
             val resolved = geocodeAndroidOnly(hint)
-                ?: if (!isRoadOnly && !prefs.isMapsManualLimitReached()) geocodeDestination(hint) else null
+                ?: if (!prefs.isMapsManualLimitReached()) geocodeDestination(hint) else null
             if (resolved == null) return@Thread
-            if (isRoadOnly && distanceMeters(origin, resolved.first) > 25_000.0) return@Thread
+            // A straight line can never be longer than the road, so a place farther away than Google's
+            // distance left is the wrong place.
+            if (remM != null && distanceMeters(origin, resolved.first) > remM * 1.3 + 500) {
+                AppLog.d("Maps", "Synced destination '$hint' rejected: ${distanceMeters(origin, resolved.first).toInt()} m away, Google says $remM m left")
+                syncedRouteRejectedHint = hint
+                return@Thread
+            }
             val routes = if (!prefs.isMapsManualLimitReached()) {
                 recordMapsApiUseWithRotation()
                 fetchRoutesApi(origin, resolved.first)
             } else {
                 emptyList()
             }
-            val route = routes.firstOrNull()
+            // Of the alternatives, take the one closest to what Google says is left.
+            val route = if (remM != null) routes.minByOrNull { abs(it.distanceMeters - remM) } else routes.firstOrNull()
+            if (route == null || route.points.size < 2 ||
+                (remM != null && abs(route.distanceMeters - remM) > maxOf(600.0, remM * 0.3))
+            ) {
+                AppLog.d("Maps", "Synced route for '$hint' not drawn: no route matches Google's distance left ($remM m)")
+                syncedRouteRejectedHint = hint
+                return@Thread
+            }
             host.runOnUiThread {
                 if (gen != searchGen || navActive || externalNavSnap == null) return@runOnUiThread
                 destPos = resolved.first
-                destLabel = if (isRoadOnly) "Toward $hint" else hint
-                if (route != null && route.points.size >= 2) {
-                    routeOptions = routes
-                    selectedRouteIndex = 0
-                    activeRoutePoints = route.points
-                    activeTrafficIntervals = route.trafficIntervals
-                    routeDistanceM = route.distanceMeters
-                    routeDurationSec = route.durationSeconds
-                    updateFuelPredictionAndPumpCheck(checkPumps = true)
-                    pushRouteToJs(route.points, resolved.first, destLabel ?: hint, fitCamera = false)
-                } else {
+                destLabel = hint
+                routeOptions = listOf(route)
+                selectedRouteIndex = 0
+                activeRoutePoints = route.points
+                activeTrafficIntervals = route.trafficIntervals
+                routeSteps = route.steps
+                updateFuelPredictionAndPumpCheck(checkPumps = true)
+                pushRouteToJs(route.points, resolved.first, hint, fitCamera = false)
+                refresh3dHud()
+                refreshMinimal()
+            }
+        }.start()
+    }
+
+    /**
+     * A sudden increase in Google's remaining distance usually means Maps has recalculated after a
+     * deviation. Refresh only the visual route preview from a fresh GPS fix to the same destination.
+     *
+     * Important: Android exposes only notification guidance, not Google Maps' private route polyline.
+     * This preview is requested from Google Routes API and is never fed into NavRepository; external
+     * turn-by-turn instructions, arrows, distance and ETA continue to come exclusively from Maps.
+     */
+    private fun maybeAutoRerouteSyncedRoute(
+        ext: NavSnapshot,
+        distanceIncreased: Boolean,
+        freshGpsFix: Boolean = false,
+    ) {
+        if (distanceIncreased) externalReroutePending = true
+        if (!externalReroutePending || !ext.fromExternalGoogleMaps) return
+
+        val target = destPos ?: return // Destination is unknown until the rider selects/resolves it.
+        if (!screenVisible) return
+        val now = System.currentTimeMillis()
+        if (!freshGpsFix && (lastGoodGpsAtMs == 0L || now - lastGoodGpsAtMs > 15_000L)) {
+            startLocationUpdates()
+            return
+        }
+        val origin = rawGpsPos ?: currentPos ?: return
+        if (now - lastExternalRerouteAtMs < 5_000L) {
+            externalReroutePending = false
+            return
+        }
+        if (!hasApiKey || prefs.isMapsManualLimitReached()) {
+            externalReroutePending = false
+            routeStatusNote = "Google route preview unavailable · Follow Google Maps"
+            refresh3dHud()
+            refreshMinimal()
+            return
+        }
+
+        externalReroutePending = false
+        lastExternalRerouteAtMs = now
+        val tripSeq = NavRepository.externalTripSeq
+        val generation = ++externalRerouteGen
+        val destinationLabel = destLabel ?: ext.destinationHint ?: "Destination"
+        val googleRemaining = ext.remainingMeters?.toInt()?.takeIf { it > 0 }
+        routeStatusNote = "Rerouting from your current GPS position…"
+        refresh3dHud()
+        refreshMinimal()
+
+        Thread {
+            recordMapsApiUseWithRotation()
+            val routes = fetchRoutesApi(origin, target)
+            val bestIndex = ExternalRerouteLogic.fastestCompatibleRouteIndex(
+                routes.map { ExternalRerouteLogic.RouteMetric(it.distanceMeters, it.durationSeconds) },
+                googleRemaining,
+            )
+            val chosen = bestIndex?.let { routes.getOrNull(it) }
+            val compatible = if (googleRemaining == null || googleRemaining <= 0) {
+                routes
+            } else {
+                routes.filter { route ->
+                    abs(route.distanceMeters - googleRemaining) <= maxOf(600.0, googleRemaining * 0.30)
+                }
+            }
+            // Prefer the fastest traffic-aware Google Routes alternative, but only if its distance
+            // is reasonably consistent with the distance Google Maps itself reports.
+            host.runOnUiThread {
+                if (generation != externalRerouteGen ||
+                    tripSeq != NavRepository.externalTripSeq ||
+                    externalNavSnap == null || navActive || destPos != target
+                ) return@runOnUiThread
+
+                if (chosen == null || chosen.points.size < 2) {
+                    // The old line may now be wrong. Remove it rather than display a route that could
+                    // contradict Google's live turn-by-turn guidance; keep the destination marker.
+                    lastProgressSegIdx = -1
+                    lastProgressPoint = null
+                    lastJsProgressPoint = null
                     routeOptions = emptyList()
                     selectedRouteIndex = 0
+                    activeRoutePoints = emptyList()
                     activeTrafficIntervals = emptyList()
-                    val direct = listOf(origin, resolved.first)
-                    activeRoutePoints = direct
+                    routeSteps = emptyList()
+                    routeDistanceM = googleRemaining
+                    routeDurationSec = ext.remainingSeconds
+                    routeStatusNote = "Route preview unavailable · Follow Google Maps"
+                    jsEval("clearRoutePreview();")
+                    AppLog.d("Maps", "External reroute preview skipped: no Google route matched remaining distance $googleRemaining")
+                } else {
+                    lastProgressSegIdx = -1
+                    lastProgressPoint = null
+                    lastJsProgressPoint = null
+                    routeOptions = compatible
+                    selectedRouteIndex = compatible.indexOf(chosen).coerceAtLeast(0)
+                    activeRoutePoints = chosen.points
+                    activeTrafficIntervals = chosen.trafficIntervals
+                    routeSteps = chosen.steps
+                    currentStepIdx = 0
+                    // Keep the notification's live remaining distance/ETA as the displayed guidance
+                    // metrics. The Routes API response is used for geometry and alternative ranking only.
+                    routeDistanceM = googleRemaining ?: chosen.distanceMeters
+                    routeDurationSec = ext.remainingSeconds ?: chosen.durationSeconds
+                    routeStatusNote = "Route preview refreshed · Follow Google Maps for turns"
+                    pushRouteToJs(
+                        points = chosen.points,
+                        dest = target,
+                        label = destinationLabel,
+                        fitCamera = false,
+                        trafficIntervals = chosen.trafficIntervals,
+                        alts = compatible,
+                        chosenIndex = selectedRouteIndex,
+                    )
                     updateFuelPredictionAndPumpCheck(checkPumps = true)
-                    pushRouteToJs(direct, resolved.first, destLabel ?: hint, fitCamera = false)
+                    AppLog.d(
+                        "Maps",
+                        "External reroute preview refreshed from GPS; fastest compatible route " +
+                            "${chosen.distanceMeters} m / ${chosen.durationSeconds}s; Google reports $googleRemaining m",
+                    )
                 }
                 refresh3dHud()
                 refreshMinimal()
             }
         }.start()
+    }
+
+    /**
+     * Google Maps navigation started but its notification gives no destination name, so no route can be
+     * drawn. Ask once per trip: pick the same destination here and the route is drawn, matched to the
+     * distance Google says is left.
+     */
+    private fun maybePromptForGmapsDestination(ext: NavSnapshot) {
+        if (!screenVisible || gmapsDestPromptShown || !prefs.askDestinationOnGmapsNav) return
+        if (gmapsDestPromptDialog?.isShowing == true || gmapsDestPromptRunnable != null) return
+        if (destPos != null || navActive) return
+        if (!ext.destinationHint.isNullOrBlank()) return
+        val tripSeq = NavRepository.externalTripSeq
+        val r = Runnable {
+            gmapsDestPromptRunnable = null
+            if (!screenVisible || host.isFinishing || host.isDestroyed) return@Runnable
+            if (gmapsDestPromptShown || !prefs.askDestinationOnGmapsNav) return@Runnable
+            if (externalNavSnap == null || destPos != null || navActive) return@Runnable
+            if (NavRepository.externalTripSeq != tripSeq) return@Runnable
+            gmapsDestPromptShown = true
+            val left = externalNavSnap?.remainingMeters?.takeIf { it > 0 }
+                ?.let { " (Google says ${formatDist(it)} left)" }.orEmpty()
+            gmapsDestPromptDialog = AlertDialog.Builder(host, host.dialogTheme)
+                .setTitle("Google Maps navigation detected")
+                .setMessage("Google Maps doesn't share its destination, so the route line can't be drawn yet. Choose the same destination here and the app will draw the route that matches Google's$left.")
+                .setPositiveButton("Choose destination") { _, _ ->
+                    gmapsDestPromptDialog = null
+                    val targetInput = if (mode == Mode.API_3D) searchInput else minSearchInput
+                    beginEditingLockedSearch(targetInput, clearFirst = true)
+                }
+                .setNegativeButton("Not now") { _, _ -> gmapsDestPromptDialog = null }
+                .setNeutralButton("Don't ask again") { _, _ ->
+                    gmapsDestPromptDialog = null
+                    prefs.askDestinationOnGmapsNav = false
+                    host.toast("You can turn this back on in Settings")
+                }
+                .setOnDismissListener { gmapsDestPromptDialog = null }
+                .show()
+        }
+        gmapsDestPromptRunnable = r
+        uiHandler.postDelayed(r, 1500L)
+    }
+
+    /** Remove a drawn route that cannot be Google's: its end is farther away than Google's distance left. */
+    private fun dropMismatchedSyncedRoute(ext: NavSnapshot) {
+        val dest = destPos ?: return
+        val remM = ext.remainingMeters?.takeIf { it > 0 } ?: return
+        if (lastAutoSyncedHint == null || activeRoutePoints.size < 2) return
+        val pos = currentPos ?: return
+        if (distanceMeters(pos, dest) <= remM * 1.3 + 500) return
+        AppLog.d("Maps", "Dropping synced route to '$destLabel': ${distanceMeters(pos, dest).toInt()} m away vs Google $remM m left")
+        searchGen++
+        syncedRouteRejectedHint = lastAutoSyncedHint
+        destPos = null
+        destLabel = null
+        destPlaceId = null
+        destQueryText = null
+        routeOptions = emptyList()
+        selectedRouteIndex = 0
+        activeRoutePoints = emptyList()
+        activeTrafficIntervals = emptyList()
+        routeSteps = emptyList()
+        lastAutoSyncedHint = null
+        jsEval("clearRoute();")
     }
 
     // ---- Unified Search Recommendations (Places API + 0-API Geocoder + ETA) ---
@@ -3141,6 +3458,69 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 },
             )
         }
+    }
+
+    private fun recentSearchSuggestions(): List<SearchSuggestion> {
+        return try {
+            val arr = JSONArray(recentSearchPrefs.getString("items", "[]"))
+            (0 until arr.length()).mapNotNull { i ->
+                val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                val lat = obj.optDouble("lat", Double.NaN)
+                val lng = obj.optDouble("lng", Double.NaN)
+                if (lat.isNaN() || lng.isNaN()) return@mapNotNull null
+                Triple(obj.optInt("count", 1), obj.optLong("updated", 0L),
+                    SearchSuggestion(obj.optString("title"), obj.optString("subtitle"),
+                        obj.optString("placeId").takeIf { it.isNotBlank() }, GeoPoint(lat, lng)))
+            }.sortedWith(compareByDescending<Triple<Int, Long, SearchSuggestion>> { it.first }.thenByDescending { it.second })
+                .map { it.third }
+        } catch (_: Exception) { emptyList() }
+    }
+
+    private fun recordRecentSearch(title: String, subtitle: String, point: GeoPoint, placeId: String?) {
+        if (title.isBlank() || title.startsWith("Pinned", ignoreCase = true)) return
+        try {
+            val arr = JSONArray(recentSearchPrefs.getString("items", "[]") ?: "[]")
+            val normalized = title.trim().lowercase(Locale.US)
+            var found: JSONObject? = null
+            val kept = JSONArray()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                if (item.optString("title").trim().lowercase(Locale.US) == normalized) found = item else kept.put(item)
+            }
+            val count = (found?.optInt("count", 0) ?: 0) + 1
+            kept.put(JSONObject().put("title", title).put("subtitle", subtitle).put("lat", point.latitude)
+                .put("lng", point.longitude).put("placeId", placeId ?: "").put("count", count)
+                .put("updated", System.currentTimeMillis()))
+            recentSearchPrefs.edit().putString("items", kept.toString()).apply()
+        } catch (_: Exception) { AppLog.d("Maps", "Could not save recent search") }
+    }
+
+    private fun renderRecentSearchesInto(card: LinearLayout, minimal: Boolean): Boolean {
+        val recent = recentSearchSuggestions()
+        if (recent.isEmpty()) return false
+        val scroller = android.widget.ScrollView(ui.ctx).apply { isFillViewport = true; overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS }
+        val content = LinearLayout(ui.ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8)) }
+        content.addView(ui.text("Recent searches", 11f, Palette.MUTED, Ui.Weight.BOLD))
+        (if (showAllRecentSearches) recent else recent.take(3)).forEach { item ->
+            val row = buildSuggestionRow(item = item, onTap = {
+                if (minimal) pickMinimalSuggestion(item, launchExternal = false) else pickSuggestion(item)
+            })
+            content.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        if (recent.size > 3) {
+            content.addView(ui.text(if (showAllRecentSearches) "Show less  ▴" else "View all (${recent.size})  ▾", 12f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
+                gravity = Gravity.CENTER
+                setPadding(ui.dp(8), ui.dp(10), ui.dp(8), ui.dp(8))
+                isClickable = true; isFocusable = true
+                setOnClickListener {
+                    showAllRecentSearches = !showAllRecentSearches
+                    if (minimal) renderMinimalSuggestions(emptyList()) else renderSuggestions(emptyList())
+                }
+            })
+        }
+        scroller.addView(content)
+        card.addView(scroller, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(240)))
+        return true
     }
 
     private fun quickLocationSuggestions(): List<SearchSuggestion> {
@@ -3474,6 +3854,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun renderMinimalSuggestions(items: List<SearchSuggestion>) {
         minSuggestionsCard.removeAllViews()
+        if (minSearchInput.text.isNullOrBlank() && renderRecentSearchesInto(minSuggestionsCard, minimal = true)) {
+            minSuggestionsCard.visibility = View.VISIBLE
+            return
+        }
         if (items.isEmpty()) {
             minSuggestionsCard.visibility = View.GONE
             return
@@ -3595,6 +3979,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         lastProgressPoint = null
         lastJsProgressPoint = null
         destPos = target
+        recordRecentSearch(label, queryText.orEmpty(), target, placeId)
+        showAllRecentSearches = false
         destLabel = label
         destPlaceId = placeId
         destQueryText = queryText
@@ -3799,6 +4185,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun renderSuggestions(items: List<SearchSuggestion>) {
         suggestionsCard.removeAllViews()
+        if (searchInput.text.isNullOrBlank() && renderRecentSearchesInto(suggestionsCard, minimal = false)) {
+            suggestionsCard.visibility = View.VISIBLE
+            syncBottomChrome()
+            return
+        }
         if (items.isEmpty()) {
             suggestionsCard.visibility = View.GONE
             syncBottomChrome()
@@ -3866,7 +4257,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     /** Google Places API v1 Text Search ranked strictly by shortest distance (`rankPreference: DISTANCE`). */
-    private fun fetchPlacesTextSearch(query: String, origin: GeoPoint, key: String): List<SearchSuggestion> {
+    private fun fetchPlacesTextSearch(query: String, origin: GeoPoint, key: String, slow: Boolean = false): List<SearchSuggestion> {
         var curKey = key.trim()
         val maxAttempts = prefs.mapsApiKeys.size.coerceAtLeast(1)
         for (attempt in 0 until maxAttempts) {
@@ -3891,8 +4282,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val url = URL("https://places.googleapis.com/v1/places:searchText")
                 val conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
-                    connectTimeout = 2_000
-                    readTimeout = 2_200
+                    connectTimeout = if (slow) 6_000 else 2_000
+                    readTimeout = if (slow) 8_000 else 2_200
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                     setRequestProperty("X-Goog-Api-Key", curKey)
@@ -3942,7 +4333,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     )
                 }
                 return out.sortedBy { it.distanceMeters ?: Int.MAX_VALUE }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                AppLog.d("Maps", "Places Text error: ${e.javaClass.simpleName}: ${e.message}")
                 return emptyList()
             }
         }
@@ -4074,6 +4466,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                         photosArr.optJSONObject(pIdx)?.optString("name")?.takeIf { it.isNotBlank() }?.let { photoNamesList += it }
                     }
                 }
+                if (photoNamesList.isEmpty()) AppLog.d("Maps", "Place details has no photos for $placeId: ${obj.toString().take(300)}")
                 return ResolvedPlace(GeoPoint(lat, lng), title, queryText, placeId, photoNamesList.firstOrNull(), photoNamesList)
             } catch (_: Exception) {
                 return null
@@ -4335,12 +4728,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val gen = ++searchGen
         Thread {
             val routes = fetchRoutesApi(origin, target)
-            val route = routes.firstOrNull()
+            val extRem = externalNavSnap?.remainingMeters?.takeIf { it > 0 }
+            val route = if (extRem != null && routes.size > 1) routes.minByOrNull { abs(it.distanceMeters - extRem) } else routes.firstOrNull()
             host.runOnUiThread {
                 if (gen != searchGen || destPos != target) return@runOnUiThread
                 if (route != null && route.points.size >= 2) {
                     routeOptions = routes
-                    selectedRouteIndex = 0
+                    selectedRouteIndex = routes.indexOf(route).coerceAtLeast(0)
                     activeRoutePoints = route.points
                     activeTrafficIntervals = route.trafficIntervals
                     routeSteps = route.steps
@@ -4459,16 +4853,20 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             yieldInAppToExternalNav(NavRepository.latestExternal ?: NavRepository.current)
             return
         }
-        val rawPos = rawGpsPos ?: currentPos ?: return
+        // Prefer the route-snapped fix when the GPS accuracy gate allowed one.
+        // This keeps countdown/progression aligned with the displayed scooter puck.
+        val navPos = currentPos ?: rawGpsPos ?: return
         val dest = destPos
         val label = destLabel ?: "Destination"
         val guidance = RouteNavigator.evaluate(
             steps = routeSteps,
             currentStepIdx = currentStepIdx,
-            pos = rawPos.toNav(),
+            pos = navPos.toNav(),
             dest = dest?.toNav(),
             destLabel = label,
             leftHandTraffic = prefs.leftHandTraffic,
+            bearingDeg = currentGpsBearing,
+            speedKmh = currentSpeedKmh,
         )
         currentStepIdx = guidance.stepIndex
         lastGuidance = guidance
@@ -4509,7 +4907,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             // Instant 0-ms switch if the rider actually turned onto one of our already-loaded alternate routes!
             val rawNavPt = rawPos.toNav()
             var switchedAlt = false
-            if (routeOptions.size >= 2) {
+            if (!routeSelectionLocked && routeOptions.size >= 2) {
                 for ((idx, opt) in routeOptions.withIndex()) {
                     if (idx == selectedRouteIndex || opt.points.size < 2) continue
                     val altSnap = RouteNavigator.snapToRoute(rawNavPt, opt.points.map { it.toNav() }, maxSnapMeters = 26.0)
@@ -4618,6 +5016,40 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         refresh3dHud()
     }
 
+    private fun restoreActiveRoutePreview() {
+        previewRouteIndex = null
+        val dest = destPos ?: return
+        if (activeRoutePoints.size >= 2) {
+            pushRouteToJs(activeRoutePoints, dest, destLabel ?: "Destination", fitCamera = false,
+                trafficIntervals = activeTrafficIntervals, alts = routeOptions, chosenIndex = selectedRouteIndex)
+        }
+    }
+
+    private fun previewRouteOption(idx: Int) {
+        val chosen = routeOptions.getOrNull(idx) ?: return
+        val dest = destPos ?: return
+        if (idx == selectedRouteIndex) {
+            host.toast("This route is already selected")
+            return
+        }
+        previewRouteIndex = idx
+        pushRouteToJs(chosen.points, dest, destLabel ?: "Destination", fitCamera = false,
+            trafficIntervals = chosen.trafficIntervals, alts = routeOptions, chosenIndex = idx)
+        val road = chosen.description.ifBlank { "Route ${idx + 1}" }
+        AlertDialog.Builder(host, host.dialogTheme)
+            .setTitle("Route preview")
+            .setMessage("Previewing $road (${formatDist(chosen.distanceMeters.toDouble())}). Confirm to switch and lock this route.")
+            .setNegativeButton("Keep current route") { _, _ -> restoreActiveRoutePreview() }
+            .setPositiveButton("Confirm route") { _, _ ->
+                routeSelectionLocked = true
+                selectRouteOption(idx)
+                previewRouteIndex = null
+                host.toast("Route locked: $road")
+            }
+            .setOnCancelListener { restoreActiveRoutePreview() }
+            .show()
+    }
+
     private fun computeRouteTiers(): List<RouteTrafficLogic.RouteTier> {
         if (routeOptions.isEmpty()) return emptyList()
         val costs = routeOptions.map { r ->
@@ -4633,14 +5065,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             host.toast("Only one route available")
             return
         }
-        val is24 = DateFormat.is24HourFormat(host)
-        val clockFmt = DateTimeFormatter.ofPattern(if (is24) "HH:mm" else "h:mm a", Locale.US)
         val tiers = computeRouteTiers()
         val cards = ArrayList<View>(routeOptions.size + 1)
         cards += ui.vstack(
             2,
             ui.text("Choose Route (${routeOptions.size})", 18f, Palette.TEXT, Ui.Weight.BOLD),
-            ui.text("Green: fastest & cheapest · Yellow: medium · Red: longest", 12f, Palette.MUTED),
+            ui.text("Tap a route, then confirm to lock it for this trip.", 12f, Palette.MUTED),
         )
         var dlg: android.app.Dialog? = null
         routeOptions.forEachIndexed { idx, r ->
@@ -4651,49 +5081,35 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 RouteTrafficLogic.RouteTier.YELLOW -> Triple(0xFFFACC15.toInt(), 0x24CA8A04, 0xFFEAB308.toInt())
                 RouteTrafficLogic.RouteTier.RED -> Triple(0xFFF87171.toInt(), 0x24DC2626, 0xFFEF4444.toInt())
             }
-            val min = (r.durationSeconds / 60).coerceAtLeast(1)
             val road = r.description.ifBlank { "Route ${idx + 1}" }
-            val etaStr = LocalTime.now().plusSeconds(r.durationSeconds.toLong()).format(clockFmt)
-            val cost = RouteFuelPredictor.estimateE20Cost(r.distanceMeters, r.durationSeconds, r.trafficIntervals, r.points.size)
-            val costStr = if (prefs.travelMode == Prefs.TRAVEL_WALK) "" else " · ${RouteFuelPredictor.formatCostRupees(cost.expectedCostInr)} E20"
-
             val tierPill = ui.text(tier.badge, 10f, accentCol, Ui.Weight.BOLD).apply {
                 background = ui.rounded(softBg, 8, withAlpha(borderCol, 0x88))
                 setPadding(ui.dp(8), ui.dp(3), ui.dp(8), ui.dp(3))
             }
-            val activePill = if (selected) {
-                ui.text("✓ ACTIVE", 10f, Palette.ON_ACCENT, Ui.Weight.BOLD).apply {
+            val selectedPill = if (selected) {
+                ui.text("✓ SELECTED", 10f, Palette.ON_ACCENT, Ui.Weight.BOLD).apply {
                     background = ui.accentGradient(8)
                     setPadding(ui.dp(8), ui.dp(3), ui.dp(8), ui.dp(3))
                 }
             } else null
-
             val badgeRow = LinearLayout(ui.ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 addView(tierPill)
-                if (activePill != null) {
-                    addView(activePill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(6) })
+                if (selectedPill != null) {
+                    addView(selectedPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(6) })
                 }
-                addView(ui.spring())
-                addView(ui.text("ETA $etaStr", 12f, Palette.TEXT_SOFT, Ui.Weight.BOLD))
             }
-            val mainLine = ui.text("$min min · ${formatDist(r.distanceMeters.toDouble())}$costStr", 16f, if (selected) accentCol else Palette.TEXT, Ui.Weight.BOLD)
+            val mainLine = ui.text(formatDist(r.distanceMeters.toDouble()), 16f, if (selected) accentCol else Palette.TEXT, Ui.Weight.BOLD)
             val roadLine = ui.text("via $road", 12.5f, Palette.MUTED).apply {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
-            val bar = View(ui.ctx).apply {
-                background = ui.rounded(borderCol, 3)
-            }
+            val bar = View(ui.ctx).apply { background = ui.rounded(borderCol, 3) }
             val rowCard = LinearLayout(ui.ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = ui.pressable(
-                    if (selected) softBg else Palette.INSET,
-                    16,
-                    if (selected) borderCol else withAlpha(borderCol, 0x77),
-                )
+                background = ui.pressable(if (selected) softBg else Palette.INSET, 16, if (selected) borderCol else withAlpha(borderCol, 0x77))
                 setPadding(ui.dp(10), ui.dp(12), ui.dp(12), ui.dp(12))
                 isClickable = true
                 isFocusable = true
@@ -4701,7 +5117,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 addView(ui.vstack(4, badgeRow, mainLine, roadLine), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 setOnClickListener {
                     dlg?.dismiss()
-                    selectRouteOption(idx)
+                    previewRouteOption(idx)
                 }
             }
             cards += rowCard
@@ -4728,7 +5144,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             String.format(Locale.US, "%.4f, %.4f", pt.latitude, pt.longitude),
         ).joinToString(" · ")
         inspectedPlace = InspectedPlace(pt, initName, initInfo, placeId, loading = true)
-        destPhotosFallback = false
+        photoFailNote = null
         applyDestPhotos(emptyList())
         jsEval("setInspectPin(${pt.latitude}, ${pt.longitude});")
         refresh3dHud()
@@ -4750,11 +5166,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 null
             }
             val geoName = if (restPlace == null) reverseGeocodeLabel(pt) else null
-            val restBitmaps = if (restPlace != null && restPlace.photoNames.isNotEmpty() && !prefs.allMapsKeysExhaustedToday()) {
-                restPlace.photoNames.take(8).mapNotNull { fetchPlacePhotoBitmap(it) }
-            } else {
-                emptyList()
-            }
+            val canPhotos = hasApiKey && !prefs.allMapsKeysExhaustedToday() && !prefs.isMapsManualLimitReached()
+            val photoNamesToFetch = if (!canPhotos) emptyList() else
+                restPlace?.photoNames.orEmpty().ifEmpty { findPhotoNames(if (restPlace != null) null else placeId, restPlace?.title ?: geoName?.substringBefore(',')?.trim(), restPlace?.point ?: pt) }
+            val restBitmaps = photoNamesToFetch.take(4).mapNotNull { fetchPlacePhotoBitmap(it) }
             host.runOnUiThread {
                 val cur = inspectedPlace
                 if (reqGen != inspectReqGen || cur == null || destPos != null) return@runOnUiThread
@@ -4778,15 +5193,21 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     )
                 }
                 if (restBitmaps.isNotEmpty() && photoGen == photoFetchGen) {
-                    destPhotosFallback = false
                     cacheDestPhotos(restPlace?.point ?: pt, restPlace?.placeId ?: placeId, restPlace?.photoNames ?: emptyList(), inspectedPlace?.name, restBitmaps)
                     applyDestPhotos(restBitmaps)
                 }
                 refresh3dHud()
             }
             if (restBitmaps.isEmpty()) {
-                val fbLabel = restPlace?.title ?: geoName?.substringBefore(',')?.trim()
-                applyFallbackPhotosIfEmpty(photoGen, restPlace?.point ?: pt, restPlace?.placeId ?: placeId, fbLabel)
+                showNoPhotos(
+                    photoGen,
+                    photoFailNote ?: when {
+                        !hasApiKey -> "no API key"
+                        !canPhotos -> "Google photo limit reached today"
+                        photoNamesToFetch.isEmpty() -> "no photos returned"
+                        else -> null
+                    },
+                )
             }
         }.start()
     }
@@ -4856,11 +5277,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             ?: placeId?.let { placePhotosCache[it] }
             ?: coordKey?.let { placePhotosCache[it] }
         if (cached != null && cached.isNotEmpty()) {
-            destPhotosFallback = false
             applyDestPhotos(cached)
             return
         }
-        destPhotosFallback = false
+        photoFailNote = null
         applyDestPhotos(emptyList())
         val hasNamedFallback = !label.isNullOrBlank() &&
             !label.equals("Pinned Destination", ignoreCase = true) &&
@@ -4874,170 +5294,60 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             jsEval("fetchJsPlaceDetailsAndPhotos($gen, -1, $pidArg, $qArg, ${target.latitude}, ${target.longitude}, false);")
         }
 
-        val tryGoogleRest = canUseGoogleRest && (explicitPhotoNames.isNotEmpty() || !placeId.isNullOrBlank() || hasNamedFallback)
+        if (!canUseGoogleRest) {
+            showNoPhotos(
+                gen,
+                when {
+                    !hasApiKey -> "no API key"
+                    else -> "Google photo limit reached today"
+                },
+            )
+            return
+        }
         Thread {
-            val resolvedNames = if (!tryGoogleRest) emptyList() else when {
-                explicitPhotoNames.isNotEmpty() -> explicitPhotoNames
-                !placeId.isNullOrBlank() -> resolvePlaceDetails(placeId)?.photoNames.orEmpty()
-                hasNamedFallback -> fetchPlacesTextSearch(label!!, target, apiKey).firstOrNull { it.photoNames.isNotEmpty() }?.photoNames.orEmpty()
-                else -> emptyList()
-            }
-            val bitmaps = ArrayList<Bitmap>(minOf(resolvedNames.size, 8))
-            for (name in resolvedNames.take(8)) {
+            photoFailNote = null
+            val resolvedNames = if (explicitPhotoNames.isNotEmpty()) explicitPhotoNames else findPhotoNames(placeId, label, target)
+            val bitmaps = ArrayList<Bitmap>(4)
+            for (name in resolvedNames.take(4)) {
                 val bmp = fetchPlacePhotoBitmap(name) ?: continue
                 bitmaps += bmp
                 val snapshot = bitmaps.toList()
                 host.runOnUiThread {
                     if (gen != photoFetchGen || (destPos == null && inspectedPlace == null)) return@runOnUiThread
                     destPhotoNames = resolvedNames
-                    destPhotosFallback = false
                     cacheDestPhotos(target, placeId, resolvedNames, label, snapshot)
                     applyDestPhotos(snapshot)
                 }
             }
-            if (bitmaps.isEmpty()) applyFallbackPhotosIfEmpty(gen, target, placeId, label)
+            if (bitmaps.isEmpty()) showNoPhotos(gen, photoFailNote ?: if (resolvedNames.isEmpty()) "no photos returned" else null)
         }.start()
     }
 
-    /**
-     * Last-resort previews so a place card never sits empty when Google photos are unavailable
-     * (no key, quota, Places photo not enabled, no photos for that place): a Wikipedia landmark photo
-     * if one matches the place name, else a map-tile snapshot with a pin. Google photos arriving
-     * later (e.g. from the Maps JS path) replace these.
-     */
-    private fun applyFallbackPhotosIfEmpty(gen: Int, target: GeoPoint, placeId: String?, label: String?) {
-        val wiki = fetchWikipediaPhotoBitmap(target, label)
-        val fallback: List<Bitmap> = if (wiki != null) listOf(wiki) else listOfNotNull(fetchGeoTileSnapshot(target))
-        if (fallback.isEmpty()) return
+    /** Google had no photo for this place: say so on the card instead of leaving it blank. */
+    private fun showNoPhotos(gen: Int, reason: String?) {
         host.runOnUiThread {
             if (gen != photoFetchGen || (destPos == null && inspectedPlace == null)) return@runOnUiThread
-            if (destPhotoGalleryWrap.visibility == View.VISIBLE && !destPhotosFallback) return@runOnUiThread
-            destPhotosFallback = true
-            applyDestPhotos(fallback)
+            if (destPhotoGalleryWrap.visibility == View.VISIBLE && destPhotoGalleryRow.childCount > 0) return@runOnUiThread
+            destThumbView.visibility = View.GONE
+            destPhotoGalleryRow.removeAllViews()
+            destPhotoCountText.text = "No photos available for this location" + reason?.let { " ($it)" }.orEmpty()
+            destPhotoGalleryWrap.visibility = View.VISIBLE
         }
     }
 
-    /** Free landmark photo via Wikipedia Geosearch and PageImages. Only accepted when the title matches the place name. */
-    private fun fetchWikipediaPhotoBitmap(target: GeoPoint, label: String?): Bitmap? {
-        val labelTokens = label.orEmpty().lowercase(Locale.US)
-            .split(Regex("[^a-z0-9]+"))
-            .filter { it.length >= 3 }
-        if (labelTokens.isEmpty()) return null
-        try {
-            val geoUrl = URL(
-                String.format(
-                    Locale.US,
-                    "https://en.wikipedia.org/w/api.php?action=query&generator=geosearch&ggscoord=%.5f%%7C%.5f&ggsradius=1500&ggslimit=10&prop=pageimages&piprop=thumbnail&pithumbsize=640&format=json",
-                    target.latitude,
-                    target.longitude,
-                ),
-            )
-            val conn = (geoUrl.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 3_000
-                readTimeout = 3_500
-                setRequestProperty("User-Agent", "SuperAccess/1.0 (https://github.com/MayureshRawal/AccessNav)")
-            }
-            if (conn.responseCode !in 200..299) return null
-            val pages = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-                .optJSONObject("query")?.optJSONObject("pages") ?: return null
-            var bestUrl: String? = null
-            var bestScore = 0
-            val keys = pages.keys()
-            while (keys.hasNext()) {
-                val p = pages.optJSONObject(keys.next()) ?: continue
-                val thumb = p.optJSONObject("thumbnail")?.optString("source")?.trim() ?: continue
-                if (thumb.isBlank() || thumb.endsWith(".svg", ignoreCase = true)) continue
-                val title = p.optString("title").lowercase(Locale.US)
-                val score = labelTokens.count { title.contains(it) }
-                if (score > bestScore) {
-                    bestScore = score
-                    bestUrl = thumb
-                }
-            }
-            val url = bestUrl ?: return null
-            val imgConn = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 3_000
-                readTimeout = 4_000
-                setRequestProperty("User-Agent", "SuperAccess/1.0 (https://github.com/MayureshRawal/AccessNav)")
-            }
-            if (imgConn.responseCode !in 200..299) return null
-            return imgConn.inputStream.use { BitmapFactory.decodeStream(it) }
-        } catch (_: Exception) {
-            return null
+    /** Photo names for a place: by ID first, then by name and location when the ID gives none. */
+    private fun findPhotoNames(placeId: String?, label: String?, target: GeoPoint): List<String> {
+        if (!placeId.isNullOrBlank()) {
+            val byId = resolvePlaceDetails(placeId)?.photoNames.orEmpty()
+            if (byId.isNotEmpty()) return byId
         }
-    }
-
-    /** Zoom-17 street-tile preview with a red pin on the place. Needs no API key. */
-    private fun fetchGeoTileSnapshot(target: GeoPoint): Bitmap? {
-        val z = 17
-        val n = 1 shl z
-        val xExact = (target.longitude + 180.0) / 360.0 * n
-        val latRad = Math.toRadians(target.latitude.coerceIn(-85.0, 85.0))
-        val yExact = (1.0 - ln(tan(latRad) + 1.0 / cos(latRad)) / Math.PI) / 2.0 * n
-        val tileX = floor(xExact).toInt().coerceIn(0, n - 1)
-        val tileY = floor(yExact).toInt().coerceIn(0, n - 1)
-        val pinX = ((xExact - tileX).toFloat() * 256f).coerceIn(28f, 228f)
-        val pinY = ((yExact - tileY).toFloat() * 256f).coerceIn(34f, 232f)
-        val isDark = !Palette.isLight
-        val tileStyle = if (isDark) "dark_all" else "voyager"
-        val urls = listOf(
-            "https://basemaps.cartocdn.com/rastertiles/$tileStyle/$z/$tileX/$tileY.png",
-            "https://tile.openstreetmap.org/$z/$tileX/$tileY.png",
-        )
-        var rawTile: Bitmap? = null
-        for (u in urls) {
-            try {
-                val conn = (URL(u).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 3_000
-                    readTimeout = 3_500
-                    setRequestProperty("User-Agent", "SuperAccess/1.0 (https://github.com/MayureshRawal/AccessNav)")
-                }
-                if (conn.responseCode in 200..299) {
-                    val decoded = conn.inputStream.use { BitmapFactory.decodeStream(it) }
-                    if (decoded != null) {
-                        rawTile = decoded
-                        break
-                    }
-                }
-            } catch (_: Exception) {
-            }
+        val named = !label.isNullOrBlank() && !label.equals("Pinned Destination", ignoreCase = true) && !label.startsWith("🅿️") &&
+            !label.equals("Loading place info…") && !label.equals("Map Location") && !label.equals("Selected Place")
+        if (named) {
+            val bySearch = fetchPlacesTextSearch(label!!, target, apiKey, slow = true).firstOrNull { it.photoNames.isNotEmpty() }?.photoNames.orEmpty()
+            if (bySearch.isNotEmpty()) return bySearch
         }
-        val out = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        if (rawTile != null) {
-            canvas.drawBitmap(rawTile, null, android.graphics.Rect(0, 0, 256, 256), null)
-        } else {
-            canvas.drawColor(if (isDark) 0xFF141B29.toInt() else 0xFFE5ECF6.toInt())
-            val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = if (isDark) 0xFF23304A.toInt() else 0xFFCBD7EA.toInt()
-                strokeWidth = 2f
-            }
-            for (step in 32..224 step 48) {
-                canvas.drawLine(step.toFloat(), 0f, step.toFloat(), 256f, gridPaint)
-                canvas.drawLine(0f, step.toFloat(), 256f, step.toFloat(), gridPaint)
-            }
-        }
-        val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x55EA4335 }
-        val pinPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFEA4335.toInt() }
-        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            style = Paint.Style.STROKE
-            strokeWidth = 3f
-        }
-        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-        canvas.drawCircle(pinX, pinY, 16f, haloPaint)
-        val pinPath = Path().apply {
-            moveTo(pinX, pinY)
-            cubicTo(pinX - 16f, pinY - 14f, pinX - 15f, pinY - 34f, pinX, pinY - 34f)
-            cubicTo(pinX + 15f, pinY - 34f, pinX + 16f, pinY - 14f, pinX, pinY)
-            close()
-        }
-        canvas.drawPath(pinPath, pinPaint)
-        canvas.drawPath(pinPath, strokePaint)
-        canvas.drawCircle(pinX, pinY - 22f, 5f, dotPaint)
-        return out
+        return emptyList()
     }
 
     private fun handleJsPlaceDetails(jsonStr: String) {
@@ -5098,7 +5408,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     if (reqId != photoFetchGen || (destPos == null && inspectedPlace == null)) return@runOnUiThread
                     val targetPt = destPos ?: inspectedPlace?.point ?: return@runOnUiThread
                     val label = destLabel ?: inspectedPlace?.name
-                    destPhotosFallback = false
                     cacheDestPhotos(targetPt, resolvedPid ?: destPlaceId ?: inspectedPlace?.placeId, destPhotoNames, label, snapshot)
                     applyDestPhotos(snapshot)
                 }
@@ -5150,10 +5459,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
         destPhotoGalleryRow.removeAllViews()
         val multi = photos.size > 1
-        destPhotoCountText.text = when {
-            destPhotosFallback -> "Area preview · Tap to view"
-            multi -> "Google Maps Photos (${photos.size}) · Swipe to browse · Tap to zoom →"
-            else -> "Google Maps Photo · Tap to view"
+        destPhotoCountText.text = if (multi) {
+            "Google Maps Photos (${photos.size}) · Swipe to browse · Tap to zoom →"
+        } else {
+            "Google Maps Photo · Tap to view"
         }
         val cardW = if (multi) ui.dp(176) else ui.dp(296)
         val cardH = if (multi) ui.dp(116) else ui.dp(136)
@@ -5247,7 +5556,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val code = conn.responseCode
                 if (code !in 200..299) {
                     val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
-                    AppLog.d("Maps", "Place photo meta HTTP $code: ${err?.take(120)}")
+                    AppLog.d("Maps", "Place photo meta HTTP $code: ${err?.take(300)}")
+                    photoFailNote = "photo HTTP $code" + (runCatching { JSONObject(err.orEmpty()).optJSONObject("error")?.optString("status") }.getOrNull()?.takeIf { it.isNotBlank() }?.let { " $it" } ?: "")
                     if (code == 429) {
                         curKey = rotateKeyAndNotify(curKey, "HTTP 429 (Place Photo)") ?: return null
                         continue
@@ -5271,6 +5581,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 return imgConn.inputStream.use { BitmapFactory.decodeStream(it) }
             } catch (e: Exception) {
                 AppLog.d("Maps", "Place photo fetch error: ${e.message}")
+                photoFailNote = "photo error ${e.javaClass.simpleName}"
                 return null
             }
         }
@@ -5346,6 +5657,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         destPlaceId = null
         destQueryText = null
         destPhotoNames = emptyList()
+        routeSelectionLocked = false
         startNavWhenRouteReady = false
         inspectedPlace = null
         inspectReqGen++
@@ -5450,9 +5762,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val tMode = prefs.travelMode
 
         if (isNav) {
-            searchBar.visibility = View.GONE
+            val showSearchWhileNav = searchEditingWhileLocked && ext != null
+            searchBar.visibility = if (showSearchWhileNav) View.VISIBLE else View.GONE
             pinBanner.visibility = View.GONE
-            suggestionsCard.visibility = View.GONE
+            if (!showSearchWhileNav) suggestionsCard.visibility = View.GONE
             navTopWrap.visibility = View.VISIBLE
             if (navActive) {
                 val g = lastGuidance
@@ -5559,16 +5872,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             applyDestPhotos(emptyList())
             etaTitle.setTextColor(Palette.TEXT)
             etaTitle.textSize = 16f
-            etaTitle.text = if (mapAuthError) "Maps API Key Error" else (note ?: Parking.get(host)?.place?.let { "Near $it" } ?: "Ready (${travelModeShortLabel(tMode)})")
+            etaTitle.text = if (mapAuthError) "Maps JavaScript API Warning" else (note ?: Parking.get(host)?.place?.let { "Near $it" } ?: "Ready (${travelModeShortLabel(tMode)})")
             peekSubText.text = if (mapAuthError) {
-                "Swipe up or tap to edit API key"
+                "Map renderer reports a key issue; Places search or Routes may still work."
             } else if (sheetExpanded) {
                 "Search destination, tap map, or drop 📍 Pin"
             } else {
                 "Tap any place on map or search"
             }
             metaText.text = if (mapAuthError) {
-                note ?: "Google Maps rejected this key — tap Edit Key or Minimal"
+                note ?: "Only the Maps JavaScript renderer reported a key issue. Check its API restrictions separately from Places and Routes."
             } else {
                 currentPos?.let {
                     "GPS ${String.format(Locale.US, "%.4f, %.4f", it.latitude, it.longitude)} · Search or tap map"
@@ -5663,7 +5976,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (faster != null && fasterKey != dismissedFasterAltKey) {
             val via = faster.summary.description.takeIf { it.isNotBlank() }?.let { " via $it" } ?: ""
             fasterAltText.text = "${faster.label}$via"
-            fasterAltSwitchBtn.setOnClickListener { selectRouteOption(faster.index) }
+            fasterAltSwitchBtn.setOnClickListener { previewRouteOption(faster.index) }
             fasterAltBanner.visibility = View.VISIBLE
         } else {
             fasterAltBanner.visibility = View.GONE
@@ -5737,6 +6050,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 .put("dist", routeDistanceM ?: 0)
                 .put("dur", routeDurationSec ?: 0)
                 .put("sel", selectedRouteIndex)
+                .put("locked", routeSelectionLocked)
                 .put("routes", routesJson)
             prefs.activeNavJson = root.toString()
         } catch (_: Exception) {
@@ -5810,6 +6124,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val sel = root.optInt("sel", 0).coerceIn(0, parsedRoutes.lastIndex)
                 routeOptions = parsedRoutes
                 selectedRouteIndex = sel
+                routeSelectionLocked = root.optBoolean("locked", false)
                 val chosen = parsedRoutes[sel]
                 activeRoutePoints = chosen.points
                 activeTrafficIntervals = chosen.trafficIntervals
@@ -6951,6 +7266,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     map.fitBounds(bounds, { top: 90, bottom: 170, left: 40, right: 60 });
                     setTimeout(renderNonOverlappingFuelMarkers, 140);
                   }
+                };
+
+                window.clearRoutePreview = function() {
+                  lastRoute = null;
+                  lastSpans = [];
+                  lastAlts = [];
+                  lastActiveLabel = null;
+                  progressSegIdx = -1;
+                  progressPt = null;
+                  clearRouteLinesOnly();
                 };
 
                 window.clearRoute = function() {

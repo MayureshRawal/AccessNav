@@ -34,6 +34,11 @@ class Prefs(context: Context) {
         get() = sp.getString(K_RIDER, "") ?: ""
         set(v) = sp.edit().putString(K_RIDER, v).apply()
 
+    /** Ask for the destination here when Google Maps navigation starts without one we can read. */
+    var askDestinationOnGmapsNav: Boolean
+        get() = sp.getBoolean("ask_dest_gmaps_nav", true)
+        set(v) = sp.edit().putBoolean("ask_dest_gmaps_nav", v).apply()
+
     /** India drives on the left, which decides U-turn and roundabout artwork. */
     var leftHandTraffic: Boolean
         get() = sp.getBoolean(K_LHT, true)
@@ -612,6 +617,16 @@ class Prefs(context: Context) {
                 .apply()
         }
 
+    /** Navigation speech volume: 0 low, 1 medium, 2 high. */
+    var navVoiceVolume: Int
+        get() = sp.getInt(K_NAV_VOICE_VOLUME, 2).coerceIn(0, 2)
+        set(v) = sp.edit().putInt(K_NAV_VOICE_VOLUME, v.coerceIn(0, 2)).apply()
+
+    /** Navigation speech locale/voice family. */
+    var navVoiceLocale: String
+        get() = sp.getString(K_NAV_VOICE_LOCALE, "en-IN")?.takeIf { it in setOf("en-IN", "en-GB", "en-US") } ?: "en-IN"
+        set(v) = sp.edit().putString(K_NAV_VOICE_LOCALE, v.takeIf { it in setOf("en-IN", "en-GB", "en-US") } ?: "en-IN").apply()
+
     /** Speak turn-by-turn voice instructions during in-app 3D navigation. */
     var navVoice: Boolean
         get() = voiceMode != VOICE_MUTE
@@ -751,6 +766,8 @@ class Prefs(context: Context) {
         private const val K_MSGS = "message_alerts"
         private const val K_NAV_VOICE = "nav_voice"
         private const val K_VOICE_MODE = "nav_voice_mode"
+        private const val K_NAV_VOICE_VOLUME = "nav_voice_volume"
+        private const val K_NAV_VOICE_LOCALE = "nav_voice_locale"
         const val VOICE_MUTE = 0
         const val VOICE_ALERTS = 1
         const val VOICE_ALL = 2

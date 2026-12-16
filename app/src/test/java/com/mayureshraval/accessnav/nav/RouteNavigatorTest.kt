@@ -18,11 +18,66 @@ class RouteNavigatorTest {
         assertEquals(ClusterIcon.U_TURN, RouteNavigator.mapManeuverToIcon("UTURN_LEFT", "Make a U-turn", leftHandTraffic = true))
         assertEquals(ClusterIcon.OFF_RAMP_LEFT, RouteNavigator.mapManeuverToIcon("RAMP_LEFT", "Take exit left"))
         assertEquals(ClusterIcon.KEEP_RIGHT, RouteNavigator.mapManeuverToIcon("FORK_RIGHT", "Keep right"))
+        // The Google maneuver enum plus "Nth exit" text does not define a
+        // geometric angle. Never fabricate a 90-degree bucket from an ordinal.
         assertEquals(
-            ClusterIcon.RAB_CW_180,
-            RouteNavigator.mapManeuverToIcon("ROUNDABOUT_LEFT", "At roundabout, take the 2nd exit", leftHandTraffic = true),
+            ClusterIcon.ENTER_ROUNDABOUT,
+            RouteNavigator.mapManeuverToIcon("ROUNDABOUT_LEFT", "At roundabout, take the 1st exit", leftHandTraffic = true),
         )
-        assertEquals(ClusterIcon.FERRY, RouteNavigator.mapManeuverToIcon("FERRY", "Board ferry"))
+        assertEquals(
+            ClusterIcon.ENTER_ROUNDABOUT,
+            RouteNavigator.mapManeuverToIcon("ROUNDABOUT_LEFT", "At roundabout, take the 3rd exit", leftHandTraffic = true),
+        )
+        assertEquals(
+            ClusterIcon.ENTER_ROUNDABOUT,
+            RouteNavigator.mapManeuverToIcon("ROUNDABOUT_RIGHT", "At roundabout, take the 2nd exit", leftHandTraffic = false),
+        )
+                assertEquals(ClusterIcon.FERRY, RouteNavigator.mapManeuverToIcon("FERRY", "Board ferry"))
+    }
+
+
+    @Test fun derivesRoundaboutAngleFromIncomingAndOutgoingRoadGeometry() {
+        val a = p(19.2500, 72.9700)
+        val entry = p(19.2540, 72.9700)
+        val exit = p(19.2540, 72.9720)
+        val end = p(19.2540, 72.9740)
+        val steps = listOf(
+            RouteNavigator.RouteStep("DEPART", "Head north", 430, 50, a, entry, listOf(a, entry)),
+            RouteNavigator.RouteStep("ROUNDABOUT_LEFT", "At roundabout, take the 3rd exit", 180, 25,
+                entry, exit, listOf(entry, exit)),
+            RouteNavigator.RouteStep("STRAIGHT", "Continue onto Service Road", 220, 25,
+                exit, end, listOf(exit, end)),
+        )
+        val state = RouteNavigator.evaluate(steps, 0, p(19.2532, 72.9700), end, "End")
+        assertEquals(ClusterIcon.RAB_CW_90, state.icon)
+    }
+
+    @Test fun roundaboutOrdinalDoesNotOverrideActualRoadGeometry() {
+        val a = p(19.2500, 72.9700)
+        val entry = p(19.2540, 72.9700)
+        val exit = p(19.2520, 72.9700) // outgoing road heads south: 180-degree clockwise delta
+        val end = p(19.2490, 72.9700)
+        val steps = listOf(
+            RouteNavigator.RouteStep("DEPART", "Head north", 430, 50, a, entry, listOf(a, entry)),
+            RouteNavigator.RouteStep("ROUNDABOUT_LEFT", "At roundabout, take the 1st exit", 180, 25,
+                entry, exit, listOf(entry, exit)),
+            RouteNavigator.RouteStep("STRAIGHT", "Continue", 220, 25, exit, end, listOf(exit, end)),
+        )
+        val state = RouteNavigator.evaluate(steps, 0, p(19.2532, 72.9700), end, "End")
+        assertEquals(ClusterIcon.RAB_CW_180, state.icon)
+    }
+
+    @Test fun usesNeutralRoundaboutEntryWhenGeometryCannotDetermineExitAngle() {
+        val a = p(19.2500, 72.9700)
+        val entry = p(19.2540, 72.9700)
+        val exit = p(19.2540, 72.9720)
+        val steps = listOf(
+            RouteNavigator.RouteStep("DEPART", "Head north", 430, 50, a, entry, listOf(a, entry)),
+            RouteNavigator.RouteStep("ROUNDABOUT_LEFT", "At roundabout, take the 3rd exit", 180, 25,
+                entry, exit, listOf(entry, exit)),
+        )
+        val state = RouteNavigator.evaluate(steps, 0, p(19.2532, 72.9700), exit, "End")
+        assertEquals(ClusterIcon.ENTER_ROUNDABOUT, state.icon)
     }
 
     @Test fun evaluatesUpcomingTurnAndCountdownAlongRoute() {
@@ -51,13 +106,34 @@ class RouteNavigatorTest {
             ),
         )
 
-        // Midpoint along step 0 (~250m north) -> should show upcoming TURN_RIGHT in ~250m
-        val state = RouteNavigator.evaluate(steps, 0, p(19.25225, 72.9700), step1End, "Thane Station")
+        // Midpoint along step 0 (~250m north) -> turn is close enough to preview
+        val state = RouteNavigator.evaluate(steps, 0, p(19.2534, 72.9700), step1End, "Thane Station")
         assertEquals(0, state.stepIndex)
         assertEquals(ClusterIcon.TURN_RIGHT, state.icon)
-        assertTrue(state.metersToTurn in 210.0..290.0)
+        assertTrue(state.metersToTurn in 90.0..150.0)
         assertFalse(state.offRoute)
         assertFalse(state.arrived)
+    }
+
+    @Test fun keepsStraightIconUntilTurnIsWithin150Meters() {
+        val a = p(19.2500, 72.9700)
+        val b = p(19.2545, 72.9700)
+        val c = p(19.2545, 72.9745)
+        val steps = listOf(
+            RouteNavigator.RouteStep("DEPART", "Head north", 500, 60, a, b, listOf(a, b)),
+            RouteNavigator.RouteStep("TURN_RIGHT", "Turn right onto Service Rd", 470, 70, b, c, listOf(b, c)),
+        )
+        val far = RouteNavigator.evaluate(steps, 0, p(19.2513, 72.9700), c, "End")
+        assertTrue(far.metersToTurn > 150.0)
+        assertEquals(ClusterIcon.STRAIGHT, far.icon)
+        assertEquals("Continue straight", far.instruction)
+
+        val middle = RouteNavigator.evaluate(steps, 0, p(19.2530, 72.9700), c, "End")
+        assertTrue(middle.metersToTurn > 150.0)
+        assertEquals(ClusterIcon.STRAIGHT, middle.icon)
+        val near = RouteNavigator.evaluate(steps, 0, p(19.2535, 72.9700), c, "End")
+        assertTrue(near.metersToTurn < 150.0)
+        assertEquals(ClusterIcon.TURN_RIGHT, near.icon)
     }
 
     @Test fun advancesStepNearTurnAndDetectsArrival() {
@@ -78,6 +154,40 @@ class RouteNavigatorTest {
         assertEquals(ClusterIcon.DESTINATION, atDest.icon)
     }
 
+    @Test fun doesNotJumpToNearbyFutureParallelRouteStep() {
+        val a = p(19.2500, 72.9700)
+        val b = p(19.2540, 72.9700)
+        val parallelNear = p(19.2505, 72.97008) // about 7m beside the current road
+        val parallelFar = p(19.2545, 72.97008)
+        val steps = listOf(
+            RouteNavigator.RouteStep("DEPART", "Head north", 450, 50, a, b, listOf(a, b)),
+            RouteNavigator.RouteStep("TURN_RIGHT", "Turn right onto parallel road", 390, 45,
+                b, parallelNear, listOf(b, parallelFar, parallelNear)),
+            RouteNavigator.RouteStep("TURN_LEFT", "Turn left", 250, 30,
+                parallelNear, p(19.2505, 72.9730), listOf(parallelNear, p(19.2505, 72.9730))),
+        )
+        val state = RouteNavigator.evaluate(steps, 0, p(19.2510, 72.9700), steps.last().end, "End")
+        assertEquals(0, state.stepIndex)
+        assertEquals(ClusterIcon.STRAIGHT, state.icon)
+        assertEquals("Continue straight", state.instruction)
+        assertTrue(state.metersToTurn > 300.0)
+    }
+
+    @Test fun exposesDistanceToFollowingManoeuvre() {
+        val a = p(19.2500, 72.9700)
+        val b = p(19.2540, 72.9700)
+        val c = p(19.2540, 72.9740)
+        val d = p(19.2580, 72.9740)
+        val steps = listOf(
+            RouteNavigator.RouteStep("DEPART", "Head north", 450, 50, a, b, listOf(a, b)),
+            RouteNavigator.RouteStep("ROUNDABOUT_LEFT", "At roundabout, take the 3rd exit", 400, 45, b, c, listOf(b, c)),
+            RouteNavigator.RouteStep("TURN_RIGHT", "Turn right onto Service Road", 450, 50, c, d, listOf(c, d)),
+        )
+        val state = RouteNavigator.evaluate(steps, 0, p(19.2520, 72.9700), d, "End")
+        assertNull(state.nextMetersToTurn)
+        assertNull(state.nextInstruction)
+    }
+
     @Test fun detectsOffRouteWhenFarFromPolyline() {
         val a = p(19.2500, 72.9700)
         val b = p(19.2550, 72.9700)
@@ -86,6 +196,125 @@ class RouteNavigatorTest {
         // ~105m east off the route line
         val state = RouteNavigator.evaluate(steps, 0, p(19.2525, 72.9711), b, "Destination")
         assertTrue(state.offRoute)
+    }
+
+
+    @Test fun doesNotRecoverToNearbyFutureLegWhenGpsHeadingDisagrees() {
+        val a = p(19.2500, 72.9700)
+        val b = p(19.2520, 72.9700)
+        val c = p(19.2540, 72.9700)
+        val d = p(19.2540, 72.9720)
+        val steps = listOf(
+            RouteNavigator.RouteStep("DEPART", "Head north", 220, 25, a, b, listOf(a, b)),
+            RouteNavigator.RouteStep("TURN_RIGHT", "Turn right", 220, 25, b, c, listOf(b, c)),
+            RouteNavigator.RouteStep("STRAIGHT", "Continue east", 220, 25, c, d, listOf(c, d)),
+        )
+        val state = RouteNavigator.evaluate(
+            steps, currentStepIdx = 0, pos = p(19.2530, 72.97005), dest = d,
+            destLabel = "End", bearingDeg = 180f, speedKmh = 25,
+        )
+        assertEquals(0, state.stepIndex)
+    }
+
+    @Test fun recoversOneLegWhenGpsHeadingMatchesNextLeg() {
+        val a = p(19.2500, 72.9700)
+        val b = p(19.2520, 72.9700)
+        val c = p(19.2540, 72.9700)
+        val d = p(19.2560, 72.9700)
+        val steps = listOf(
+            RouteNavigator.RouteStep("DEPART", "Head north", 220, 25, a, b, listOf(a, b)),
+            RouteNavigator.RouteStep("STRAIGHT", "Continue north", 220, 25, b, c, listOf(b, c)),
+            RouteNavigator.RouteStep("STRAIGHT", "Continue north", 220, 25, c, d, listOf(c, d)),
+        )
+        val state = RouteNavigator.evaluate(
+            steps, currentStepIdx = 0, pos = p(19.2530, 72.97005), dest = d,
+            destLabel = "End", bearingDeg = 0f, speedKmh = 25,
+        )
+        assertEquals(1, state.stepIndex)
+    }
+
+
+    @Test fun gpsCourseDisambiguatesCountdownAtOverlappingRouteGeometry() {
+        val west = p(19.2500, 72.9690)
+        val crossing = p(19.2500, 72.9700)
+        val east = p(19.2500, 72.9710)
+        val north = p(19.2510, 72.9700)
+        val south = p(19.2490, 72.9700)
+        val step = RouteNavigator.RouteStep(
+            "STRAIGHT", "Continue", 700, 90, west, south,
+            listOf(west, crossing, east, north, crossing, south),
+        )
+        val eastbound = RouteNavigator.evaluate(
+            listOf(step), 0, crossing, south, "End",
+            bearingDeg = 90f, speedKmh = 25,
+        )
+        val southbound = RouteNavigator.evaluate(
+            listOf(step), 0, crossing, south, "End",
+            bearingDeg = 180f, speedKmh = 25,
+        )
+        assertTrue(eastbound.metersToTurn > southbound.metersToTurn + 100.0)
+    }
+
+
+    @Test fun retainsLastSnapBrieflyForPlausibleModeratelyInaccurateFix() {
+        val snapped = p(19.2500, 72.9700)
+        val raw = p(19.2501, 72.9700) // about 11m away
+        assertTrue(RouteNavigator.shouldRetainLastSnappedPosition(
+            raw, snapped, snapAgeMs = 2_000L, accuracyMeters = 30f, speedMetersPerSecond = 4f,
+        ))
+    }
+
+    @Test fun doesNotRetainSnapForAccurateFixOrLargeJumpOrExpiredSnap() {
+        val snapped = p(19.2500, 72.9700)
+        val nearby = p(19.2501, 72.9700)
+        val far = p(19.2510, 72.9700)
+        assertFalse(RouteNavigator.shouldRetainLastSnappedPosition(
+            nearby, snapped, 1_000L, 10f, 2f,
+        ))
+        assertFalse(RouteNavigator.shouldRetainLastSnappedPosition(
+            far, snapped, 1_000L, 40f, 2f,
+        ))
+        assertFalse(RouteNavigator.shouldRetainLastSnappedPosition(
+            nearby, snapped, 4_001L, 40f, 2f,
+        ))
+        assertFalse(RouteNavigator.shouldRetainLastSnappedPosition(
+            nearby, snapped, 1_000L, 50f, 2f,
+        ))
+    }
+
+    @Test fun routeSnapStaysNearPreviousSegmentAtSelfCrossing() {
+        val p0 = p(19.25005, 72.9695)
+        val p1 = p(19.25005, 72.9710)
+        val p2 = p(19.2510, 72.9710)
+        val p3 = p(19.2510, 72.9700)
+        val crossing = p(19.2500, 72.9700)
+        val p5 = p(19.2490, 72.9700)
+        val route = listOf(p0, p1, p2, p3, crossing, p5)
+        val snap = RouteNavigator.snapToRoute(
+            pos = crossing,
+            points = route,
+            maxSnapMeters = 120.0,
+            previousSegmentIndex = 0,
+            forwardSegmentWindow = 1,
+        )
+        assertTrue(snap != null)
+        assertTrue(snap!!.segmentIndex <= 1)
+    }
+
+    @Test fun routeSnapCanAdvanceWithinContinuityWindow() {
+        val points = listOf(
+            p(19.2500, 72.9700),
+            p(19.2510, 72.9700),
+            p(19.2520, 72.9700),
+            p(19.2530, 72.9700),
+        )
+        val snap = RouteNavigator.snapToRoute(
+            pos = p(19.2525, 72.97002),
+            points = points,
+            previousSegmentIndex = 0,
+            forwardSegmentWindow = 3,
+        )
+        assertEquals(2, snap?.segmentIndex)
     }
 
     @Test fun formatsShortAndHourPlusDurationsCleanly() {
@@ -106,7 +335,7 @@ class RouteNavigatorTest {
             RouteNavigator.RouteStep("TURN_LEFT", "  turn left   toward Waghbil Rd ", 330, 45, p2, p3, listOf(p2, p3)),
         )
 
-        val state = RouteNavigator.evaluate(steps, 0, p(19.2520, 72.9700), p3, "Waghbil")
+        val state = RouteNavigator.evaluate(steps, 0, p(19.2531, 72.9700), p3, "Waghbil")
         assertEquals("Turn left toward Waghbil Rd", state.instruction)
         assertNull(state.nextInstruction)
         assertNull(state.nextIcon)
@@ -123,7 +352,7 @@ class RouteNavigatorTest {
             RouteNavigator.RouteStep("TURN_RIGHT", "Turn right onto Ghodbunder Rd", 330, 45, p2, p3, listOf(p2, p3)),
         )
 
-        val state = RouteNavigator.evaluate(steps, 0, p(19.2520, 72.9700), p3, "Thane")
+        val state = RouteNavigator.evaluate(steps, 0, p(19.2531, 72.9700), p3, "Thane")
         assertEquals("Turn left toward Waghbil Rd", state.instruction)
         assertEquals("Turn right onto Ghodbunder Rd", state.nextInstruction)
         assertEquals(ClusterIcon.TURN_RIGHT, state.nextIcon)
@@ -147,8 +376,12 @@ class RouteNavigatorTest {
         val steps = (0 until 7).map { i ->
             RouteNavigator.RouteStep("STRAIGHT", "Seg $i", 150, 20, pts[i], pts[i + 1], listOf(pts[i], pts[i + 1]))
         }
-        val midSeg5 = p(pts[5].latitude + 0.0007, 72.9700)
-        val state = RouteNavigator.evaluate(steps, currentStepIdx = 0, pos = midSeg5, dest = pts.last(), destLabel = "End")
+        val midSeg5 = p(pts[5].latitude + 0.00005, 72.9700)
+        val state = RouteNavigator.evaluate(
+            steps, currentStepIdx = 4, pos = midSeg5, dest = pts.last(),
+            destLabel = "End", bearingDeg = 0f, speedKmh = 25,
+        )
+        // A large GPS jump recovers conservatively, one leg per fix.
         assertEquals(5, state.stepIndex)
         assertFalse(state.offRoute)
     }

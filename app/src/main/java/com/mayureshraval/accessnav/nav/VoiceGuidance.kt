@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
@@ -23,6 +24,19 @@ class VoiceGuidance(context: Context) {
     private var focusReq: AudioFocusRequest? = null
 
     private val planner = VoicePlanner()
+
+    var speechVolume: Int = VOLUME_HIGH
+        set(value) { field = value.coerceIn(VOLUME_LOW, VOLUME_HIGH) }
+    var speechLocale: String = VOICE_EN_IN
+        set(value) {
+            field = value.takeIf { it in SUPPORTED_VOICES } ?: VOICE_EN_IN
+            if (ready) {
+                val result = tts?.setLanguage(localeFor(field))
+                if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    tts?.setLanguage(Locale.ENGLISH)
+                }
+            }
+        }
 
     /** Google-Maps-style 3-mode voice guidance: [MODE_MUTE], [MODE_ALERTS_ONLY], [MODE_ALL_TURNS]. */
     var mode: Int
@@ -63,7 +77,7 @@ class VoiceGuidance(context: Context) {
         tts = TextToSpeech(appCtx) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 val engine = tts ?: return@TextToSpeech
-                val inEnglish = Locale("en", "IN")
+                val inEnglish = localeFor(speechLocale)
                 val res = engine.setLanguage(inEnglish)
                 if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
                     engine.setLanguage(Locale.ENGLISH)
@@ -125,7 +139,8 @@ class VoiceGuidance(context: Context) {
 
     private fun speakNow(text: String) {
         requestDuckFocus()
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "nav_${System.nanoTime()}")
+        val params = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volumeMultiplier(speechVolume)) }
+        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "nav_${System.nanoTime()}")
     }
 
     private fun requestDuckFocus() {
@@ -155,6 +170,14 @@ class VoiceGuidance(context: Context) {
         private var lastMilestoneBand: Int = -1
         private var lastSpokenRerouteAt: Long = 0L
 
+        private fun instructionWithFollowing(state: RouteNavigator.GuidanceState): String {
+            val current = cleanInstruction(state.instruction)
+            val next = state.nextInstruction?.takeIf { it.isNotBlank() } ?: return current
+            if (!state.instruction.contains("roundabout", ignoreCase = true)) return current
+            val gap = ((state.nextMetersToTurn ?: state.metersToTurn) - state.metersToTurn).coerceAtLeast(0.0)
+            return "$current. Then ${cleanInstruction(next)} after ${formatSpokenDistance(gap)}"
+        }
+
         fun reset() {
             lastSpokenKey = ""
             lastMilestoneBand = -1
@@ -175,7 +198,7 @@ class VoiceGuidance(context: Context) {
                 val band = distanceBand(firstGuidance.metersToTurn)
                 lastSpokenKey = "${firstGuidance.stepIndex}|${firstGuidance.instruction}"
                 lastMilestoneBand = band
-                val inst = cleanInstruction(firstGuidance.instruction)
+                val inst = instructionWithFollowing(firstGuidance)
                 if (band == 2) " $inst" else " In ${formatSpokenDistance(firstGuidance.metersToTurn)}, $inst"
             } else {
                 ""
@@ -206,23 +229,23 @@ class VoiceGuidance(context: Context) {
             }
             val key = "${state.stepIndex}|${state.instruction}"
             val band = distanceBand(state.metersToTurn)
-            val inst = cleanInstruction(state.instruction)
+            val fullInst = instructionWithFollowing(state)
             if (key != lastSpokenKey) {
                 lastSpokenKey = key
                 lastMilestoneBand = band
                 return when (mode) {
-                    MODE_ALERTS_ONLY -> if (band == 2) inst else null
-                    MODE_ALL_TURNS -> if (band == 2) inst else "In ${formatSpokenDistance(state.metersToTurn)}, $inst"
+                    MODE_ALERTS_ONLY -> if (band == 2) fullInst else null
+                    MODE_ALL_TURNS -> if (band == 2) fullInst else "In ${formatSpokenDistance(state.metersToTurn)}, $fullInst"
                     else -> null
                 }
             }
             if (band > lastMilestoneBand) {
                 lastMilestoneBand = band
                 return when (mode) {
-                    MODE_ALERTS_ONLY -> if (band == 2) inst else null
+                    MODE_ALERTS_ONLY -> if (band == 2) fullInst else null
                     MODE_ALL_TURNS -> when (band) {
-                        1 -> "In ${formatSpokenDistance(state.metersToTurn)}, $inst"
-                        2 -> inst
+                        1 -> "In ${formatSpokenDistance(state.metersToTurn)}, $fullInst"
+                        2 -> fullInst
                         else -> null
                     }
                     else -> null
@@ -236,6 +259,24 @@ class VoiceGuidance(context: Context) {
         const val MODE_MUTE = 0
         const val MODE_ALERTS_ONLY = 1
         const val MODE_ALL_TURNS = 2
+        const val VOLUME_LOW = 0
+        const val VOLUME_MEDIUM = 1
+        const val VOLUME_HIGH = 2
+        const val VOICE_EN_IN = "en-IN"
+        const val VOICE_EN_GB = "en-GB"
+        const val VOICE_EN_US = "en-US"
+        val SUPPORTED_VOICES = setOf(VOICE_EN_IN, VOICE_EN_GB, VOICE_EN_US)
+
+        internal fun volumeMultiplier(level: Int): Float = when (level.coerceIn(VOLUME_LOW, VOLUME_HIGH)) {
+            VOLUME_LOW -> 0.55f
+            VOLUME_MEDIUM -> 0.8f
+            else -> 1.0f
+        }
+        internal fun localeFor(key: String): Locale = when (key) {
+            VOICE_EN_GB -> Locale.UK
+            VOICE_EN_US -> Locale.US
+            else -> Locale("en", "IN")
+        }
 
         private const val REROUTE_COOLDOWN_MS = 18_000L
 
@@ -245,10 +286,10 @@ class VoiceGuidance(context: Context) {
             else -> "All"
         }
 
-        /** Bands: 0 (>300m), 1 (86..300m approach), 2 (<=85m final turn call). */
+        /** Bands: 0 (>100m), 1 (26..100m advance warning), 2 (<=25m immediate turn call). */
         internal fun distanceBand(meters: Double): Int = when {
-            meters <= 85.0 -> 2
-            meters <= 300.0 -> 1
+            meters <= 25.0 -> 2
+            meters <= 100.0 -> 1
             else -> 0
         }
 

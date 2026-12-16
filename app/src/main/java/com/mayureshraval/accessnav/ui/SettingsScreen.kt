@@ -100,7 +100,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             riderCard,
             setupBanner,
             ui.listCard(
-                menuRow(PAGE_DASH, R.drawable.ic_sec_gauge, "Dash"),
+                menuRow(PAGE_DASH, R.drawable.ic_turn_right, "Navigation & Voice"),
                 menuRow(PAGE_CALLS, R.drawable.ic_set_dialer, "Calls"),
                 menuRow(PAGE_MESSAGES, R.drawable.ic_sec_message, "Messages"),
             ),
@@ -532,7 +532,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         }
         refreshKeyStatus()
         return SettingsPage(
-            host, "Dash",
+            host, "Navigation & Voice",
             listOf(
                 ui.listCard(
                     ui.row("Speed Alert", "The dash warns above this, km/h. Empty to turn off.",
@@ -572,8 +572,21 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                     ui.switchRow("Voice Turn Prompts", "Speak English turns in earphones while riding (ducks music automatically)", prefs.navVoice) {
                         prefs.navVoice = it
                     },
+                    ui.row("Speech Volume", "Navigation prompt loudness",
+                        ui.segmented(listOf("Low", "Medium", "High"), prefs.navVoiceVolume, fill = true) {
+                            prefs.navVoiceVolume = it
+                        }),
+                    ui.row("Speech Voice", "Choose the English voice used for navigation",
+                        ui.segmented(listOf("India", "UK", "US"), prefs.navVoiceLocale.let {
+                            when (it) { "en-GB" -> 1; "en-US" -> 2; else -> 0 }
+                        }, fill = true) {
+                            prefs.navVoiceLocale = when (it) { 1 -> "en-GB"; 2 -> "en-US"; else -> "en-IN" }
+                        }),
                     ui.switchRow("In-App Music Controls", "Show track info and play/pause/skip bar on Maps & Ride tabs", prefs.showMusicBar) {
                         prefs.showMusicBar = it
+                    },
+                    ui.switchRow("Ask Destination On Google Maps Nav", "When you start navigation in Google Maps, offer to pick the same destination here so the route line can be drawn", prefs.askDestinationOnGmapsNav) {
+                        prefs.askDestinationOnGmapsNav = it
                     },
                 ),
             ),

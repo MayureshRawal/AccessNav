@@ -3,6 +3,7 @@ package com.mayureshraval.accessnav.nav
 import com.mayureshraval.accessnav.protocol.ClusterIcon
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VoiceGuidanceTest {
@@ -16,8 +17,11 @@ class VoiceGuidanceTest {
 
     @Test fun computesAnnouncementBands() {
         assertEquals(0, VoiceGuidance.distanceBand(500.0))
-        assertEquals(1, VoiceGuidance.distanceBand(240.0))
-        assertEquals(2, VoiceGuidance.distanceBand(70.0))
+        assertEquals(0, VoiceGuidance.distanceBand(101.0))
+        assertEquals(1, VoiceGuidance.distanceBand(100.0))
+        assertEquals(1, VoiceGuidance.distanceBand(26.0))
+        assertEquals(2, VoiceGuidance.distanceBand(25.0))
+        assertEquals(2, VoiceGuidance.distanceBand(20.0))
     }
 
     @Test fun cleansStreetAbbreviationsForSpeech() {
@@ -49,7 +53,7 @@ class VoiceGuidanceTest {
     @Test fun muteModeNeverSpeaks() {
         val p = VoiceGuidance.VoicePlanner(VoiceGuidance.MODE_MUTE)
         assertNull(p.onNavigationStarted("Thane Station", guidance(meters = 450.0)))
-        assertNull(p.onGuidanceUpdate(guidance(meters = 240.0), "Thane Station", 1_000L))
+        assertNull(p.onGuidanceUpdate(guidance(meters = 100.0), "Thane Station", 1_000L))
         assertNull(p.onGuidanceUpdate(guidance(meters = 60.0), "Thane Station", 2_000L))
         assertNull(p.onGuidanceUpdate(guidance(offRoute = true), "Thane Station", 3_000L))
         assertNull(p.onGuidanceUpdate(guidance(arrived = true), "Thane Station", 4_000L))
@@ -58,12 +62,12 @@ class VoiceGuidanceTest {
     @Test fun alertsOnlySpeaksFinalTurnRerouteAndArrival() {
         val p = VoiceGuidance.VoicePlanner(VoiceGuidance.MODE_ALERTS_ONLY)
         assertNull(p.onNavigationStarted("Thane Station", guidance(meters = 450.0)))
-        // Approach band (> 85m) stays silent in Alerts Only
+        // Approach band (> 25m) stays silent in Alerts Only
         assertNull(p.onGuidanceUpdate(guidance(meters = 240.0), "Thane Station", 1_000L))
-        // Final band (<= 85m) speaks
-        assertEquals("Turn left toward Waghbil Road", p.onGuidanceUpdate(guidance(meters = 70.0), "Thane Station", 2_000L))
+        // Final band (<= 25m) speaks
+        assertEquals("Turn left toward Waghbil Road", p.onGuidanceUpdate(guidance(meters = 20.0), "Thane Station", 2_000L))
         // No duplicate within same band
-        assertNull(p.onGuidanceUpdate(guidance(meters = 40.0), "Thane Station", 3_000L))
+        assertNull(p.onGuidanceUpdate(guidance(meters = 18.0), "Thane Station", 3_000L))
         // Rerouting alert with 18s cooldown
         assertEquals("Rerouting", p.onGuidanceUpdate(guidance(offRoute = true), "Thane Station", 10_000L))
         assertNull(p.onGuidanceUpdate(guidance(offRoute = true), "Thane Station", 20_000L))
@@ -80,13 +84,43 @@ class VoiceGuidanceTest {
             p.onNavigationStarted("Thane Station", guidance(meters = 450.0)),
         )
         assertEquals(
-            "In 220 meters, Turn left toward Waghbil Road",
-            p.onGuidanceUpdate(guidance(meters = 220.0), "Thane Station", 1_000L),
+            "In 100 meters, Turn left toward Waghbil Road",
+            p.onGuidanceUpdate(guidance(meters = 100.0), "Thane Station", 1_000L),
         )
         assertEquals(
             "Turn left toward Waghbil Road",
-            p.onGuidanceUpdate(guidance(meters = 65.0), "Thane Station", 2_000L),
+            p.onGuidanceUpdate(guidance(meters = 20.0), "Thane Station", 2_000L),
         )
+    }
+
+    @Test fun roundaboutPromptIncludesFollowingTurnAndGapDistance() {
+        val p = VoiceGuidance.VoicePlanner(VoiceGuidance.MODE_ALL_TURNS)
+        val roundabout = RouteNavigator.GuidanceState(
+            stepIndex = 0,
+            icon = ClusterIcon.RAB_CW_270,
+            metersToTurn = 480.0,
+            instruction = "At roundabout, take the 3rd exit",
+            nextInstruction = "Turn right onto Service Road",
+            nextIcon = ClusterIcon.TURN_RIGHT,
+            nextMetersToTurn = 980.0,
+            remainingMeters = 1_200.0,
+            remainingSeconds = 150,
+            offRoute = false,
+            arrived = false,
+        )
+        val prompt = p.onNavigationStarted("Destination", roundabout)
+        assertTrue(prompt!!.contains("At roundabout, take the 3rd exit"))
+        assertTrue(prompt.contains("Turn right onto Service Road"))
+        assertTrue(prompt.contains("500 meters"))
+    }
+
+    @Test fun volumeAndVoiceChoicesAreValid() {
+        assertEquals(0.55f, VoiceGuidance.volumeMultiplier(VoiceGuidance.VOLUME_LOW))
+        assertEquals(0.8f, VoiceGuidance.volumeMultiplier(VoiceGuidance.VOLUME_MEDIUM))
+        assertEquals(1.0f, VoiceGuidance.volumeMultiplier(VoiceGuidance.VOLUME_HIGH))
+        assertEquals(java.util.Locale("en", "IN"), VoiceGuidance.localeFor(VoiceGuidance.VOICE_EN_IN))
+        assertEquals(java.util.Locale.UK, VoiceGuidance.localeFor(VoiceGuidance.VOICE_EN_GB))
+        assertEquals(java.util.Locale.US, VoiceGuidance.localeFor(VoiceGuidance.VOICE_EN_US))
     }
 
     @Test fun modeLabelFormatsAllModes() {

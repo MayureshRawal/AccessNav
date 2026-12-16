@@ -2,6 +2,7 @@ package com.mayureshraval.accessnav.nav
 
 import com.mayureshraval.accessnav.protocol.ClusterIcon
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
@@ -35,6 +36,7 @@ object RouteNavigator {
         val instruction: String,
         val nextInstruction: String?,
         val nextIcon: ClusterIcon?,
+        val nextMetersToTurn: Double? = null,
         val remainingMeters: Double,
         val remainingSeconds: Int,
         val offRoute: Boolean,
@@ -52,6 +54,16 @@ object RouteNavigator {
     private const val STEP_ADVANCE_M = 28.0
     private const val OFF_ROUTE_M = 38.0
     private const val ARRIVAL_M = 30.0
+    private const val TURN_PREVIEW_METERS = 150.0
+    private val ROUNDABOUT_ICONS = setOf(
+        ClusterIcon.ENTER_ROUNDABOUT,
+        ClusterIcon.RAB_CW_45, ClusterIcon.RAB_CW_90, ClusterIcon.RAB_CW_135,
+        ClusterIcon.RAB_CW_180, ClusterIcon.RAB_CW_225, ClusterIcon.RAB_CW_270,
+        ClusterIcon.RAB_CW_315,
+        ClusterIcon.RAB_CCW_45, ClusterIcon.RAB_CCW_90, ClusterIcon.RAB_CCW_135,
+        ClusterIcon.RAB_CCW_180, ClusterIcon.RAB_CCW_225, ClusterIcon.RAB_CCW_270,
+        ClusterIcon.RAB_CCW_315,
+    )
 
     fun evaluate(
         steps: List<RouteStep>,
@@ -60,6 +72,8 @@ object RouteNavigator {
         dest: LatLngPoint?,
         destLabel: String,
         leftHandTraffic: Boolean = true,
+        bearingDeg: Float? = null,
+        speedKmh: Int = 0,
     ): GuidanceState {
         if (steps.isEmpty()) {
             val dist = dest?.let { haversineMeters(pos, it) } ?: 0.0
@@ -97,14 +111,25 @@ object RouteNavigator {
             )
         }
 
-        // Scan all remaining steps (not just +4) so shortcuts or skipped turns catch up immediately.
+        // Progress is monotonic. A nearby later leg alone is not proof that the
+        // rider has reached it: parallel roads, flyovers and overlapping route
+        // geometry can all be laterally close while still being on the current leg.
         var bestIdx = startIdx
-        var bestDist = Double.MAX_VALUE
-        for (i in startIdx..steps.lastIndex) {
-            val d = distanceToStepMeters(pos, steps[i])
-            if (d < bestDist - 8.0 || (i > bestIdx && d <= bestDist + 8.0 && d <= 22.0)) {
-                bestDist = d
-                bestIdx = i
+        var bestDist = distanceToStepMeters(pos, steps[startIdx])
+
+        // Recover at most one step per GPS fix, and only when the next leg is
+        // genuinely close. At riding speed, require the GPS course to agree with
+        // that leg so a parallel carriageway cannot steal the active instruction.
+        if (bestDist > OFF_ROUTE_M && startIdx < steps.lastIndex) {
+            val candidateIdx = startIdx + 1
+            val candidate = steps[candidateIdx]
+            val candidateDist = distanceToStepMeters(pos, candidate)
+            val candidateBearing = nearestSegmentBearing(pos, candidate)
+            val headingMatches = speedKmh < 8 || bearingDeg == null || candidateBearing == null ||
+                angularDifference(bearingDeg, candidateBearing) <= 55f
+            if (candidateDist <= 18.0 && candidateDist < bestDist - 12.0 && headingMatches) {
+                bestIdx = candidateIdx
+                bestDist = candidateDist
             }
         }
 
@@ -112,7 +137,7 @@ object RouteNavigator {
         while (bestIdx < steps.lastIndex) {
             val nearEnd = haversineMeters(pos, steps[bestIdx].end) <= STEP_ADVANCE_M
             val nextDist = distanceToStepMeters(pos, steps[bestIdx + 1])
-            val remHere = remainingInStepMeters(pos, steps[bestIdx])
+            val remHere = remainingInStepMeters(pos, steps[bestIdx], bearingDeg.takeIf { speedKmh >= 8 })
             if (nearEnd || (nextDist <= 18.0 && remHere <= 32.0)) {
                 bestIdx++
                 bestDist = nextDist
@@ -122,7 +147,7 @@ object RouteNavigator {
         }
 
         val currentStep = steps[bestIdx]
-        val distLeftInStep = remainingInStepMeters(pos, currentStep)
+        val distLeftInStep = remainingInStepMeters(pos, currentStep, bearingDeg.takeIf { speedKmh >= 8 })
 
         var totalRemM = distLeftInStep
         var totalRemSec = if (currentStep.distanceMeters > 0) {
@@ -144,10 +169,25 @@ object RouteNavigator {
         val rawNextIcon: ClusterIcon?
 
         if (upcoming != null) {
-            bannerIcon = mapManeuverToIcon(upcoming.maneuver, upcoming.instruction, leftHandTraffic)
-            bannerInstruction = upcoming.instruction.ifBlank { bannerIcon.label }
-            rawNextIcon = thenStep?.let { mapManeuverToIcon(it.maneuver, it.instruction, leftHandTraffic) }
-            rawNextInst = thenStep?.instruction?.takeIf { it.isNotBlank() }
+            val maneuverIcon = iconForStep(
+                step = upcoming,
+                leftHandTraffic = leftHandTraffic,
+                incomingStep = currentStep,
+                outgoingStep = thenStep,
+            )
+            // Keep the rider oriented on the current road until the next maneuver
+            // is within 150 m. Do not show or announce a distant turn as immediate.
+            val showTurnNow = distLeftInStep <= TURN_PREVIEW_METERS
+            bannerIcon = if (showTurnNow) maneuverIcon else ClusterIcon.STRAIGHT
+            bannerInstruction = if (showTurnNow) {
+                upcoming.instruction.ifBlank { maneuverIcon.label }
+            } else {
+                "Continue straight"
+            }
+            rawNextIcon = if (showTurnNow) thenStep?.let {
+                iconForStep(it, leftHandTraffic, upcoming, steps.getOrNull(bestIdx + 3))
+            } else null
+            rawNextInst = if (showTurnNow) thenStep?.instruction?.takeIf { it.isNotBlank() } else null
         } else {
             val rawLast = currentStep.instruction.ifBlank { "Arrive at $destLabel" }
             val lastIcon = mapManeuverToIcon(currentStep.maneuver, rawLast, leftHandTraffic)
@@ -168,6 +208,7 @@ object RouteNavigator {
             instruction = bannerInstruction,
             nextInstruction = nextBannerInst,
             nextIcon = nextBannerIcon,
+            nextMetersToTurn = if (upcoming != null && nextBannerInst != null) distLeftInStep + upcoming.distanceMeters.toDouble() else null,
             remainingMeters = totalRemM,
             remainingSeconds = totalRemSec.coerceAtLeast(if (distToFinal <= ARRIVAL_M) 0 else 15),
             offRoute = bestDist > OFF_ROUTE_M,
@@ -181,6 +222,68 @@ object RouteNavigator {
         val normB = b.replace(Regex("""\s+"""), " ").trim()
         return normA.equals(normB, ignoreCase = true)
     }
+
+    private fun iconForStep(
+        step: RouteStep,
+        leftHandTraffic: Boolean,
+        incomingStep: RouteStep? = null,
+        outgoingStep: RouteStep? = null,
+    ): ClusterIcon {
+        val maneuver = step.maneuver.trim().uppercase()
+        if (maneuver == "ROUNDABOUT_LEFT" || maneuver == "ROUNDABOUT_RIGHT") {
+            val angle = roundaboutTravelAngle(step, incomingStep, outgoingStep, leftHandTraffic)
+            return angle?.let { ClusterIcon.roundabout(it, leftHandTraffic) }
+                ?: ClusterIcon.ENTER_ROUNDABOUT
+        }
+        return mapManeuverToIcon(step.maneuver, step.instruction, leftHandTraffic)
+    }
+
+    /**
+     * Estimate the angle actually travelled around a roundabout from route
+     * geometry. Exit ordinals are deliberately NOT converted to fixed angles:
+     * real roundabouts have different layouts and exit spacing.
+     *
+     * Prefer the roundabout step's own polyline when it contains an arc. If it
+     * is only an entry/exit chord, estimate from the incoming and outgoing road
+     * tangents. If geometry is insufficient, show the neutral entry icon.
+     */
+    private fun roundaboutTravelAngle(
+        roundaboutStep: RouteStep,
+        incomingStep: RouteStep?,
+        outgoingStep: RouteStep?,
+        leftHandTraffic: Boolean,
+    ): Float? {
+        val arc = stepPolyline(roundaboutStep)
+        if (arc.size >= 3) {
+            var total = 0.0
+            for (i in 1 until arc.lastIndex) {
+                val before = bearingDegrees(arc[i - 1], arc[i]).toDouble()
+                val after = bearingDegrees(arc[i], arc[i + 1]).toDouble()
+                total += if (leftHandTraffic) clockwiseDelta(before, after) else clockwiseDelta(after, before)
+            }
+            if (total in 25.0..340.0) return total.toFloat()
+        }
+
+        val incoming = incomingStep?.let { lastSegmentBearing(it) } ?: return null
+        val outgoing = outgoingStep?.let { firstSegmentBearing(it) } ?: return null
+        val angle = if (leftHandTraffic) clockwiseDelta(incoming.toDouble(), outgoing.toDouble())
+            else clockwiseDelta(outgoing.toDouble(), incoming.toDouble())
+        return angle.toFloat().takeIf { it in 25f..340f }
+    }
+
+    private fun firstSegmentBearing(step: RouteStep): Float? {
+        val points = stepPolyline(step)
+        return if (points.size >= 2) bearingDegrees(points[0], points[1]) else null
+    }
+
+    private fun lastSegmentBearing(step: RouteStep): Float? {
+        val points = stepPolyline(step)
+        return if (points.size >= 2) bearingDegrees(points[points.lastIndex - 1], points.last()) else null
+    }
+
+    /** Clockwise angular difference from one compass bearing to another. */
+    private fun clockwiseDelta(from: Double, to: Double): Double =
+        ((to - from) % 360.0 + 360.0) % 360.0
 
     fun mapManeuverToIcon(maneuver: String, instruction: String, leftHandTraffic: Boolean = true): ClusterIcon {
         val m = maneuver.trim().uppercase()
@@ -198,8 +301,7 @@ object RouteNavigator {
             "FORK_LEFT" -> ClusterIcon.KEEP_LEFT
             "FORK_RIGHT" -> ClusterIcon.KEEP_RIGHT
             "MERGE" -> NavText.maneuverFromText(instruction, leftHandTraffic) ?: ClusterIcon.CONTINUE_STRAIGHT
-            "ROUNDABOUT_LEFT", "ROUNDABOUT_RIGHT" ->
-                NavText.maneuverFromText(instruction, leftHandTraffic) ?: ClusterIcon.ENTER_ROUNDABOUT
+            "ROUNDABOUT_LEFT", "ROUNDABOUT_RIGHT" -> ClusterIcon.ENTER_ROUNDABOUT
             "FERRY", "FERRY_TRAIN" -> ClusterIcon.FERRY
             "STRAIGHT", "DEPART", "NAME_CHANGE", "MANEUVER_UNSPECIFIED", "" ->
                 NavText.maneuverFromText(instruction, leftHandTraffic) ?: ClusterIcon.STRAIGHT
@@ -209,6 +311,24 @@ object RouteNavigator {
 
     private fun stepPolyline(step: RouteStep): List<LatLngPoint> =
         if (step.points.size >= 2) step.points else listOf(step.start, step.end)
+
+    private fun nearestSegmentBearing(pos: LatLngPoint, step: RouteStep): Float? {
+        val pts = stepPolyline(step)
+        if (pts.size < 2) return null
+        var bestDistance = Double.MAX_VALUE
+        var bestBearing: Float? = null
+        for (i in 0 until pts.lastIndex) {
+            val distance = distanceToSegmentMeters(pos, pts[i], pts[i + 1])
+            if (distance < bestDistance) {
+                bestDistance = distance
+                bestBearing = bearingDegrees(pts[i], pts[i + 1])
+            }
+        }
+        return bestBearing
+    }
+
+    private fun angularDifference(a: Float, b: Float): Float =
+        abs(((a - b + 540f) % 360f) - 180f)
 
     private fun distanceToStepMeters(pos: LatLngPoint, step: RouteStep): Double {
         val pts = stepPolyline(step)
@@ -220,15 +340,26 @@ object RouteNavigator {
         return minD
     }
 
-    private fun remainingInStepMeters(pos: LatLngPoint, step: RouteStep): Double {
+    private fun remainingInStepMeters(
+        pos: LatLngPoint,
+        step: RouteStep,
+        travelBearingDeg: Float? = null,
+    ): Double {
         val pts = stepPolyline(step)
         var bestSeg = 0
         var bestProj = pts[0]
-        var bestDist = Double.MAX_VALUE
+        var bestScore = Double.MAX_VALUE
         for (i in 0 until pts.lastIndex) {
-            val (d, proj) = projectOnSegment(pos, pts[i], pts[i + 1])
-            if (d < bestDist) {
-                bestDist = d
+            val (lateralDistance, proj) = projectOnSegment(pos, pts[i], pts[i + 1])
+            // At a self-crossing or overlapping segment, several projections can
+            // be equally close. Prefer the segment matching the actual GPS course
+            // while moving; never let compass-only heading influence countdown.
+            val headingPenalty = travelBearingDeg?.let { course ->
+                angularDifference(course, bearingDegrees(pts[i], pts[i + 1])).toDouble() * 0.35
+            } ?: 0.0
+            val score = lateralDistance + headingPenalty
+            if (score < bestScore) {
+                bestScore = score
                 bestSeg = i
                 bestProj = proj
             }
@@ -262,6 +393,27 @@ object RouteNavigator {
         projectOnSegment(p, a, b).first
 
     /**
+     * Keep the last road-locked marker briefly through moderate GPS degradation.
+     * Accurate fixes and large displacements must never be hidden by this grace period.
+     */
+    fun shouldRetainLastSnappedPosition(
+        rawPosition: LatLngPoint,
+        lastSnappedPosition: LatLngPoint,
+        snapAgeMs: Long,
+        accuracyMeters: Float,
+        speedMetersPerSecond: Float,
+    ): Boolean {
+        if (snapAgeMs !in 0L..4_000L) return false
+        if (accuracyMeters <= 18f || accuracyMeters > 45f) return false
+        val plausibleDisplacement = maxOf(
+            24.0,
+            accuracyMeters.toDouble() * 0.75 +
+                speedMetersPerSecond.coerceAtLeast(0f).toDouble() * (snapAgeMs / 1_000.0),
+        )
+        return haversineMeters(rawPosition, lastSnappedPosition) <= plausibleDisplacement
+    }
+
+    /**
      * Snaps a raw GPS fix onto the nearest road segment of [points] when within
      * [maxSnapMeters], returning the road-locked coordinate and forward road bearing.
      */
@@ -269,14 +421,38 @@ object RouteNavigator {
         pos: LatLngPoint,
         points: List<LatLngPoint>,
         maxSnapMeters: Double = OFF_ROUTE_M,
+        previousSegmentIndex: Int? = null,
+        travelBearingDeg: Float? = null,
+        backwardSegmentWindow: Int = 3,
+        forwardSegmentWindow: Int = 30,
     ): SnappedRoutePoint? {
         if (points.size < 2) return null
+        // When tracking is established, search only around the previous match.
+        // This prevents a crossing road or parallel carriageway elsewhere on the
+        // route from stealing the puck because it is fractionally closer.
+        val start = previousSegmentIndex?.let {
+            (it - backwardSegmentWindow.coerceAtLeast(0)).coerceIn(0, points.lastIndex - 1)
+        } ?: 0
+        val end = previousSegmentIndex?.let {
+            (it + forwardSegmentWindow.coerceAtLeast(0)).coerceIn(start, points.lastIndex - 1)
+        } ?: (points.lastIndex - 1)
+
+        var bestScore = Double.MAX_VALUE
         var bestDist = Double.MAX_VALUE
         var bestProj = points[0]
         var bestSeg = 0
-        for (i in 0 until points.lastIndex) {
+        for (i in start..end) {
             val (d, proj) = projectOnSegment(pos, points[i], points[i + 1])
-            if (d < bestDist) {
+            val headingPenalty = travelBearingDeg?.let { course ->
+                angularDifference(course, bearingDegrees(points[i], points[i + 1])).toDouble() * 0.12
+            } ?: 0.0
+            val continuityPenalty = previousSegmentIndex?.let { previous ->
+                // Small tie-breaker only: geometry distance remains dominant.
+                abs(i - previous).toDouble() * 0.08
+            } ?: 0.0
+            val score = d + headingPenalty + continuityPenalty
+            if (score < bestScore) {
+                bestScore = score
                 bestDist = d
                 bestProj = proj
                 bestSeg = i
