@@ -4847,7 +4847,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         lastProgressPoint = null
         lastJsProgressPoint = null
         selectedRouteIndex = idx
-        routeSelectionLocked = true
         dismissedFasterAltKey = null
         activeRoutePoints = chosen.points
         activeTrafficIntervals = chosen.trafficIntervals
@@ -4882,6 +4881,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             .setMessage("Lock $road for this trip? You can choose another route later from the route button.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Confirm route") { _, _ ->
+                routeSelectionLocked = true
                 selectRouteOption(idx)
                 host.toast("Route locked: $road")
             }
@@ -5814,7 +5814,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (faster != null && fasterKey != dismissedFasterAltKey) {
             val via = faster.summary.description.takeIf { it.isNotBlank() }?.let { " via $it" } ?: ""
             fasterAltText.text = "${faster.label}$via"
-            fasterAltSwitchBtn.setOnClickListener { selectRouteOption(faster.index) }
+            fasterAltSwitchBtn.setOnClickListener { confirmRouteOption(faster.index) }
             fasterAltBanner.visibility = View.VISIBLE
         } else {
             fasterAltBanner.visibility = View.GONE
