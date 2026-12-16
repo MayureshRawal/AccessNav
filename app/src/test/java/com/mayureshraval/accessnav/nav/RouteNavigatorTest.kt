@@ -255,6 +255,42 @@ class RouteNavigatorTest {
         assertTrue(eastbound.metersToTurn > southbound.metersToTurn + 100.0)
     }
 
+
+    @Test fun routeSnapStaysNearPreviousSegmentAtSelfCrossing() {
+        val p0 = p(19.2500, 72.9700)
+        val p1 = p(19.2500, 72.9710)
+        val p2 = p(19.2510, 72.9710)
+        val p3 = p(19.2510, 72.9700)
+        val crossing = p(19.2500, 72.9700)
+        val p5 = p(19.2490, 72.9700)
+        val route = listOf(p0, p1, p2, p3, crossing, p5)
+        val snap = RouteNavigator.snapToRoute(
+            pos = crossing,
+            points = route,
+            maxSnapMeters = 120.0,
+            previousSegmentIndex = 0,
+            forwardSegmentWindow = 1,
+        )
+        assertTrue(snap != null)
+        assertTrue(snap!!.segmentIndex <= 1)
+    }
+
+    @Test fun routeSnapCanAdvanceWithinContinuityWindow() {
+        val points = listOf(
+            p(19.2500, 72.9700),
+            p(19.2510, 72.9700),
+            p(19.2520, 72.9700),
+            p(19.2530, 72.9700),
+        )
+        val snap = RouteNavigator.snapToRoute(
+            pos = p(19.2525, 72.97002),
+            points = points,
+            previousSegmentIndex = 0,
+            forwardSegmentWindow = 3,
+        )
+        assertEquals(2, snap?.segmentIndex)
+    }
+
     @Test fun formatsShortAndHourPlusDurationsCleanly() {
         assertEquals("27 min", RouteNavigator.formatDuration(27 * 60))
         assertEquals("2h", RouteNavigator.formatDuration(120 * 60))
