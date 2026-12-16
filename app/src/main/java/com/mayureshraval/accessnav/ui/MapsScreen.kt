@@ -3207,7 +3207,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         freshGpsFix: Boolean = false,
     ) {
         if (distanceIncreased) externalReroutePending = true
-        if (!externalReroutePending || ext.fromExternalGoogleMaps.not()) return
+        if (!externalReroutePending || !ext.fromExternalGoogleMaps) return
 
         val target = destPos ?: return // Destination is unknown until the rider selects/resolves it.
         if (!screenVisible) return
@@ -3242,13 +3242,20 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         Thread {
             recordMapsApiUseWithRotation()
             val routes = fetchRoutesApi(origin, target)
-            val compatible = routes.filter { route ->
-                googleRemaining == null ||
+            val bestIndex = ExternalRerouteLogic.fastestCompatibleRouteIndex(
+                routes.map { ExternalRerouteLogic.RouteMetric(it.distanceMeters, it.durationSeconds) },
+                googleRemaining,
+            )
+            val chosen = bestIndex?.let { routes.getOrNull(it) }
+            val compatible = if (googleRemaining == null || googleRemaining <= 0) {
+                routes
+            } else {
+                routes.filter { route ->
                     abs(route.distanceMeters - googleRemaining) <= maxOf(600.0, googleRemaining * 0.30)
+                }
             }
             // Prefer the fastest traffic-aware Google Routes alternative, but only if its distance
             // is reasonably consistent with the distance Google Maps itself reports.
-            val chosen = compatible.minByOrNull { it.durationSeconds }
             host.runOnUiThread {
                 if (generation != externalRerouteGen ||
                     tripSeq != NavRepository.externalTripSeq ||
