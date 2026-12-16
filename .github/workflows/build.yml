@@ -9,8 +9,13 @@ on:
     branches:
       - "fix/3d-route-guidance"
       - "main"
+      - "master"
     tags:
       - "v*"
+  pull_request:
+    branches:
+      - "main"
+      - "master"
   workflow_dispatch:
 
 permissions:
