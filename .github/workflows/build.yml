@@ -1,13 +1,14 @@
 name: Build
 
-# Builds only when a version tag is pushed (e.g. v0.2.0) or when started by
-# hand from the Actions tab. Ordinary commits and pushes do not trigger it.
+# Builds on the guidance branch and main, or when a version tag is pushed
+# (e.g. v0.2.0) or the workflow is started by hand from the Actions tab.
 # A tag push also publishes a GitHub Release with the APK and the list of
 # commits since the previous tag.
 on:
   push:
     branches:
       - "fix/3d-route-guidance"
+      - "main"
     tags:
       - "v*"
   workflow_dispatch:
