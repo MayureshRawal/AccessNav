@@ -557,7 +557,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 ),
                 ui.sectionHeader(R.drawable.ic_turn_right, "In-App 3D Maps"),
                 ui.listCard(
-                    ui.row("Google Maps API Keys", "Multi-key pool (on-device only) · auto-rotates on 429 limit", keyStatus).apply {
+                    ui.row("Google Maps API Keys", "Multi-key pool (on-device only) · demo key gives 100 free req/day per API · rotates only on server 429", keyStatus).apply {
                         isClickable = true
                         isFocusable = true
                         background = android.graphics.drawable.RippleDrawable(

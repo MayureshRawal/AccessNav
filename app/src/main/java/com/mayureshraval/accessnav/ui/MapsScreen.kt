@@ -418,6 +418,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val layerTrafficPill: TextView
     private val layerTiltPill: TextView
     private val musicCircleBtn: FrameLayout
+    private val locateMeBtn: LocateMeButtonView
     private val navSpeedNum: TextView
     private val navSpeedBubble: LinearLayout
     private val recenterPill: TextView
@@ -1201,6 +1202,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 true
             }
         }
+        locateMeBtn = LocateMeButtonView(ui.ctx, ui::dp).apply {
+            elevation = ui.dp(4).toFloat()
+            contentDescription = "Your location · Relocate me"
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { relocateToMyLocation() }
+        }
 
         val layerSpec = listOf(
             Triple(0, "🗺  3D Vector Map", "Google 3D buildings & traffic"),
@@ -1253,7 +1261,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             addView(compassBtn, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)).apply { bottomMargin = ui.dp(8) })
             addView(voiceFloatingRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = ui.dp(8) })
             addView(satelliteCircleBtn, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)).apply { bottomMargin = ui.dp(8) })
-            addView(musicCircleBtn, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)))
+            addView(musicCircleBtn, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)).apply { bottomMargin = ui.dp(8) })
+            addView(locateMeBtn, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)))
         }
 
         // Bottom-left speedometer circle (visible during active nav) + Re-centre pill
@@ -1691,24 +1700,35 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val used = prefs.mapsApiUsedToday()
         val limit = prefs.mapsDailyLimit
         val over = prefs.isMapsManualLimitReached() || prefs.allMapsKeysExhaustedToday()
+        val hasExhausted = prefs.exhaustedKeysToday().isNotEmpty()
         val totalKeys = prefs.mapsApiKeys.size
         val activeIdx = (prefs.mapsApiKeys.indexOf(apiKey).takeIf { it >= 0 } ?: 0) + 1
-        val quotaLine = if (limit <= 0) "Today's count: $used uses · 429 Auto-Switch ON" else "Today's count: $used / ${limit * totalKeys.coerceAtLeast(1)} ($totalKeys key(s))"
+        val quotaLine = if (limit <= 0) "Today's local count: $used uses · Failover ONLY on server HTTP 429" else "Today's count: $used / ${limit * totalKeys.coerceAtLeast(1)} ($totalKeys key(s))"
         val keyHint = if (!hasApiKey) "\n\n(No Google Maps API key set on this device yet — add key(s) in Settings › Dash or tap Add Key.)" else "\nActive key: #$activeIdx/$totalKeys (${ApiKeyPool.maskKey(apiKey)})"
         val msg = buildString {
-            append("Loading the Full 3D Rider Map uses Google Maps API quota.\n\n")
+            append("Loading the Full 3D Rider Map uses Google Maps API.\n\n")
             append("$quotaLine\n")
+            append("• Free Demo Key quota: 100 free requests/day per supported API (resets daily, zero billing)\n")
             append("• Minimal HUD: Direct 0-API OSRM directions or Maps notification sync\n")
-            append("• Full 3D API Map: Auto-rotates across your keys if any returns HTTP 429 / quota limit")
-            if (over) append("\n\nDaily/429 quota reached for all keys. Recommend staying in Minimal HUD.")
+            append("• Full 3D API Map: Switches keys ONLY when Google returns server HTTP 429")
+            if (over) append("\n\nHTTP 429 / manual cap reached. Tap \"Reset 429 Status\" if you want to re-test keys, or stay in Minimal HUD.")
             append(keyHint)
         }
         val b = AlertDialog.Builder(host, host.dialogTheme)
-            .setTitle(if (over) "API Quota Reached (${prefs.mapsQuotaBadge()})" else "Maps View · Multi-Key Guard")
+            .setTitle(if (over) "429 Limit Reached (${prefs.mapsQuotaBadge()})" else "Maps View · Multi-Key Guard")
             .setMessage(msg)
             .setPositiveButton("Minimal HUD (0 API)") { _, _ -> switchToMinimal() }
-            .setNeutralButton(if (hasApiKey) "Add Key / Limit" else "Add API Key") { _, _ ->
-                if (hasApiKey) askApiKeyDialog() else askApiKeyDialog()
+            .setNeutralButton(if (hasExhausted) "Reset 429 Status" else if (hasApiKey) "Add Key / Limit" else "Add API Key") { _, _ ->
+                if (hasExhausted) {
+                    prefs.resetExhaustedKeysToday()
+                    resetWebView()
+                    refreshMinimal()
+                    refresh3dHud()
+                    host.toast("Cleared 429 key flags — keys ready")
+                    askQuotaDialog()
+                } else {
+                    askApiKeyDialog()
+                }
             }
         if (hasApiKey) {
             b.setNegativeButton(if (over) "Use 3D Anyway" else "Use 3D API Map") { _, _ -> enter3dMode() }
@@ -1894,8 +1914,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     if ((isError && text.contains("Google Maps", ignoreCase = true)) ||
                         text.contains("MapError", ignoreCase = false)
                     ) {
-                        if (ApiKeyPool.isRateLimitOrQuotaError(429, text)) {
-                            val nextKey = rotateKeyAndNotify(loadedWithKey.ifEmpty { apiKey }, "Maps JS OverQuota")
+                        val isReal429 = text.contains("429") ||
+                            text.contains("OverQuotaMapError", ignoreCase = true) ||
+                            text.contains("RESOURCE_EXHAUSTED", ignoreCase = true)
+                        if (isReal429) {
+                            val nextKey = rotateKeyAndNotify(loadedWithKey.ifEmpty { apiKey }, "Server HTTP 429 (Maps JS OverQuota)")
                             if (nextKey != null) return true
                         }
                         val friendly = parseGoogleMapsConsoleError(text)
@@ -2025,8 +2048,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
         @JavascriptInterface
         fun onMapError(msg: String) {
-            if (ApiKeyPool.isRateLimitOrQuotaError(429, msg) || msg.contains("limit", ignoreCase = true)) {
-                val nextKey = rotateKeyAndNotify(loadedWithKey.ifEmpty { apiKey }, "Map Auth/Quota Error")
+            val isReal429 = msg.contains("429") ||
+                msg.contains("OverQuotaMapError", ignoreCase = true) ||
+                msg.contains("RESOURCE_EXHAUSTED", ignoreCase = true)
+            if (isReal429) {
+                val nextKey = rotateKeyAndNotify(loadedWithKey.ifEmpty { apiKey }, "Server HTTP 429 (Maps JS)")
                 if (nextKey != null) return
             }
             host.runOnUiThread {
@@ -2855,13 +2881,42 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun centerOnScooter() {
-        followScooter = true
-        if (currentPos == null && !hasLocationPermission()) {
+        relocateToMyLocation()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun relocateToMyLocation() {
+        if (!hasLocationPermission()) {
             host.requestMapLocation()
             return
         }
+        if (pinDropMode) exitPinDropMode()
+        followScooter = true
         seedInitialLocation()
-        updateScooterOnMap(animate = true)
+        startLocationUpdates()
+        val lm = host.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        if (lm != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            val prov = when {
+                runCatching { lm.isProviderEnabled(LocationManager.FUSED_PROVIDER) }.getOrDefault(false) -> LocationManager.FUSED_PROVIDER
+                runCatching { lm.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false) -> LocationManager.GPS_PROVIDER
+                else -> LocationManager.NETWORK_PROVIDER
+            }
+            runCatching {
+                lm.getCurrentLocation(prov, null, host.mainExecutor) { loc ->
+                    if (loc != null) onGpsLocation(loc)
+                }
+            }
+        }
+        val pos = rawGpsPos ?: currentPos
+        if (pos != null) {
+            val isNav = navActive || externalNavSnap != null
+            val tilt = if (!is3dTilt) 0 else if (isNav) 56 else 46
+            val zoom = if (isNav) 18.2 else 17.5
+            jsEval("focusMyLocation(${pos.latitude}, ${pos.longitude}, $currentBearing, $tilt, $zoom, ${if (northUpLocked) "true" else "false"});")
+            host.toast("Your location · ${String.format(Locale.US, "%.4f, %.4f", pos.latitude, pos.longitude)}")
+        } else {
+            host.toast("Acquiring GPS location…")
+        }
         updateControlPills()
     }
 
@@ -2918,6 +2973,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             ui.rounded(withAlpha(Palette.SHEET, 0xF2), 22, Palette.BORDER)
         }
         satelliteCircleBtn.setActive(satelliteOn || layerPopupOpen)
+        locateMeBtn.setActive(followScooter && hasLocationPermission())
         compassBtn.setHeading(mapHeadingDeg, northUpLocked)
 
         voicePopupStrip.visibility = if (voicePopupOpen) View.VISIBLE else View.GONE
@@ -3845,8 +3901,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val code = conn.responseCode
                 if (code !in 200..299) {
                     val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
-                    if (ApiKeyPool.isRateLimitOrQuotaError(code, err)) {
-                        curKey = rotateKeyAndNotify(curKey, "Places Text HTTP $code") ?: return emptyList()
+                    AppLog.d("Maps", "Places Text HTTP $code: ${err?.take(120)}")
+                    if (code == 429) {
+                        curKey = rotateKeyAndNotify(curKey, "HTTP 429 (Places Text)") ?: return emptyList()
                         continue
                     }
                     return emptyList()
@@ -3931,8 +3988,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val code = conn.responseCode
                 if (code !in 200..299) {
                     val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
-                    if (ApiKeyPool.isRateLimitOrQuotaError(code, err)) {
-                        curKey = rotateKeyAndNotify(curKey, "Places HTTP $code") ?: return emptyList()
+                    AppLog.d("Maps", "Places Autocomplete HTTP $code: ${err?.take(120)}")
+                    if (code == 429) {
+                        curKey = rotateKeyAndNotify(curKey, "HTTP 429 (Places Autocomplete)") ?: return emptyList()
                         continue
                     }
                     return emptyList()
@@ -3987,8 +4045,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val code = conn.responseCode
                 if (code !in 200..299) {
                     val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
-                    if (ApiKeyPool.isRateLimitOrQuotaError(code, err)) {
-                        curKey = rotateKeyAndNotify(curKey, "Place Details HTTP $code") ?: return null
+                    AppLog.d("Maps", "Place Details HTTP $code: ${err?.take(120)}")
+                    if (code == 429) {
+                        curKey = rotateKeyAndNotify(curKey, "HTTP 429 (Place Details)") ?: return null
                         continue
                     }
                     return null
@@ -4163,18 +4222,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val code = conn.responseCode
                 if (code !in 200..299) {
                     val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
-                    if (ApiKeyPool.isRateLimitOrQuotaError(code, err)) {
-                        curKey = rotateKeyAndNotify(curKey, "Geocode HTTP $code") ?: return null
+                    AppLog.d("Maps", "Geocode HTTP $code: ${err?.take(120)}")
+                    if (code == 429) {
+                        curKey = rotateKeyAndNotify(curKey, "HTTP 429 (Geocode)") ?: return null
                         continue
                     }
                     return null
                 }
                 val bodyText = conn.inputStream.bufferedReader().use { it.readText() }
                 val root = JSONObject(bodyText)
-                if (root.optString("status").equals("OVER_QUERY_LIMIT", ignoreCase = true)) {
-                    curKey = rotateKeyAndNotify(curKey, "Geocode OVER_QUERY_LIMIT") ?: return null
-                    continue
-                }
                 val res = root.optJSONArray("results")?.optJSONObject(0) ?: return null
                 val loc = res.optJSONObject("geometry")?.optJSONObject("location") ?: return null
                 val name = res.optString("formatted_address").ifBlank { query }
@@ -5040,8 +5096,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 if (code !in 200..299) {
                     val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
                     AppLog.d("Maps", "Place photo meta HTTP $code: ${err?.take(120)}")
-                    if (ApiKeyPool.isRateLimitOrQuotaError(code, err)) {
-                        curKey = rotateKeyAndNotify(curKey, "Place Photo HTTP $code") ?: return null
+                    if (code == 429) {
+                        curKey = rotateKeyAndNotify(curKey, "HTTP 429 (Place Photo)") ?: return null
                         continue
                     }
                     return null
@@ -5894,8 +5950,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val code = conn.responseCode
                 if (code !in 200..299) {
                     val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
-                    if (ApiKeyPool.isRateLimitOrQuotaError(code, err)) {
-                        curKey = rotateKeyAndNotify(curKey, "Routes HTTP $code") ?: return emptyList()
+                    AppLog.d("Maps", "Routes HTTP $code: ${err?.take(120)}")
+                    if (code == 429) {
+                        curKey = rotateKeyAndNotify(curKey, "HTTP 429 (Routes)") ?: return emptyList()
                         continue
                     }
                     return emptyList()
@@ -6039,7 +6096,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 let progressPt = null;
 
                 window.gm_authFailure = function() {
-                  AccessBridge.onMapError('Google Maps API key rejected or daily limit reached.');
+                  AccessBridge.onMapError('Google Maps API key authentication failed (gm_authFailure).');
                 };
 
                 function riderSvg(deg, mode) {
@@ -6687,6 +6744,21 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   AccessBridge.onCameraHeading(deg);
                 };
 
+                window.focusMyLocation = function(lat, lng, bearing, tiltDeg, zoom, northUp) {
+                  if (!map) return;
+                  const pos = { lat: lat, lng: lng };
+                  curMarkerLat = lat;
+                  curMarkerLng = lng;
+                  curMarkerHead = bearing || 0;
+                  if (scooterMarker) {
+                    scooterMarker.setPosition(pos);
+                  }
+                  const camHeading = northUp ? 0 : (bearing || 0);
+                  curCamHead = camHeading;
+                  map.moveCamera({ center: pos, zoom: zoom || 17.5, tilt: tiltDeg || 45, heading: camHeading });
+                  AccessBridge.onCameraHeading(camHeading);
+                };
+
                 window.setSatellite = function(on) {
                   if (map) map.setMapTypeId(on ? 'hybrid' : 'roadmap');
                 };
@@ -6874,6 +6946,53 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             path.lineTo(cx, topCy + h + botOff)
             path.lineTo(cx + w, topCy + botOff)
             canvas.drawPath(path, iconPaint)
+        }
+    }
+
+    /** Circular Google-Maps-style My Location (GPS crosshair target) button. */
+    private inner class LocateMeButtonView(
+        context: Context,
+        private val dpFn: (Int) -> Int,
+    ) : View(context) {
+        private var active = true
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+
+        fun setActive(on: Boolean) {
+            if (active == on) return
+            active = on
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val cx = width * 0.5f
+            val cy = height * 0.5f
+            val radius = (minOf(width, height) * 0.5f) - dpFn(1).toFloat()
+            bgPaint.color = withAlpha(Palette.SHEET, 0xF2)
+            strokePaint.color = if (active) Palette.ACCENT_MID else Palette.BORDER
+            strokePaint.strokeWidth = dpFn(1).toFloat()
+            canvas.drawCircle(cx, cy, radius, bgPaint)
+            canvas.drawCircle(cx, cy, radius, strokePaint)
+
+            val fg = if (active) Palette.ACCENT_SOFT else Palette.TEXT
+            ringPaint.color = fg
+            ringPaint.strokeWidth = dpFn(2).toFloat()
+            val targetR = dpFn(6).toFloat()
+            canvas.drawCircle(cx, cy, targetR, ringPaint)
+            val tickInner = dpFn(6).toFloat()
+            val tickOuter = dpFn(10).toFloat()
+            canvas.drawLine(cx, cy - tickOuter, cx, cy - tickInner, ringPaint)
+            canvas.drawLine(cx, cy + tickInner, cx, cy + tickOuter, ringPaint)
+            canvas.drawLine(cx - tickOuter, cy, cx - tickInner, cy, ringPaint)
+            canvas.drawLine(cx + tickInner, cy, cx + tickOuter, cy, ringPaint)
+
+            dotPaint.color = fg
+            canvas.drawCircle(cx, cy, dpFn(2).toFloat() + dpFn(1) * 0.4f, dotPaint)
         }
     }
 

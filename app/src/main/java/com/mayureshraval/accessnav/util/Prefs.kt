@@ -12,6 +12,16 @@ class Prefs(context: Context) {
     private val sp: SharedPreferences =
         context.applicationContext.getSharedPreferences("mayuresh_nav", Context.MODE_PRIVATE)
 
+    init {
+        // Clear any stale pre-v1.0.37 false key-exhaustion state triggered by non-429 console warnings.
+        if (!sp.getBoolean("quota_strict_429_v2", false)) {
+            sp.edit()
+                .putString(K_MAPS_KEY_EXHAUSTED, "")
+                .putBoolean("quota_strict_429_v2", true)
+                .apply()
+        }
+    }
+
     var clusterAddress: String?
         get() = sp.getString(K_ADDR, null)
         set(v) = sp.edit().putString(K_ADDR, v).apply()
