@@ -3862,7 +3862,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     /** Google Places API v1 Text Search ranked strictly by shortest distance (`rankPreference: DISTANCE`). */
-    private fun fetchPlacesTextSearch(query: String, origin: GeoPoint, key: String): List<SearchSuggestion> {
+    private fun fetchPlacesTextSearch(query: String, origin: GeoPoint, key: String, slow: Boolean = false): List<SearchSuggestion> {
         var curKey = key.trim()
         val maxAttempts = prefs.mapsApiKeys.size.coerceAtLeast(1)
         for (attempt in 0 until maxAttempts) {
@@ -3887,8 +3887,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val url = URL("https://places.googleapis.com/v1/places:searchText")
                 val conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
-                    connectTimeout = 2_000
-                    readTimeout = 2_200
+                    connectTimeout = if (slow) 6_000 else 2_000
+                    readTimeout = if (slow) 8_000 else 2_200
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                     setRequestProperty("X-Goog-Api-Key", curKey)
@@ -3938,7 +3938,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     )
                 }
                 return out.sortedBy { it.distanceMeters ?: Int.MAX_VALUE }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                AppLog.d("Maps", "Places Text error: ${e.javaClass.simpleName}: ${e.message}")
                 return emptyList()
             }
         }
@@ -4785,7 +4786,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     photoFailNote ?: when {
                         !hasApiKey -> "no API key"
                         !canPhotos -> "Google photo limit reached today"
-                        photoNamesToFetch.isEmpty() -> "Google lists none"
+                        photoNamesToFetch.isEmpty() -> "no photos returned"
                         else -> null
                     },
                 )
@@ -4900,7 +4901,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     applyDestPhotos(snapshot)
                 }
             }
-            if (bitmaps.isEmpty()) showNoPhotos(gen, photoFailNote ?: if (resolvedNames.isEmpty()) "Google lists none" else null)
+            if (bitmaps.isEmpty()) showNoPhotos(gen, photoFailNote ?: if (resolvedNames.isEmpty()) "no photos returned" else null)
         }.start()
     }
 
@@ -4925,7 +4926,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val named = !label.isNullOrBlank() && !label.equals("Pinned Destination", ignoreCase = true) && !label.startsWith("🅿️") &&
             !label.equals("Loading place info…") && !label.equals("Map Location") && !label.equals("Selected Place")
         if (named) {
-            val bySearch = fetchPlacesTextSearch(label!!, target, apiKey).firstOrNull { it.photoNames.isNotEmpty() }?.photoNames.orEmpty()
+            val bySearch = fetchPlacesTextSearch(label!!, target, apiKey, slow = true).firstOrNull { it.photoNames.isNotEmpty() }?.photoNames.orEmpty()
             if (bySearch.isNotEmpty()) return bySearch
         }
         return emptyList()
