@@ -2518,9 +2518,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val spd = if (loc.hasSpeed()) (loc.speed * 3.6f).toInt() else 0
         currentSpeedKmh = spd
 
-        val snapped = if (activeRoutePoints.size >= 2 && acc <= 25f) {
-            // Avoid snapping across a divided or parallel carriageway.
-            RouteNavigator.snapToRoute(rawPt.toNav(), activeRoutePoints.map { it.toNav() }, maxSnapMeters = 16.0)
+        val snapped = if (activeRoutePoints.size >= 2 && acc <= 18f) {
+            // Avoid snapping across a divided or parallel carriageway; keep raw GPS otherwise.
+            RouteNavigator.snapToRoute(rawPt.toNav(), activeRoutePoints.map { it.toNav() }, maxSnapMeters = 12.0)
         } else {
             null
         }
