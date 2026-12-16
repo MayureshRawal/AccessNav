@@ -168,6 +168,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var externalNavSnap: NavSnapshot? = null
     private var lastAutoSyncedHint: String? = null
     private var lastAutoSyncedWasRoadOnly = false
+    @Volatile private var syncedRouteRejectedHint: String? = null
     private var pinDropMode = false
     private var sheetExpanded = false
     private var satelliteOn = false
@@ -3043,6 +3044,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             val routeChangedInGmaps = !wasActive || (extRemM != null && (prevDistM == null || abs(extRemM - prevDistM) > 1500))
             if (extRemM != null && extRemM > 0) routeDistanceM = extRemM
             if (extRemS != null && extRemS > 0) routeDurationSec = extRemS
+            dropMismatchedSyncedRoute(external)
             maybeAutoDrawSyncedRoute(external)
             if (routeChangedInGmaps) {
                 updateFuelPredictionAndPumpCheck(checkPumps = true)
@@ -3061,57 +3063,87 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
     }
 
+    /**
+     * Google Maps never shares its route, only a notification (next turn, distance left, ETA).
+     * So the route is rebuilt: only from a real destination NAME in that notification (the road of the
+     * next turn is NOT a destination), and only accepted when it agrees with Google's own distance left.
+     */
     private fun maybeAutoDrawSyncedRoute(ext: NavSnapshot) {
-        val exactHint = ext.destinationHint?.trim()?.takeIf { it.length >= 3 }
-        val roadFallback = ext.roadHint?.trim()?.takeIf { it.length >= 3 }
-        val hint = exactHint ?: roadFallback ?: return
-        val isRoadOnly = exactHint == null
+        val hint = ext.destinationHint?.trim()?.takeIf { it.length >= 3 } ?: return
+        val remM = ext.remainingMeters?.takeIf { it > 0 }
         val alreadyHasRoute = destPos != null && activeRoutePoints.size >= 2
-        if (alreadyHasRoute && (!lastAutoSyncedWasRoadOnly || isRoadOnly)) return
-        if (hint.equals(lastAutoSyncedHint, ignoreCase = true) && !(!isRoadOnly && lastAutoSyncedWasRoadOnly)) return
+        if (alreadyHasRoute && hint.equals(lastAutoSyncedHint, ignoreCase = true)) return
+        if (hint.equals(lastAutoSyncedHint, ignoreCase = true) && syncedRouteRejectedHint == hint) return
         if (currentPos == null) seedInitialLocation()
         val origin = currentPos ?: Parking.get(host)?.let { GeoPoint(it.lat, it.lng) } ?: return
         lastAutoSyncedHint = hint
-        lastAutoSyncedWasRoadOnly = isRoadOnly
+        lastAutoSyncedWasRoadOnly = false
+        syncedRouteRejectedHint = null
         val gen = ++searchGen
         Thread {
             val resolved = geocodeAndroidOnly(hint)
-                ?: if (!isRoadOnly && !prefs.isMapsManualLimitReached()) geocodeDestination(hint) else null
+                ?: if (!prefs.isMapsManualLimitReached()) geocodeDestination(hint) else null
             if (resolved == null) return@Thread
-            if (isRoadOnly && distanceMeters(origin, resolved.first) > 25_000.0) return@Thread
+            // A straight line can never be longer than the road, so a place farther away than Google's
+            // distance left is the wrong place.
+            if (remM != null && distanceMeters(origin, resolved.first) > remM * 1.3 + 500) {
+                AppLog.d("Maps", "Synced destination '$hint' rejected: ${distanceMeters(origin, resolved.first).toInt()} m away, Google says $remM m left")
+                syncedRouteRejectedHint = hint
+                return@Thread
+            }
             val routes = if (!prefs.isMapsManualLimitReached()) {
                 recordMapsApiUseWithRotation()
                 fetchRoutesApi(origin, resolved.first)
             } else {
                 emptyList()
             }
-            val route = routes.firstOrNull()
+            // Of the alternatives, take the one closest to what Google says is left.
+            val route = if (remM != null) routes.minByOrNull { abs(it.distanceMeters - remM) } else routes.firstOrNull()
+            if (route == null || route.points.size < 2 ||
+                (remM != null && abs(route.distanceMeters - remM) > maxOf(600.0, remM * 0.3))
+            ) {
+                AppLog.d("Maps", "Synced route for '$hint' not drawn: no route matches Google's distance left ($remM m)")
+                syncedRouteRejectedHint = hint
+                return@Thread
+            }
             host.runOnUiThread {
                 if (gen != searchGen || navActive || externalNavSnap == null) return@runOnUiThread
                 destPos = resolved.first
-                destLabel = if (isRoadOnly) "Toward $hint" else hint
-                if (route != null && route.points.size >= 2) {
-                    routeOptions = routes
-                    selectedRouteIndex = 0
-                    activeRoutePoints = route.points
-                    activeTrafficIntervals = route.trafficIntervals
-                    routeDistanceM = route.distanceMeters
-                    routeDurationSec = route.durationSeconds
-                    updateFuelPredictionAndPumpCheck(checkPumps = true)
-                    pushRouteToJs(route.points, resolved.first, destLabel ?: hint, fitCamera = false)
-                } else {
-                    routeOptions = emptyList()
-                    selectedRouteIndex = 0
-                    activeTrafficIntervals = emptyList()
-                    val direct = listOf(origin, resolved.first)
-                    activeRoutePoints = direct
-                    updateFuelPredictionAndPumpCheck(checkPumps = true)
-                    pushRouteToJs(direct, resolved.first, destLabel ?: hint, fitCamera = false)
-                }
+                destLabel = hint
+                routeOptions = listOf(route)
+                selectedRouteIndex = 0
+                activeRoutePoints = route.points
+                activeTrafficIntervals = route.trafficIntervals
+                routeSteps = route.steps
+                updateFuelPredictionAndPumpCheck(checkPumps = true)
+                pushRouteToJs(route.points, resolved.first, hint, fitCamera = false)
                 refresh3dHud()
                 refreshMinimal()
             }
         }.start()
+    }
+
+    /** Remove a drawn route that cannot be Google's: its end is farther away than Google's distance left. */
+    private fun dropMismatchedSyncedRoute(ext: NavSnapshot) {
+        val dest = destPos ?: return
+        val remM = ext.remainingMeters?.takeIf { it > 0 } ?: return
+        if (lastAutoSyncedHint == null || activeRoutePoints.size < 2) return
+        val pos = currentPos ?: return
+        if (distanceMeters(pos, dest) <= remM * 1.3 + 500) return
+        AppLog.d("Maps", "Dropping synced route to '$destLabel': ${distanceMeters(pos, dest).toInt()} m away vs Google $remM m left")
+        searchGen++
+        syncedRouteRejectedHint = lastAutoSyncedHint
+        destPos = null
+        destLabel = null
+        destPlaceId = null
+        destQueryText = null
+        routeOptions = emptyList()
+        selectedRouteIndex = 0
+        activeRoutePoints = emptyList()
+        activeTrafficIntervals = emptyList()
+        routeSteps = emptyList()
+        lastAutoSyncedHint = null
+        jsEval("clearRoute();")
     }
 
     // ---- Unified Search Recommendations (Places API + 0-API Geocoder + ETA) ---
@@ -4333,12 +4365,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val gen = ++searchGen
         Thread {
             val routes = fetchRoutesApi(origin, target)
-            val route = routes.firstOrNull()
+            val extRem = externalNavSnap?.remainingMeters?.takeIf { it > 0 }
+            val route = if (extRem != null && routes.size > 1) routes.minByOrNull { abs(it.distanceMeters - extRem) } else routes.firstOrNull()
             host.runOnUiThread {
                 if (gen != searchGen || destPos != target) return@runOnUiThread
                 if (route != null && route.points.size >= 2) {
                     routeOptions = routes
-                    selectedRouteIndex = 0
+                    selectedRouteIndex = routes.indexOf(route).coerceAtLeast(0)
                     activeRoutePoints = route.points
                     activeTrafficIntervals = route.trafficIntervals
                     routeSteps = route.steps
