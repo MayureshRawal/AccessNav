@@ -26,7 +26,7 @@ object Accents {
         /** Text colour on accent buttons in Dark and AMOLED. */
         val onDark: Int,
         /** Text colour on accent buttons in Light. */
-        val onLight: Int = Color.WHITE,
+        val onLight: Int = 0xFFFFFFFF.toInt(),
     )
 
     const val WALLPAPER = "wallpaper"
@@ -91,19 +91,20 @@ object Accents {
 
     fun blend(a: Int, b: Int, t: Float): Int {
         fun ch(x: Int, y: Int) = (x + (y - x) * t).toInt().coerceIn(0, 255)
-        return Color.argb(
-            ch(Color.alpha(a), Color.alpha(b)),
-            ch(Color.red(a), Color.red(b)),
-            ch(Color.green(a), Color.green(b)),
-            ch(Color.blue(a), Color.blue(b)),
-        )
+        val alpha = ch((a ushr 24) and 0xFF, (b ushr 24) and 0xFF)
+        val red = ch((a ushr 16) and 0xFF, (b ushr 16) and 0xFF)
+        val green = ch((a ushr 8) and 0xFF, (b ushr 8) and 0xFF)
+        val blue = ch(a and 0xFF, b and 0xFF)
+        return (alpha shl 24) or (red shl 16) or (green shl 8) or blue
     }
 
     fun withAlpha(color: Int, alpha: Int): Int = (color and 0x00FFFFFF) or (alpha.coerceIn(0, 255) shl 24)
 
     fun luminance(color: Int): Double {
         fun lin(v: Int): Double { val s = v / 255.0; return if (s <= 0.03928) s / 12.92 else Math.pow((s + 0.055) / 1.055, 2.4) }
-        return 0.2126 * lin(Color.red(color)) + 0.7152 * lin(Color.green(color)) + 0.0722 * lin(Color.blue(color))
+        return 0.2126 * lin((color ushr 16) and 0xFF) +
+            0.7152 * lin((color ushr 8) and 0xFF) +
+            0.0722 * lin(color and 0xFF)
     }
 }
 
