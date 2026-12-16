@@ -532,7 +532,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         }
         refreshKeyStatus()
         return SettingsPage(
-            host, "Dash",
+            host, "Navigation & Voice",
             listOf(
                 ui.listCard(
                     ui.row("Speed Alert", "The dash warns above this, km/h. Empty to turn off.",
