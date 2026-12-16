@@ -68,6 +68,9 @@ object NavRepository {
     @Volatile private var appInForeground: Boolean = false
     @Volatile private var inAppSessionActive: Boolean = false
     @Volatile private var inAppSessionStartedAt: Long = 0L
+    @Volatile var externalTripSeq: Long = 0L
+        private set
+    @Volatile private var externalRemovalPending: Boolean = false
     @Volatile private var externalHandoffPending: Boolean = false
     @Volatile private var externalDestinationHint: String? = null
     @Volatile private var inAppDestinationHint: String? = null
@@ -86,6 +89,8 @@ object NavRepository {
             externalOverrideActive = false
             externalDestinationHint = null
             externalHandoffPending = false
+            externalRemovalPending = false
+            externalTripSeq++
             muteActionIntent = null
             alertsActionIntent = null
             unmuteActionIntent = null
@@ -127,6 +132,12 @@ object NavRepository {
         }
     }
 
+    fun markExternalRemoved() {
+        synchronized(lock) {
+            externalRemovalPending = true
+        }
+    }
+
     /** True when an active in-app navigation session should yield to external Google Maps. */
     fun shouldYieldInAppToExternal(): Boolean =
         externalOverrideActive || (latestExternal != null && current?.fromExternalGoogleMaps == true)
@@ -138,8 +149,22 @@ object NavRepository {
             val publishCurrent: Boolean
             synchronized(lock) {
                 lastExternalUpdateAt = s.updatedAt
-                val newlyStartedExternal = latestExternal == null
+                val prevExt = latestExternal
+                val newlyStartedExternal = prevExt == null
                 val incomingHint = s.destinationHint?.trim()?.takeIf { it.isNotEmpty() }
+                val remJump = prevExt?.remainingMeters != null && s.remainingMeters != null &&
+                    kotlin.math.abs(s.remainingMeters - prevExt.remainingMeters) > 500.0
+                val hintChanged = incomingHint != null &&
+                    !incomingHint.equals(prevExt?.destinationHint, ignoreCase = true)
+                val startedNewTrip = newlyStartedExternal ||
+                    (externalRemovalPending && (remJump || hintChanged || (s.remainingMeters == null && prevExt?.remainingMeters != null)))
+                if (startedNewTrip) {
+                    externalTripSeq++
+                    if (!externalHandoffPending && incomingHint == null) {
+                        externalDestinationHint = null
+                    }
+                }
+                externalRemovalPending = false
                 if (incomingHint != null) {
                     externalDestinationHint = incomingHint
                 }
@@ -260,6 +285,8 @@ object NavRepository {
             externalOverrideActive = false
             externalHandoffPending = false
             externalDestinationHint = null
+            externalRemovalPending = false
+            externalTripSeq++
             inAppDestinationHint = null
         }
         main.post {
