@@ -52,8 +52,8 @@ class NearbySearchLogicTest {
             listOf(
                 "TCS Studio - One-Bedroom Apartment",
                 "TCS Olympus Block-A",
-                "TCS Security Block",
                 "TCS Olympus, Block-B",
+                "TCS Security Block",
             ),
             tcsMerged.map { it.title },
         )
