@@ -158,6 +158,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var routeSteps: List<RouteNavigator.RouteStep> = emptyList()
     private var routeOptions: List<ComputedRoute> = emptyList()
     private var selectedRouteIndex: Int = 0
+    /** Explicitly confirmed route; prevents automatic switching to a preloaded alternative. */
+    private var routeSelectionLocked: Boolean = false
     private var dismissedFasterAltKey: String? = null
     private var lastAltCheckAtMs: Long = 0L
     private var activeFuelPlan: RouteFuelPredictor.RouteFuelPlan? = null
@@ -1982,7 +1984,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         fun onSelectAltRoute(idx: Int) {
             host.runOnUiThread {
                 if (idx in routeOptions.indices && idx != selectedRouteIndex) {
-                    selectRouteOption(idx)
+                    confirmRouteOption(idx)
                 }
             }
         }
@@ -4762,7 +4764,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             // Instant 0-ms switch if the rider actually turned onto one of our already-loaded alternate routes!
             val rawNavPt = rawPos.toNav()
             var switchedAlt = false
-            if (routeOptions.size >= 2) {
+            if (!routeSelectionLocked && routeOptions.size >= 2) {
                 for ((idx, opt) in routeOptions.withIndex()) {
                     if (idx == selectedRouteIndex || opt.points.size < 2) continue
                     val altSnap = RouteNavigator.snapToRoute(rawNavPt, opt.points.map { it.toNav() }, maxSnapMeters = 26.0)
@@ -4845,6 +4847,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         lastProgressPoint = null
         lastJsProgressPoint = null
         selectedRouteIndex = idx
+        routeSelectionLocked = true
         dismissedFasterAltKey = null
         activeRoutePoints = chosen.points
         activeTrafficIntervals = chosen.trafficIntervals
@@ -4869,6 +4872,20 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         saveActiveNavState()
         refresh3dHud()
+    }
+
+    private fun confirmRouteOption(idx: Int) {
+        val chosen = routeOptions.getOrNull(idx) ?: return
+        val road = chosen.description.ifBlank { "Route ${idx + 1}" }
+        AlertDialog.Builder(host, host.dialogTheme)
+            .setTitle("Confirm route")
+            .setMessage("Lock $road for this trip? You can choose another route later from the route button.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Confirm route") { _, _ ->
+                selectRouteOption(idx)
+                host.toast("Route locked: $road")
+            }
+            .show()
     }
 
     private fun computeRouteTiers(): List<RouteTrafficLogic.RouteTier> {
@@ -4938,15 +4955,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 addView(ui.vstack(4, badgeRow, mainLine, roadLine), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 setOnClickListener {
                     dlg?.dismiss()
-                    AlertDialog.Builder(host, host.dialogTheme)
-                        .setTitle("Confirm route")
-                        .setMessage("Lock $road for this trip? You can choose another route later from the route button.")
-                        .setNegativeButton("Cancel", null)
-                        .setPositiveButton("Confirm route") { _, _ ->
-                            selectRouteOption(idx)
-                            host.toast("Route locked: $road")
-                        }
-                        .show()
+                    confirmRouteOption(idx)
                 }
             }
             cards += rowCard
@@ -5486,6 +5495,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         destPlaceId = null
         destQueryText = null
         destPhotoNames = emptyList()
+        routeSelectionLocked = false
         startNavWhenRouteReady = false
         inspectedPlace = null
         inspectReqGen++
@@ -5878,6 +5888,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 .put("dist", routeDistanceM ?: 0)
                 .put("dur", routeDurationSec ?: 0)
                 .put("sel", selectedRouteIndex)
+                .put("locked", routeSelectionLocked)
                 .put("routes", routesJson)
             prefs.activeNavJson = root.toString()
         } catch (_: Exception) {
@@ -5951,6 +5962,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val sel = root.optInt("sel", 0).coerceIn(0, parsedRoutes.lastIndex)
                 routeOptions = parsedRoutes
                 selectedRouteIndex = sel
+                routeSelectionLocked = root.optBoolean("locked", false)
                 val chosen = parsedRoutes[sel]
                 activeRoutePoints = chosen.points
                 activeTrafficIntervals = chosen.trafficIntervals
