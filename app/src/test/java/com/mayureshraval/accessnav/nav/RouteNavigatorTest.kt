@@ -233,6 +233,28 @@ class RouteNavigatorTest {
         assertEquals(1, state.stepIndex)
     }
 
+
+    @Test fun gpsCourseDisambiguatesCountdownAtOverlappingRouteGeometry() {
+        val west = p(19.2500, 72.9690)
+        val crossing = p(19.2500, 72.9700)
+        val east = p(19.2500, 72.9710)
+        val north = p(19.2510, 72.9700)
+        val south = p(19.2490, 72.9700)
+        val step = RouteNavigator.RouteStep(
+            "STRAIGHT", "Continue", 700, 90, west, south,
+            listOf(west, crossing, east, north, crossing, south),
+        )
+        val eastbound = RouteNavigator.evaluate(
+            listOf(step), 0, crossing, south, "End",
+            bearingDeg = 90f, speedKmh = 25,
+        )
+        val southbound = RouteNavigator.evaluate(
+            listOf(step), 0, crossing, south, "End",
+            bearingDeg = 180f, speedKmh = 25,
+        )
+        assertTrue(eastbound.metersToTurn > southbound.metersToTurn + 100.0)
+    }
+
     @Test fun formatsShortAndHourPlusDurationsCleanly() {
         assertEquals("27 min", RouteNavigator.formatDuration(27 * 60))
         assertEquals("2h", RouteNavigator.formatDuration(120 * 60))
