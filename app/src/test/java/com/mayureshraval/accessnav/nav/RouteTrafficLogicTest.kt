@@ -55,4 +55,23 @@ class RouteTrafficLogicTest {
         val decoded = RouteTrafficLogic.deserializeIntervals(encoded)
         assertEquals(original, decoded)
     }
+
+    @Test fun assignsGreenYellowRedRouteTiersBySpeedAndCost() {
+        val tiers3 = RouteTrafficLogic.assignRouteTiers(
+            costsInr = listOf(8.5, 8.4, 9.5),
+            durationSeconds = listOf(600, 660, 690),
+            distanceMeters = listOf(3600, 3600, 4000),
+        )
+        assertEquals(RouteTrafficLogic.RouteTier.GREEN, tiers3[0])
+        assertEquals(RouteTrafficLogic.RouteTier.YELLOW, tiers3[1])
+        assertEquals(RouteTrafficLogic.RouteTier.RED, tiers3[2])
+
+        val tiers2 = RouteTrafficLogic.assignRouteTiers(
+            costsInr = listOf(12.0, 9.0),
+            durationSeconds = listOf(900, 720),
+            distanceMeters = listOf(4500, 3500),
+        )
+        assertEquals(RouteTrafficLogic.RouteTier.RED, tiers2[0])
+        assertEquals(RouteTrafficLogic.RouteTier.GREEN, tiers2[1])
+    }
 }

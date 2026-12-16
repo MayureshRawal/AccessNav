@@ -116,6 +116,37 @@ object RouteTrafficLogic {
             .filter { it.isFaster }
             .minByOrNull { it.deltaSeconds }
 
+    enum class RouteTier(val code: Int, val badge: String) {
+        GREEN(0, "FASTEST & CHEAPEST"),
+        YELLOW(1, "MEDIUM"),
+        RED(2, "LONGEST"),
+    }
+
+    /**
+     * Ranks candidate routes by combined speed + fuel cost so the quickest & cheapest
+     * gets [RouteTier.GREEN], middle gets [RouteTier.YELLOW], and longest gets [RouteTier.RED].
+     */
+    fun assignRouteTiers(
+        costsInr: List<Double>,
+        durationSeconds: List<Int>,
+        distanceMeters: List<Int>,
+    ): List<RouteTier> {
+        val n = minOf(costsInr.size, minOf(durationSeconds.size, distanceMeters.size))
+        if (n <= 0) return emptyList()
+        if (n == 1) return listOf(RouteTier.GREEN)
+        val ranked = (0 until n).sortedWith(
+            compareBy<Int>(
+                { durationSeconds[it] + costsInr[it] * 12.0 + distanceMeters[it] * 0.012 },
+                { costsInr[it] },
+                { distanceMeters[it] },
+            ),
+        )
+        val tiers = Array(n) { RouteTier.YELLOW }
+        tiers[ranked.first()] = RouteTier.GREEN
+        tiers[ranked.last()] = RouteTier.RED
+        return tiers.toList()
+    }
+
     fun serializeIntervals(intervals: List<TrafficInterval>): String =
         intervals.joinToString(";") { "${it.startIdx}:${it.endIdx}:${it.speed.name}" }
 

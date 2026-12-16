@@ -66,6 +66,7 @@ import com.mayureshraval.accessnav.protocol.SuzukiFrames
 import com.mayureshraval.accessnav.service.DashService
 import com.mayureshraval.accessnav.trips.Parking
 import com.mayureshraval.accessnav.util.ApiKeyPool
+import com.mayureshraval.accessnav.util.AppLog
 import com.mayureshraval.accessnav.util.Prefs
 import org.json.JSONArray
 import org.json.JSONObject
@@ -305,7 +306,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val minFuelBarsRow: LinearLayout
 
     // 3D API Map HUD widgets
+    private val navTopWrap: LinearLayout
     private val navBannerCard: LinearLayout
+    private val navThenPill: LinearLayout
     private val fasterAltBanner: LinearLayout
     private val fasterAltText: TextView
     private val fasterAltSwitchBtn: TextView
@@ -341,6 +344,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val layerTrafficPill: TextView
     private val layerTiltPill: TextView
     private val musicCircleBtn: FrameLayout
+    private val navSpeedNum: TextView
+    private val navSpeedBubble: LinearLayout
     private val recenterPill: TextView
     private val externalMapsBtn: TextView
     private val modeTabBar: TravelModeTabBar
@@ -359,6 +364,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val metaText: TextView
     private val speedChip: TextView
     private val fixKeyBtn: TextView
+    private val navCloseLeftBtn: TextView
     private val clearBtn: TextView
     private val dashNavBtn: TextView
 
@@ -672,36 +678,52 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         )
 
         // ---- Prepare 3D Vector Map HUD widgets (WebView created lazily on API_3D!) ----
-        navStatusBadge = ui.text("NAVIGATING · 2-WHEELER", 10f, 0xFFB8F5DB.toInt(), Ui.Weight.BOLD).apply {
+        navStatusBadge = ui.text("REROUTING", 10f, 0xFFFFE08A.toInt(), Ui.Weight.BOLD).apply {
             background = ui.rounded(0x33FFFFFF, 8)
             setPadding(ui.dp(8), ui.dp(2), ui.dp(8), ui.dp(2))
+            visibility = View.GONE
         }
         navDistText = TextView(ui.ctx).apply {
             typeface = DashFonts.numbers
-            textSize = 26f
+            textSize = 28f
             setTextColor(0xFFFFFFFF.toInt())
         }
-        navInstrText = ui.text("", 15f, 0xFFFFFFFF.toInt(), Ui.Weight.BOLD).apply {
+        navInstrText = ui.text("", 15.5f, 0xFFFFFFFF.toInt(), Ui.Weight.BOLD).apply {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
         }
-        navThenText = ui.text("", 12f, 0xFFD2F5E6.toInt()).apply {
+        navThenText = ui.text("", 12.5f, 0xFFE6F4EA.toInt(), Ui.Weight.BOLD).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+        }
+        navThenPill = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = ui.rounded(0xF5094C21.toInt(), 12, 0xFF1E8E49.toInt())
+            elevation = ui.dp(4).toFloat()
+            setPadding(ui.dp(12), ui.dp(6), ui.dp(14), ui.dp(6))
             visibility = View.GONE
+            addView(navThenText)
         }
         navBannerCard = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = ui.rounded(0xF50B5D42.toInt(), 20, 0xFF34D399.toInt())
+            background = ui.rounded(0xF70D652D.toInt(), 18, 0xFF229954.toInt())
             elevation = ui.dp(6).toFloat()
-            setPadding(ui.dp(12), ui.dp(12), ui.dp(14), ui.dp(12))
-            visibility = View.GONE
-            addView(navTurnRing, LinearLayout.LayoutParams(ui.dp(66), ui.dp(66)).apply { marginEnd = ui.dp(12) })
+            setPadding(ui.dp(12), ui.dp(11), ui.dp(14), ui.dp(11))
+            addView(navTurnRing, LinearLayout.LayoutParams(ui.dp(60), ui.dp(60)).apply { marginEnd = ui.dp(12) })
             addView(
-                ui.vstack(3, navStatusBadge, navDistText, navInstrText, navThenText),
+                ui.vstack(2, navStatusBadge, navDistText, navInstrText),
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
             )
+        }
+        navTopWrap = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            addView(navBannerCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(navThenPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ui.dp(4)
+            })
             addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
                 if (visibility == View.VISIBLE && (navActive || externalNavSnap != null)) {
                     rightControlsCol.post {
@@ -1108,7 +1130,23 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             addView(musicCircleBtn, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)))
         }
 
-        // Bottom-left Re-centre pill shown when panned away from scooter
+        // Bottom-left speedometer circle (visible during active nav) + Re-centre pill
+        navSpeedNum = TextView(ui.ctx).apply {
+            typeface = DashFonts.numbers
+            textSize = 17f
+            setTextColor(Palette.TEXT)
+            gravity = Gravity.CENTER
+            text = "--"
+        }
+        navSpeedBubble = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = ui.rounded(withAlpha(Palette.SHEET, 0xF5), 27, Palette.BORDER)
+            elevation = ui.dp(5).toFloat()
+            visibility = View.GONE
+            addView(navSpeedNum)
+            addView(ui.text("km/h", 9f, Palette.MUTED, Ui.Weight.BOLD).apply { gravity = Gravity.CENTER })
+        }
         recenterPill = ui.text("⌖ Re-centre", 12f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
             gravity = Gravity.CENTER
             isSingleLine = true
@@ -1121,8 +1159,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             visibility = View.GONE
             setOnClickListener { centerOnScooter() }
         }
-        val recenterRow = FrameLayout(ui.ctx).apply {
-            addView(recenterPill, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.START))
+        val recenterRow = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(navSpeedBubble, LinearLayout.LayoutParams(ui.dp(54), ui.dp(54)).apply { marginEnd = ui.dp(8) })
+            addView(recenterPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
 
         externalMapsBtn = compactPill("📍 Open Maps ↗") { openExternalTurnByTurn() }
@@ -1175,6 +1216,17 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             visibility = View.GONE
             setOnClickListener { askApiKeyDialog() }
         }
+        navCloseLeftBtn = ui.text("✕", 16f, Palette.TEXT, Ui.Weight.BOLD).apply {
+            gravity = Gravity.CENTER
+            isSingleLine = true
+            maxLines = 1
+            contentDescription = "Exit navigation"
+            background = ui.pressable(Palette.INSET, 21, Palette.BORDER)
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            setOnClickListener { onClearOrStopTapped() }
+        }
         clearBtn = ui.text("✕", 14f, Palette.TEXT, Ui.Weight.BOLD).apply {
             gravity = Gravity.CENTER
             isSingleLine = true
@@ -1225,7 +1277,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = ui.dp(46)
-            addView(destThumbView, LinearLayout.LayoutParams(ui.dp(52), ui.dp(52)).apply {
+            addView(navCloseLeftBtn, LinearLayout.LayoutParams(ui.dp(42), ui.dp(42)).apply {
+                marginEnd = ui.dp(10)
+            })
+            addView(destThumbView, LinearLayout.LayoutParams(ui.dp(56), ui.dp(56)).apply {
                 marginEnd = ui.dp(10)
             })
             addView(peekSummaryBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -1307,7 +1362,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         topStack = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(ui.dp(12), ui.dp(12), ui.dp(12), 0)
-            addView(navBannerCard)
+            addView(navTopWrap)
             addView(fasterAltBanner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = ui.dp(6)
             })
@@ -1876,6 +1931,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             }
             return l1 to l2
         }
+        val tiers = computeRouteTiers()
+        val activeTier = tiers.getOrElse(chosenIndex) { RouteTrafficLogic.RouteTier.GREEN }
         val activeLabelObj = JSONObject()
         if (points.size >= 2 && activeDurS > 0) {
             val midPt = points[(points.size * 0.44).toInt().coerceIn(0, points.lastIndex)]
@@ -1885,6 +1942,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 .put("lng", midPt.longitude)
                 .put("l1", l1)
                 .put("l2", l2)
+                .put("tier", activeTier.code)
         }
         val altsArr = JSONArray()
         alts.forEachIndexed { idx, r ->
@@ -1896,6 +1954,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val ratio = (0.58 + (idx % 3) * 0.11).coerceAtMost(0.78)
                 val altMid = r.points[(r.points.size * ratio).toInt().coerceIn(0, r.points.lastIndex)]
                 val (a1, a2) = formatRouteBubble(r.distanceMeters, r.durationSeconds, r.trafficIntervals, r.points.size)
+                val altTier = tiers.getOrElse(idx) { RouteTrafficLogic.RouteTier.YELLOW }
                 altsArr.put(
                     JSONObject()
                         .put("idx", idx)
@@ -1903,7 +1962,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                         .put("midLat", altMid.latitude)
                         .put("midLng", altMid.longitude)
                         .put("l1", a1)
-                        .put("l2", a2),
+                        .put("l2", a2)
+                        .put("tier", altTier.code),
                 )
             }
         }
@@ -3794,7 +3854,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         queryText: String? = null,
         photoName: String? = null,
     ) {
-        val samePlace = placeId != null && placeId == destPlaceId
+        val samePlace = (placeId != null && placeId == destPlaceId) ||
+            (destPos != null && abs(destPos!!.latitude - target.latitude) < 1e-4 && abs(destPos!!.longitude - target.longitude) < 1e-4 && label == destLabel)
         searchEditingWhileLocked = false
         lastProgressSegIdx = -1
         lastProgressPoint = null
@@ -3804,7 +3865,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         destPlaceId = placeId
         destQueryText = queryText
         destPhotoName = photoName ?: if (samePlace) destPhotoName else null
-        refreshDestPhoto(placeId, destPhotoName)
+        refreshDestPhoto(target, placeId, destPhotoName, label)
         if (!keepNavState && externalNavSnap == null) {
             lastAutoSyncedHint = null
         }
@@ -4139,6 +4200,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         refresh3dHud()
     }
 
+    private fun computeRouteTiers(): List<RouteTrafficLogic.RouteTier> {
+        if (routeOptions.isEmpty()) return emptyList()
+        val costs = routeOptions.map { r ->
+            RouteFuelPredictor.estimateE20Cost(r.distanceMeters, r.durationSeconds, r.trafficIntervals, r.points.size).expectedCostInr
+        }
+        val durs = routeOptions.map { it.durationSeconds }
+        val dists = routeOptions.map { it.distanceMeters }
+        return RouteTrafficLogic.assignRouteTiers(costs, durs, dists)
+    }
+
     private fun showRouteOptionsDialog() {
         if (routeOptions.size < 2) {
             host.toast("Only one route available")
@@ -4146,38 +4217,116 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         val is24 = DateFormat.is24HourFormat(host)
         val clockFmt = DateTimeFormatter.ofPattern(if (is24) "HH:mm" else "h:mm a", Locale.US)
-        val items = routeOptions.mapIndexed { idx, r ->
+        val tiers = computeRouteTiers()
+        val cards = ArrayList<View>(routeOptions.size + 1)
+        cards += ui.vstack(
+            2,
+            ui.text("Choose Route (${routeOptions.size})", 18f, Palette.TEXT, Ui.Weight.BOLD),
+            ui.text("Green: fastest & cheapest · Yellow: medium · Red: longest", 12f, Palette.MUTED),
+        )
+        var dlg: android.app.Dialog? = null
+        routeOptions.forEachIndexed { idx, r ->
+            val tier = tiers.getOrElse(idx) { RouteTrafficLogic.RouteTier.YELLOW }
+            val selected = idx == selectedRouteIndex
+            val (accentCol, softBg, borderCol) = when (tier) {
+                RouteTrafficLogic.RouteTier.GREEN -> Triple(0xFF4ADE80.toInt(), 0x2416A34A, 0xFF22C55E.toInt())
+                RouteTrafficLogic.RouteTier.YELLOW -> Triple(0xFFFACC15.toInt(), 0x24CA8A04, 0xFFEAB308.toInt())
+                RouteTrafficLogic.RouteTier.RED -> Triple(0xFFF87171.toInt(), 0x24DC2626, 0xFFEF4444.toInt())
+            }
             val min = (r.durationSeconds / 60).coerceAtLeast(1)
             val road = r.description.ifBlank { "Route ${idx + 1}" }
-            val cost = RouteFuelPredictor.estimateE20Cost(r.distanceMeters, r.durationSeconds, r.trafficIntervals, r.points.size)
-            val costTag = if (prefs.travelMode == Prefs.TRAVEL_WALK) "" else " · ${RouteFuelPredictor.formatCostRupees(cost.expectedCostInr)} E20"
             val etaStr = LocalTime.now().plusSeconds(r.durationSeconds.toLong()).format(clockFmt)
-            val mark = if (idx == selectedRouteIndex) "✓ " else ""
-            "$mark$min min · ${formatDist(r.distanceMeters.toDouble())}$costTag · via $road (ETA $etaStr)"
-        }.toTypedArray()
-        AlertDialog.Builder(host, host.dialogTheme)
-            .setTitle("Choose Route (${routeOptions.size})")
-            .setItems(items) { _, which -> selectRouteOption(which) }
-            .setNegativeButton("Close", null)
-            .show()
+            val cost = RouteFuelPredictor.estimateE20Cost(r.distanceMeters, r.durationSeconds, r.trafficIntervals, r.points.size)
+            val costStr = if (prefs.travelMode == Prefs.TRAVEL_WALK) "" else " · ${RouteFuelPredictor.formatCostRupees(cost.expectedCostInr)} E20"
+
+            val tierPill = ui.text(tier.badge, 10f, accentCol, Ui.Weight.BOLD).apply {
+                background = ui.rounded(softBg, 8, withAlpha(borderCol, 0x88))
+                setPadding(ui.dp(8), ui.dp(3), ui.dp(8), ui.dp(3))
+            }
+            val activePill = if (selected) {
+                ui.text("✓ ACTIVE", 10f, Palette.ON_ACCENT, Ui.Weight.BOLD).apply {
+                    background = ui.accentGradient(8)
+                    setPadding(ui.dp(8), ui.dp(3), ui.dp(8), ui.dp(3))
+                }
+            } else null
+
+            val badgeRow = LinearLayout(ui.ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(tierPill)
+                if (activePill != null) {
+                    addView(activePill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(6) })
+                }
+                addView(ui.spring())
+                addView(ui.text("ETA $etaStr", 12f, Palette.TEXT_SOFT, Ui.Weight.BOLD))
+            }
+            val mainLine = ui.text("$min min · ${formatDist(r.distanceMeters.toDouble())}$costStr", 16f, if (selected) accentCol else Palette.TEXT, Ui.Weight.BOLD)
+            val roadLine = ui.text("via $road", 12.5f, Palette.MUTED).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            val bar = View(ui.ctx).apply {
+                background = ui.rounded(borderCol, 3)
+            }
+            val rowCard = LinearLayout(ui.ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = ui.pressable(
+                    if (selected) softBg else Palette.INSET,
+                    16,
+                    if (selected) borderCol else withAlpha(borderCol, 0x77),
+                )
+                setPadding(ui.dp(10), ui.dp(12), ui.dp(12), ui.dp(12))
+                isClickable = true
+                isFocusable = true
+                addView(bar, LinearLayout.LayoutParams(ui.dp(4), ui.dp(52)).apply { marginEnd = ui.dp(12) })
+                addView(ui.vstack(4, badgeRow, mainLine, roadLine), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                setOnClickListener {
+                    dlg?.dismiss()
+                    selectRouteOption(idx)
+                }
+            }
+            cards += rowCard
+        }
+        dlg = ui.sheet(*cards.toTypedArray())
     }
 
-    private fun refreshDestPhoto(placeId: String?, explicitPhotoName: String?) {
+    private fun coordPhotoKey(target: GeoPoint?, label: String?): String? {
+        if (target == null) return null
+        val lbl = label?.trim().orEmpty()
+        if (lbl.isBlank() || lbl.equals("Pinned Destination", ignoreCase = true) || lbl.startsWith("🅿️")) return null
+        return String.format(Locale.US, "%.4f,%.4f:%s", target.latitude, target.longitude, lbl)
+    }
+
+    private fun refreshDestPhoto(target: GeoPoint, placeId: String?, explicitPhotoName: String?, label: String?) {
         val gen = ++photoFetchGen
-        val cacheKey = explicitPhotoName ?: placeId
-        val cached = cacheKey?.let { placePhotoCache[it] }
+        val coordKey = coordPhotoKey(target, label)
+        val cacheKey = explicitPhotoName ?: placeId ?: coordKey
+        val cached = cacheKey?.let { placePhotoCache[it] } ?: coordKey?.let { placePhotoCache[it] }
         if (cached != null) {
             applyDestPhotoBitmap(cached)
             return
         }
         destThumbView.visibility = View.GONE
         destBannerPhotoView.visibility = View.GONE
-        if (!hasApiKey || (explicitPhotoName.isNullOrBlank() && placeId.isNullOrBlank())) return
+        if (!hasApiKey) return
         if (prefs.isMapsManualLimitReached() || prefs.allMapsKeysExhaustedToday()) return
+        val hasNamedFallback = !label.isNullOrBlank() &&
+            !label.equals("Pinned Destination", ignoreCase = true) &&
+            !label.startsWith("🅿️")
+        if (explicitPhotoName.isNullOrBlank() && placeId.isNullOrBlank() && !hasNamedFallback) return
         Thread {
             val resolvedPhotoName = explicitPhotoName?.takeIf { it.isNotBlank() }
                 ?: placeId?.let { resolvePlaceDetails(it)?.photoName }
-                ?: return@Thread
+                ?: if (hasNamedFallback) {
+                    fetchPlacesTextSearch(label!!, target, apiKey).firstOrNull { !it.photoName.isNullOrBlank() }?.photoName
+                } else {
+                    null
+                }
+            if (resolvedPhotoName.isNullOrBlank()) {
+                AppLog.d("Maps", "No Google Places photo found for \"$label\"")
+                return@Thread
+            }
             val bmp = placePhotoCache[resolvedPhotoName] ?: fetchPlacePhotoBitmap(resolvedPhotoName) ?: return@Thread
             host.runOnUiThread {
                 if (gen != photoFetchGen || destPos == null) return@runOnUiThread
@@ -4186,6 +4335,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     if (placePhotoCache.size > 12) placePhotoCache.clear()
                     placePhotoCache[resolvedPhotoName] = bmp
                     if (!placeId.isNullOrBlank()) placePhotoCache[placeId] = bmp
+                    if (!coordKey.isNullOrBlank()) placePhotoCache[coordKey] = bmp
                 }
                 applyDestPhotoBitmap(bmp)
             }
@@ -4193,7 +4343,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun applyDestPhotoBitmap(bmp: Bitmap?) {
-        val show = bmp != null && destPos != null && externalNavSnap == null
+        val ext = if (!navActive) externalNavSnap else null
+        val isNav = (navActive && destPos != null) || ext != null
+        val show = bmp != null && destPos != null && ext == null
         if (!show) {
             destThumbView.visibility = View.GONE
             destBannerPhotoView.visibility = View.GONE
@@ -4201,7 +4353,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         destThumbView.setImageBitmap(bmp)
         destBannerPhotoView.setImageBitmap(bmp)
-        destThumbView.visibility = View.VISIBLE
+        // Prominent square thumbnail in route overview; tucked inside expanded drawer during active nav
+        destThumbView.visibility = if (!isNav) View.VISIBLE else View.GONE
         destBannerPhotoView.visibility = View.VISIBLE
     }
 
@@ -4211,24 +4364,42 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         for (attempt in 0 until maxAttempts) {
             if (curKey.isEmpty()) return null
             try {
-                val url = URL("https://places.googleapis.com/v1/$photoName/media?maxWidthPx=480&key=$curKey")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
+                // skipHttpRedirect=true returns clean JSON { "photoUri": "https://lh3.googleusercontent.com/..." }
+                val metaUrl = URL("https://places.googleapis.com/v1/$photoName/media?maxWidthPx=480&skipHttpRedirect=true&key=$curKey")
+                val conn = (metaUrl.openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     instanceFollowRedirects = true
                     connectTimeout = 5_000
                     readTimeout = 5_000
+                    setRequestProperty("X-Goog-Api-Key", curKey)
                 }
                 val code = conn.responseCode
                 if (code !in 200..299) {
                     val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
+                    AppLog.d("Maps", "Place photo meta HTTP $code: ${err?.take(120)}")
                     if (ApiKeyPool.isRateLimitOrQuotaError(code, err)) {
                         curKey = rotateKeyAndNotify(curKey, "Place Photo HTTP $code") ?: return null
                         continue
                     }
                     return null
                 }
-                return conn.inputStream.use { BitmapFactory.decodeStream(it) }
-            } catch (_: Exception) {
+                val ct = conn.contentType.orEmpty().lowercase(Locale.US)
+                if (ct.startsWith("image/")) {
+                    return conn.inputStream.use { BitmapFactory.decodeStream(it) }
+                }
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val photoUri = JSONObject(body).optString("photoUri").trim()
+                if (photoUri.isBlank()) return null
+                val imgConn = (URL(photoUri).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = true
+                    connectTimeout = 6_000
+                    readTimeout = 6_000
+                }
+                if (imgConn.responseCode !in 200..299) return null
+                return imgConn.inputStream.use { BitmapFactory.decodeStream(it) }
+            } catch (e: Exception) {
+                AppLog.d("Maps", "Place photo fetch error: ${e.message}")
                 return null
             }
         }
@@ -4349,8 +4520,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             0
         }
         val targetMargin = if (isNav) {
-            val bannerBottom = if (navBannerCard.visibility == View.VISIBLE && navBannerCard.height > 0) {
-                topStack.paddingTop + navBannerCard.height + extraAlt + extraFuel + ui.dp(12)
+            val bannerBottom = if (navTopWrap.visibility == View.VISIBLE && navTopWrap.height > 0) {
+                topStack.paddingTop + navTopWrap.height + extraAlt + extraFuel + ui.dp(10)
             } else {
                 ui.dp(172) + extraAlt + extraFuel
             }
@@ -4382,20 +4553,21 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val clockFmt = DateTimeFormatter.ofPattern(if (is24) "HH:mm" else "h:mm a", Locale.US)
 
         fixKeyBtn.visibility = if (mapAuthError) View.VISIBLE else View.GONE
-        clearBtn.visibility = if (dest != null || navActive || ext != null) View.VISIBLE else View.GONE
+        navCloseLeftBtn.visibility = if (isNav) View.VISIBLE else View.GONE
+        clearBtn.visibility = if (!isNav && dest != null) View.VISIBLE else View.GONE
+        modeTabBar.visibility = if (isNav) View.GONE else View.VISIBLE
+        navSpeedBubble.visibility = if (isNav) View.VISIBLE else View.GONE
+        navSpeedNum.text = if (liveSpeed > 0) liveSpeed.toString() else "--"
         externalMapsBtn.visibility = if (ext != null) View.GONE else View.VISIBLE
         listenerBanner.visibility = if (host.hasListenerAccess()) View.GONE else View.VISIBLE
         updateSearchBarsState()
         val tMode = prefs.travelMode
-        val modeIcon = travelModeIcon(tMode)
-        val modeBadge = travelModeBadge(tMode)
-        val modeUpper = travelModeShortLabel(tMode).uppercase(Locale.US)
 
         if (isNav) {
             searchBar.visibility = View.GONE
             pinBanner.visibility = View.GONE
             suggestionsCard.visibility = View.GONE
-            navBannerCard.visibility = View.VISIBLE
+            navTopWrap.visibility = View.VISIBLE
             if (navActive) {
                 val g = lastGuidance
                 if (g != null) {
@@ -4403,17 +4575,17 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     navDistText.text = formatDist(g.metersToTurn)
                     navInstrText.text = g.instruction
                     if (g.offRoute) {
-                        navStatusBadge.text = "REROUTING · $modeIcon $modeUpper"
+                        navStatusBadge.text = "REROUTING"
                         navStatusBadge.setTextColor(0xFFFFE08A.toInt())
+                        navStatusBadge.visibility = View.VISIBLE
                     } else {
-                        navStatusBadge.text = if (DashService.liveBike != null) "$modeIcon DASH LIVE" else "NAVIGATING · $modeIcon $modeUpper"
-                        navStatusBadge.setTextColor(0xFFB8F5DB.toInt())
+                        navStatusBadge.visibility = View.GONE
                     }
                     if (!g.nextInstruction.isNullOrBlank()) {
-                        navThenText.text = "Then: ${g.nextInstruction}"
-                        navThenText.visibility = View.VISIBLE
+                        navThenText.text = "Then · ${g.nextInstruction}"
+                        navThenPill.visibility = View.VISIBLE
                     } else {
-                        navThenText.visibility = View.GONE
+                        navThenPill.visibility = View.GONE
                     }
                 }
             } else if (ext != null) {
@@ -4424,23 +4596,25 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     ?: ext.destinationHint
                     ?: "Follow Google Maps route"
                 val rerouting = ext.status == SuzukiFrames.NavStatus.REROUTING
-                navStatusBadge.text = if (rerouting) "REROUTING · GOOGLE MAPS" else "SYNCED · GOOGLE MAPS"
+                navStatusBadge.text = if (rerouting) "REROUTING · GOOGLE MAPS" else "GOOGLE MAPS"
                 navStatusBadge.setTextColor(if (rerouting) 0xFFFFE08A.toInt() else 0xFFB8F5DB.toInt())
+                navStatusBadge.visibility = View.VISIBLE
                 val hint = ext.destinationHint
                 val subTarget = when {
-                    !hint.isNullOrBlank() -> "To: $hint"
-                    !ext.roadHint.isNullOrBlank() -> "Towards ${ext.roadHint}"
+                    !hint.isNullOrBlank() -> "To · $hint"
+                    !ext.roadHint.isNullOrBlank() -> "Then · ${ext.roadHint}"
                     else -> null
                 }
                 if (subTarget != null && navInstrText.text?.toString()?.contains(hint ?: ext.roadHint ?: "", ignoreCase = true) != true) {
                     navThenText.text = subTarget
-                    navThenText.visibility = View.VISIBLE
+                    navThenPill.visibility = View.VISIBLE
                 } else {
-                    navThenText.visibility = View.GONE
+                    navThenPill.visibility = View.GONE
                 }
             }
         } else {
-            navBannerCard.visibility = View.GONE
+            navTopWrap.visibility = View.GONE
+            navThenPill.visibility = View.GONE
             fasterAltBanner.visibility = View.GONE
             searchBar.visibility = View.VISIBLE
         }
@@ -4459,20 +4633,27 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             applyDestPhotoBitmap(null)
             val etaClock = ext.eta?.format(clockFmt)
             val hint = ext.destinationHint ?: destLabel ?: ext.roadHint
-            val etaLine = formatCompactEtaLine(ext.remainingSeconds, ext.remainingMeters, etaClock)
-            etaTitle.text = etaLine ?: hint ?: "Google Maps Active"
-            peekSubText.text = listOfNotNull(
+            val minOnly = ext.remainingSeconds?.let { "${(it / 60).coerceAtLeast(1)} min" }
+            etaTitle.text = minOnly ?: hint ?: "Google Maps Active"
+            etaTitle.setTextColor(0xFF4ADE80.toInt())
+            etaTitle.textSize = 19f
+            val distClock = listOfNotNull(
+                ext.remainingMeters?.let { formatDist(it) },
+                etaClock,
                 hint,
-                if (sheetExpanded) "Google Maps · $liveSpeed km/h" else "Google Maps · Tap or swipe up",
             ).joinToString(" · ")
+            peekSubText.text = distClock.ifBlank { "Google Maps · Tap to expand" }
             metaText.text = listOfNotNull(hint, "Synced live with Google Maps navigation").joinToString(" · ")
-            dashNavBtn.text = "📍 Open Maps"
-            dashNavBtn.background = ui.accentPressable(14)
-            dashNavBtn.setTextColor(Palette.ON_ACCENT)
+            dashNavBtn.visibility = View.VISIBLE
+            dashNavBtn.text = "Maps ↗"
+            dashNavBtn.background = ui.pressable(Palette.INSET, 14, Palette.BORDER)
+            dashNavBtn.setTextColor(Palette.TEXT)
             return
         }
         if (dest == null) {
             applyDestPhotoBitmap(null)
+            etaTitle.setTextColor(Palette.TEXT)
+            etaTitle.textSize = 16f
             etaTitle.text = if (mapAuthError) "Maps API Key Error" else (note ?: Parking.get(host)?.place?.let { "Near $it" } ?: "Ready (${travelModeShortLabel(tMode)})")
             peekSubText.text = if (mapAuthError) {
                 "Swipe up or tap to edit API key"
@@ -4488,15 +4669,37 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     "GPS ${String.format(Locale.US, "%.4f, %.4f", it.latitude, it.longitude)} · Search or tap 📍 Pin"
                 } ?: "Waiting for GPS fix · Search or tap 📍 Pin"
             }
+            dashNavBtn.visibility = View.VISIBLE
             dashNavBtn.text = "Open Maps"
             dashNavBtn.background = ui.accentPressable(14)
             dashNavBtn.setTextColor(Palette.ON_ACCENT)
             return
         }
-        val cachedPhoto = (destPhotoName?.let { placePhotoCache[it] }) ?: (destPlaceId?.let { placePhotoCache[it] })
+        val coordKey = coordPhotoKey(dest, destLabel)
+        val cachedPhoto = (destPhotoName?.let { placePhotoCache[it] })
+            ?: (destPlaceId?.let { placePhotoCache[it] })
+            ?: (coordKey?.let { placePhotoCache[it] })
         applyDestPhotoBitmap(cachedPhoto)
         val secs = routeDurationSec
         val dist = routeDistanceM
+        if (navActive && secs != null && dist != null) {
+            val mins = (secs / 60).coerceAtLeast(1)
+            val etaClock = LocalTime.now().plusSeconds(secs.toLong()).format(clockFmt)
+            val costTag = if (tMode == Prefs.TRAVEL_WALK) null else {
+                val est = RouteFuelPredictor.estimateE20Cost(dist, secs, activeTrafficIntervals, activeRoutePoints.size)
+                RouteFuelPredictor.formatCostRupees(est.expectedCostInr)
+            }
+            etaTitle.text = "$mins min"
+            etaTitle.setTextColor(0xFF4ADE80.toInt())
+            etaTitle.textSize = 19f
+            peekSubText.text = listOfNotNull(formatDist(dist.toDouble()), etaClock, costTag).joinToString(" · ")
+            metaText.text = listOfNotNull(destLabel, note ?: "Turn-by-turn synced to Access 125 dash").joinToString(" · ")
+            dashNavBtn.visibility = View.GONE
+            return
+        }
+        etaTitle.setTextColor(Palette.TEXT)
+        etaTitle.textSize = 16f
+        dashNavBtn.visibility = View.VISIBLE
         if (note != null && secs == null) {
             etaTitle.text = destLabel ?: "Routing…"
             peekSubText.text = note
@@ -4504,25 +4707,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         } else if (secs != null && dist != null) {
             val etaClock = LocalTime.now().plusSeconds(secs.toLong()).format(clockFmt)
             etaTitle.text = formatCompactEtaLine(secs, dist.toDouble(), etaClock) ?: (destLabel ?: "Route")
-            peekSubText.text = listOfNotNull(
-                destLabel,
-                if (navActive) "$liveSpeed km/h" else (note ?: "Tap Start Nav"),
-            ).joinToString(" · ")
+            peekSubText.text = listOfNotNull(destLabel, note ?: "Tap Start Nav").joinToString(" · ")
             metaText.text = listOfNotNull(destLabel, note ?: "Turn-by-turn synced to Access 125 dash").joinToString(" · ")
         } else {
             etaTitle.text = destLabel ?: "Destination"
             peekSubText.text = "Tap Start Nav to ride"
             metaText.text = "Tap Start Nav for turn-by-turn inside app & on dash"
         }
-        if (navActive) {
-            dashNavBtn.text = "End Nav"
-            dashNavBtn.background = ui.pressable(Palette.DANGER_BG, 14, Palette.DANGER)
-            dashNavBtn.setTextColor(Palette.DANGER)
-        } else {
-            dashNavBtn.text = "Start Nav"
-            dashNavBtn.background = ui.accentPressable(14)
-            dashNavBtn.setTextColor(Palette.ON_ACCENT)
-        }
+        dashNavBtn.text = "Start Nav"
+        dashNavBtn.background = ui.accentPressable(14)
+        dashNavBtn.setTextColor(Palette.ON_ACCENT)
     }
 
     private fun openExternalTurnByTurn() {
@@ -4879,7 +5073,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             else -> "Finish: $endB▮"
         }
         minFuelSummaryText.text = "⛽ E20 $costBand ($litresStr) · $finishMinStr"
-        fuelSummaryBox.visibility = View.VISIBLE
+        val isNavNow = (navActive && destPos != null) || (!navActive && externalNavSnap != null)
+        fuelSummaryBox.visibility = if (!isNavNow || sheetExpanded) View.VISIBLE else View.GONE
         minFuelCard.visibility = View.VISIBLE
 
         fun populateChips(container: LinearLayout) {
@@ -5396,32 +5591,49 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     .replace(/"/g, '&quot;');
                 }
 
-                function routeBubbleSvg(l1, l2, isSelected, w) {
-                  const bg = isSelected ? '#1D4ED8' : '#1E293B';
-                  const stroke = isSelected ? '#93C5FD' : '#64748B';
-                  const subColor = isSelected ? '#DBEAFE' : '#CBD5E1';
-                  const cx = w / 2;
+                function routeBubbleSvg(l1, l2, isSelected, tier, w) {
+                  let bg, stroke, dot, subColor;
+                  if (tier === 0) {
+                    bg = isSelected ? '#14532D' : '#0F2E1D';
+                    stroke = isSelected ? '#4ADE80' : '#22C55E';
+                    dot = '#4ADE80';
+                    subColor = '#DCFCE7';
+                  } else if (tier === 2) {
+                    bg = isSelected ? '#450A0A' : '#2A0A0A';
+                    stroke = isSelected ? '#F87171' : '#EF4444';
+                    dot = '#F87171';
+                    subColor = '#FECACA';
+                  } else {
+                    bg = isSelected ? '#422006' : '#291504';
+                    stroke = isSelected ? '#FACC15' : '#EAB308';
+                    dot = '#FACC15';
+                    subColor = '#FEF08A';
+                  }
+                  const sw = isSelected ? '2.2' : '1.4';
+                  const op = isSelected ? '0.98' : '0.90';
+                  const cx = w / 2 + 4;
                   const svg =
                     '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="42" viewBox="0 0 ' + w + ' 42">' +
-                    '<rect x="1" y="1" width="' + (w - 2) + '" height="34" rx="10" fill="' + bg + '" fill-opacity="0.96" stroke="' + stroke + '" stroke-width="1.6"/>' +
+                    '<rect x="1" y="1" width="' + (w - 2) + '" height="34" rx="10" fill="' + bg + '" fill-opacity="' + op + '" stroke="' + stroke + '" stroke-width="' + sw + '"/>' +
+                    '<circle cx="11" cy="18" r="4" fill="' + dot + '"/>' +
                     '<text x="' + cx + '" y="14.5" text-anchor="middle" font-family="sans-serif" font-size="10.5" font-weight="700" fill="#FFFFFF">' + escXml(l1) + '</text>' +
                     '<text x="' + cx + '" y="27.5" text-anchor="middle" font-family="sans-serif" font-size="9.5" font-weight="600" fill="' + subColor + '">' + escXml(l2) + '</text>' +
-                    '<polygon points="' + (cx - 5) + ',35 ' + (cx + 5) + ',35 ' + cx + ',41" fill="' + stroke + '"/>' +
+                    '<polygon points="' + ((w / 2) - 5) + ',35 ' + ((w / 2) + 5) + ',35 ' + (w / 2) + ',41" fill="' + stroke + '"/>' +
                     '</svg>';
                   return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg);
                 }
 
-                function addRouteBubble(lat, lng, l1, l2, isSelected, altIdx) {
+                function addRouteBubble(lat, lng, l1, l2, isSelected, altIdx, tier) {
                   if (!map || lat == null || lng == null || !l1) return;
                   const maxLen = Math.max((l1 || '').length, (l2 || '').length);
-                  const w = Math.max(118, Math.min(200, Math.round(maxLen * 6.5 + 22)));
+                  const w = Math.max(126, Math.min(208, Math.round(maxLen * 6.5 + 30)));
                   const m = new google.maps.Marker({
                     position: { lat: lat, lng: lng },
                     map: map,
                     zIndex: isSelected ? 42 : 40,
                     clickable: altIdx >= 0,
                     icon: {
-                      url: routeBubbleSvg(l1, l2 || '', isSelected, w),
+                      url: routeBubbleSvg(l1, l2 || '', isSelected, (typeof tier === 'number') ? tier : (isSelected ? 0 : 1), w),
                       scaledSize: new google.maps.Size(w, 42),
                       anchor: new google.maps.Point(w / 2, 41)
                     }
@@ -5517,13 +5729,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       altCore.addListener('click', handler);
                       altLines.push(altCasing, altCore);
                       if (alt.l1 && alt.midLat != null && alt.midLng != null) {
-                        addRouteBubble(alt.midLat, alt.midLng, alt.l1, alt.l2, false, alt.idx);
+                        addRouteBubble(alt.midLat, alt.midLng, alt.l1, alt.l2, false, alt.idx, alt.tier);
                       }
                     });
                   }
                   drawActiveLinesOnly(points, spans);
                   if (activeLabel && activeLabel.l1 && activeLabel.lat != null && activeLabel.lng != null) {
-                    addRouteBubble(activeLabel.lat, activeLabel.lng, activeLabel.l1, activeLabel.l2, true, -1);
+                    addRouteBubble(activeLabel.lat, activeLabel.lng, activeLabel.l1, activeLabel.l2, true, -1, activeLabel.tier);
                   }
                 }
 
