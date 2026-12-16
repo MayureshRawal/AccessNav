@@ -22,7 +22,19 @@ class RouteNavigatorTest {
             ClusterIcon.RAB_CW_180,
             RouteNavigator.mapManeuverToIcon("ROUNDABOUT_LEFT", "At roundabout, take the 2nd exit", leftHandTraffic = true),
         )
-        assertEquals(ClusterIcon.FERRY, RouteNavigator.mapManeuverToIcon("FERRY", "Board ferry"))
+        assertEquals(
+            ClusterIcon.RAB_CW_90,
+            RouteNavigator.mapManeuverToIcon("ROUNDABOUT_LEFT", "At roundabout, take the 1st exit", leftHandTraffic = true),
+        )
+        assertEquals(
+            ClusterIcon.RAB_CW_270,
+            RouteNavigator.mapManeuverToIcon("ROUNDABOUT_LEFT", "At roundabout, take the 3rd exit", leftHandTraffic = true),
+        )
+        assertEquals(
+            ClusterIcon.RAB_CCW_180,
+            RouteNavigator.mapManeuverToIcon("ROUNDABOUT_RIGHT", "At roundabout, take the 2nd exit", leftHandTraffic = false),
+        )
+                assertEquals(ClusterIcon.FERRY, RouteNavigator.mapManeuverToIcon("FERRY", "Board ferry"))
     }
 
     @Test fun evaluatesUpcomingTurnAndCountdownAlongRoute() {
