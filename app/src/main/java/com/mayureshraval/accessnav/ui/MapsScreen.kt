@@ -137,6 +137,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var rawGpsPos: GeoPoint? = null
     private var lastGoodGpsAtMs: Long = 0L
     private var currentBearing = 0f
+    private var currentGpsBearing: Float? = null
     private var currentSpeedKmh = 0
     private var rerouteGen = 0
     private var destPos: GeoPoint? = null
@@ -218,6 +219,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val recentSearchPrefs by lazy { host.getSharedPreferences("accessnav_recent_searches", Context.MODE_PRIVATE) }
     private var lastProgressSegIdx = -1
     private var lastProgressPoint: GeoPoint? = null
+    private var lastSnappedPosition: GeoPoint? = null
+    private var lastSnappedAtMs: Long = 0L
     private var lastJsProgressPoint: GeoPoint? = null
     private var mapAuthError = false
     private var lastCompassPushMs = 0L
@@ -2528,22 +2531,49 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val spd = if (loc.hasSpeed()) (loc.speed * 3.6f).toInt() else 0
         currentSpeedKmh = spd
 
-        val snapped = if (activeRoutePoints.size >= 2 && acc <= 18f) {
-            // Avoid snapping across a divided or parallel carriageway; keep raw GPS otherwise.
-            RouteNavigator.snapToRoute(rawPt.toNav(), activeRoutePoints.map { it.toNav() }, maxSnapMeters = 12.0)
+        val gpsCourse = loc.bearing.takeIf { loc.hasBearing() && spd >= 8 }
+        val routeNavPoints = activeRoutePoints.map { it.toNav() }
+        val snapped = if (routeNavPoints.size >= 2 && acc <= 18f) {
+            // Keep matching near the last segment instead of globally jumping to
+            // a crossing/parallel leg elsewhere on the route.
+            RouteNavigator.snapToRoute(
+                pos = rawPt.toNav(),
+                points = routeNavPoints,
+                maxSnapMeters = 12.0,
+                previousSegmentIndex = lastProgressSegIdx.takeIf { it >= 0 },
+                travelBearingDeg = gpsCourse,
+            )
         } else {
             null
         }
         currentPos = if (snapped != null) {
             val sp = GeoPoint(snapped.point.latitude, snapped.point.longitude)
-            val distFromStart = distanceMeters(activeRoutePoints.first(), sp)
-            if (snapped.segmentIndex >= 1 || distFromStart >= 12.0) {
-                lastProgressSegIdx = snapped.segmentIndex
-                lastProgressPoint = sp
-            }
+            lastProgressSegIdx = snapped.segmentIndex
+            lastProgressPoint = sp
+            lastSnappedPosition = sp
+            lastSnappedAtMs = nowMs
             sp
         } else {
-            rawPt
+            // A moderately inaccurate fix can briefly fall outside the strict
+            // 12m snap gate. Hold the last road-locked marker only while the fix
+            // remains plausible and the previous snap is no more than 4s old.
+            val held = lastSnappedPosition?.takeIf { previous ->
+                lastProgressSegIdx >= 0 && routeNavPoints.size >= 2 &&
+                    RouteNavigator.shouldRetainLastSnappedPosition(
+                        rawPosition = rawPt.toNav(),
+                        lastSnappedPosition = previous.toNav(),
+                        snapAgeMs = nowMs - lastSnappedAtMs,
+                        accuracyMeters = acc,
+                        speedMetersPerSecond = if (loc.hasSpeed()) loc.speed else 0f,
+                    )
+            }
+            // Accurate off-route fixes and implausible jumps remain visible as raw GPS.
+            held ?: rawPt
+        }
+        currentGpsBearing = when {
+            snapped != null && spd >= 4 -> snapped.bearingDeg
+            loc.hasBearing() && spd >= 4 -> loc.bearing
+            else -> null
         }
         if (snapped != null && spd >= 4) {
             currentBearing = snapped.bearingDeg
@@ -4823,16 +4853,22 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             yieldInAppToExternalNav(NavRepository.latestExternal ?: NavRepository.current)
             return
         }
-        val rawPos = rawGpsPos ?: currentPos ?: return
+        // Prefer the route-snapped fix when the GPS accuracy gate allowed one.
+        // This keeps countdown/progression aligned with the displayed scooter puck.
+        val navPos = currentPos ?: rawGpsPos ?: return
+        // Keep rerouting and alternate-route checks anchored to the raw GPS fix when available.
+        val rawPos = rawGpsPos ?: navPos
         val dest = destPos
         val label = destLabel ?: "Destination"
         val guidance = RouteNavigator.evaluate(
             steps = routeSteps,
             currentStepIdx = currentStepIdx,
-            pos = rawPos.toNav(),
+            pos = navPos.toNav(),
             dest = dest?.toNav(),
             destLabel = label,
             leftHandTraffic = prefs.leftHandTraffic,
+            bearingDeg = currentGpsBearing,
+            speedKmh = currentSpeedKmh,
         )
         currentStepIdx = guidance.stepIndex
         lastGuidance = guidance
