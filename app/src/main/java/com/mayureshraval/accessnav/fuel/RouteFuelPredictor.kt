@@ -94,9 +94,18 @@ object RouteFuelPredictor {
         maxBars: Int = FuelBook.MAX_BARS,
         currentBarsOverride: Int? = null,
     ): RouteFuelPlan {
-        val baseKmpl = mileage.average ?: spec.defaultKmpl
+        val baseKmpl = mileage.average ?: ACCESS_KMPL_MID
         val effMult = trafficEfficiencyMultiplier(distanceMeters, durationSeconds, trafficIntervals, points.size)
-        val effectiveKmpl = (baseKmpl * effMult).coerceAtLeast(15.0)
+        val effectiveKmpl = if (mileage.average != null) {
+            (baseKmpl * effMult).coerceAtLeast(15.0)
+        } else {
+            (ACCESS_KMPL_MID * effMult).coerceIn(ACCESS_KMPL_LOW, ACCESS_KMPL_HIGH)
+        }
+        val barScaleKmpl = if (mileage.average != null) {
+            effectiveKmpl
+        } else {
+            (spec.defaultKmpl * effMult).coerceIn(ACCESS_KMPL_LOW, ACCESS_KMPL_HIGH)
+        }
         val totalKm = distanceMeters / 1000.0
         val expectedLitres = if (totalKm > 0.0) totalKm / effectiveKmpl else 0.0
 
@@ -119,7 +128,7 @@ object RouteFuelPredictor {
         val isEst = liveBars == 0 || mileage.average == null || (1..liveBars).any { effState.bars[it].samples == 0 }
 
         // Compute remaining km thresholds where gauge transitions from liveBars down to 4, 3, 2, 1, 0.
-        fun kmPerScaledBar(b: Int): Double = FuelBook.kmForBar(effState, b, spec, baseKmpl, maxBars) * effMult
+        fun kmPerScaledBar(b: Int): Double = FuelBook.kmForBar(effState, b, spec, barScaleKmpl, maxBars)
 
         val curBarFullKm = kmPerScaledBar(liveBars)
         val curUsedKm = if (effState.segClean && effState.segBar == liveBars) {

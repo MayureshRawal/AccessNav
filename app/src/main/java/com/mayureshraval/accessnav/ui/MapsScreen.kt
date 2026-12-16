@@ -114,6 +114,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val distanceMeters: Int? = null,
         val isYourLocationAction: Boolean = false,
         val photoName: String? = null,
+        val photoNames: List<String> = emptyList(),
+    )
+
+    private data class InspectedPlace(
+        val point: GeoPoint,
+        val name: String,
+        val info: String,
+        val placeId: String? = null,
+        val loading: Boolean = false,
     )
 
     private val apiKey: String get() = prefs.mapsApiKey.trim()
@@ -137,9 +146,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var destLabel: String? = null
     private var destPlaceId: String? = null
     private var destQueryText: String? = null
-    private var destPhotoName: String? = null
-    private val placePhotoCache = HashMap<String, Bitmap>()
+    private var destPhotoNames: List<String> = emptyList()
+    private val placePhotosCache = HashMap<String, List<Bitmap>>()
     private var photoFetchGen = 0
+    private var inspectedPlace: InspectedPlace? = null
+    private var inspectReqGen = 0
+    private var startNavWhenRouteReady = false
     private var routeDistanceM: Int? = null
     private var routeDurationSec: Int? = null
     private var routeStatusNote: String? = null
@@ -383,6 +395,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val topStack: LinearLayout
     private val bottomStack: LinearLayout
     private val searchBar: LinearLayout
+    private val inspectTopCard: LinearLayout
+    private val inspectTopTitle: TextView
+    private val inspectTopInfo: TextView
+    private val inspectTopNavArrow: TextView
     private val searchInput: EditText
     private val searchClearBtn: TextView
     private val pinBtn: TextView
@@ -410,7 +426,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val modeTabBar: TravelModeTabBar
     private val routeForkBtn: RouteForkButtonView
     private val destThumbView: ImageView
-    private val destBannerPhotoView: ImageView
+    private val destPhotoGalleryWrap: LinearLayout
+    private val destPhotoCountText: TextView
+    private val destPhotoGalleryRow: LinearLayout
     private val listenerBanner: LinearLayout
     private val minMusicStrip = MusicControl.Strip(ui, floatingOverlay = false)
     private val musicStrip = MusicControl.Strip(ui, floatingOverlay = false)
@@ -851,6 +869,51 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             })
         }
 
+        inspectTopTitle = ui.text("", 15f, Palette.TEXT, Ui.Weight.BOLD).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        inspectTopInfo = ui.text("", 12f, Palette.MUTED).apply {
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val inspectTopClose = ui.text("✕", 13f, Palette.MUTED, Ui.Weight.BOLD).apply {
+            gravity = Gravity.CENTER
+            isClickable = true
+            isFocusable = true
+            background = ui.pressable(Palette.INSET, 15, Palette.BORDER)
+            setOnClickListener { clearInspectedPlace() }
+        }
+        inspectTopNavArrow = ui.text("↗", 18f, Palette.ON_ACCENT, Ui.Weight.BOLD).apply {
+            gravity = Gravity.CENTER
+            contentDescription = "Navigate to selected place"
+            isClickable = true
+            isFocusable = true
+            background = ui.accentPressable(14)
+            setOnClickListener { navigateToInspectedPlace(autoStartNav = true) }
+        }
+        inspectTopCard = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = ui.rounded(withAlpha(Palette.SHEET, 0xF8), 18, Palette.ACCENT_MID)
+            elevation = ui.dp(6).toFloat()
+            setPadding(ui.dp(13), ui.dp(9), ui.dp(10), ui.dp(9))
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { setSheetExpanded(!sheetExpanded) }
+            addView(
+                ui.vstack(2, inspectTopTitle, inspectTopInfo),
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = ui.dp(8)
+                },
+            )
+            addView(inspectTopClose, LinearLayout.LayoutParams(ui.dp(32), ui.dp(32)).apply {
+                marginEnd = ui.dp(6)
+            })
+            addView(inspectTopNavArrow, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)))
+        }
+
         searchInput = EditText(ui.ctx).apply {
             hint = "Search destination or drop pin"
             setHintTextColor(Palette.MUTED)
@@ -1260,11 +1323,23 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             clipRoundedView(this, ui.dp(12).toFloat())
             setOnClickListener { setSheetExpanded(!sheetExpanded) }
         }
-        destBannerPhotoView = ImageView(ui.ctx).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
+        destPhotoCountText = ui.text("", 11f, Palette.MUTED, Ui.Weight.BOLD)
+        destPhotoGalleryRow = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val destPhotoGalleryScroll = HorizontalScrollView(ui.ctx).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(destPhotoGalleryRow, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        destPhotoGalleryWrap = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            contentDescription = "Destination photo"
-            clipRoundedView(this, ui.dp(14).toFloat())
+            addView(destPhotoCountText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = ui.dp(5)
+            })
+            addView(destPhotoGalleryScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
 
         speedChip = ui.text("0 km/h", 12f, Palette.TEXT, Ui.Weight.BOLD).apply {
@@ -1409,7 +1484,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 topMargin = ui.dp(8)
                 bottomMargin = ui.dp(8)
             })
-            addView(destBannerPhotoView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(110)).apply {
+            addView(destPhotoGalleryWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = ui.dp(8)
             })
             addView(metaText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -1449,6 +1524,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 topMargin = ui.dp(6)
             })
             addView(searchBar)
+            addView(inspectTopCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ui.dp(6)
+            })
             addView(pinBanner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = ui.dp(6)
             })
@@ -1853,6 +1931,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 if (activeRoutePoints.size >= 2 && destPos != null) {
                     pushRouteToJs(activeRoutePoints, destPos!!, destLabel ?: "Destination", fitCamera = !isNav)
                 }
+                destPos?.let { dest ->
+                    refreshDestPhotos(dest, destPlaceId, destPhotoNames, destLabel)
+                }
                 jsEval("setTilt(${if (is3dTilt) (if (isNav) 56 else 48) else 0}); setTraffic($trafficOn); setSatellite($satelliteOn); setTravelMode(${prefs.travelMode}); setNavCameraMode($isNav); setPinMode($pinDropMode);")
             }
         }
@@ -1889,8 +1970,35 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         fun onLongPress(lat: Double, lng: Double) {
             host.runOnUiThread {
                 exitPinDropMode()
+                clearInspectedPlace(keepRouteClear = true)
                 setDestination(GeoPoint(lat, lng), "Pinned Destination")
             }
+        }
+
+        @JavascriptInterface
+        fun onMapInspect(lat: Double, lng: Double, placeIdRaw: String?) {
+            val pid = placeIdRaw?.trim()?.takeIf { it.isNotEmpty() }
+            host.runOnUiThread {
+                if (navActive || externalNavSnap != null) return@runOnUiThread
+                // When user already has a planned route and taps empty map (no POI), only dismiss focus/popups.
+                if (destPos != null && pid == null) return@runOnUiThread
+                if (destPos != null && pid != null) {
+                    clearRoute()
+                }
+                startInspectingMapPoint(GeoPoint(lat, lng), pid)
+            }
+        }
+
+        @JavascriptInterface
+        fun onNavigateInspectedPlace() {
+            host.runOnUiThread {
+                navigateToInspectedPlace(autoStartNav = true)
+            }
+        }
+
+        @JavascriptInterface
+        fun onJsPlaceDetails(jsonStr: String) {
+            handleJsPlaceDetails(jsonStr)
         }
 
         @JavascriptInterface
@@ -2493,7 +2601,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     keepNavState = navActive,
                     placeId = destPlaceId,
                     queryText = destQueryText,
-                    photoName = destPhotoName,
+                    photoNames = destPhotoNames,
                 )
             }
         } else {
@@ -2605,14 +2713,17 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         clearSearchInputsOnly()
         destPlaceId = null
         destQueryText = null
-        destPhotoName = null
+        destPhotoNames = emptyList()
+        inspectedPlace = null
+        inspectReqGen++
         photoFetchGen++
-        destThumbView.visibility = View.GONE
-        destBannerPhotoView.visibility = View.GONE
+        applyDestPhotos(emptyList())
+        jsEval("clearInspectPin();")
         if (isRouteLocked()) {
             onClearOrStopTapped()
         } else {
             updateSearchBarsState()
+            refresh3dHud()
         }
     }
 
@@ -2707,6 +2818,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 dismissExternalNav(clearDrawnRoute = true)
             }
             destPos != null -> clearRoute()
+            inspectedPlace != null -> clearInspectedPlace()
         }
     }
 
@@ -3667,7 +3779,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 item.title,
                 placeId = item.placeId,
                 queryText = if (isParkedItem) null else label,
-                photoName = item.photoName,
+                photoNames = item.photoNames,
             )
             return
         }
@@ -3689,7 +3801,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                         item.title,
                         placeId = resolved.placeId ?: pid,
                         queryText = resolved.queryText.ifBlank { label },
-                        photoName = resolved.photoName ?: item.photoName,
+                        photoNames = resolved.photoNames.ifEmpty { item.photoNames },
                     )
                 }
             }
@@ -3754,11 +3866,22 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     if (lat.isNaN() || lng.isNaN()) continue
                     val pt = GeoPoint(lat, lng)
                     val distM = distanceMeters(origin, pt).toInt()
-                    val photoName = pl.optJSONArray("photos")
-                        ?.optJSONObject(0)
-                        ?.optString("name")
-                        ?.takeIf { it.isNotBlank() }
-                    out += SearchSuggestion(title, formatted, pid, pt, distM, photoName = photoName)
+                    val photosArr = pl.optJSONArray("photos")
+                    val photoNamesList = ArrayList<String>()
+                    if (photosArr != null) {
+                        for (pIdx in 0 until minOf(photosArr.length(), 8)) {
+                            photosArr.optJSONObject(pIdx)?.optString("name")?.takeIf { it.isNotBlank() }?.let { photoNamesList += it }
+                        }
+                    }
+                    out += SearchSuggestion(
+                        title = title,
+                        subtitle = formatted,
+                        placeId = pid,
+                        point = pt,
+                        distanceMeters = distM,
+                        photoName = photoNamesList.firstOrNull(),
+                        photoNames = photoNamesList,
+                    )
                 }
                 return out.sortedBy { it.distanceMeters ?: Int.MAX_VALUE }
             } catch (_: Exception) {
@@ -3843,6 +3966,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val queryText: String,
         val placeId: String?,
         val photoName: String? = null,
+        val photoNames: List<String> = emptyList(),
     )
 
     private fun resolvePlaceDetails(placeId: String): ResolvedPlace? {
@@ -3883,11 +4007,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     formatted.isNotBlank() -> formatted
                     else -> display
                 }
-                val photoName = obj.optJSONArray("photos")
-                    ?.optJSONObject(0)
-                    ?.optString("name")
-                    ?.takeIf { it.isNotBlank() }
-                return ResolvedPlace(GeoPoint(lat, lng), title, queryText, placeId, photoName)
+                val photosArr = obj.optJSONArray("photos")
+                val photoNamesList = ArrayList<String>()
+                if (photosArr != null) {
+                    for (pIdx in 0 until minOf(photosArr.length(), 8)) {
+                        photosArr.optJSONObject(pIdx)?.optString("name")?.takeIf { it.isNotBlank() }?.let { photoNamesList += it }
+                    }
+                }
+                return ResolvedPlace(GeoPoint(lat, lng), title, queryText, placeId, photoNamesList.firstOrNull(), photoNamesList)
             } catch (_: Exception) {
                 return null
             }
@@ -3905,7 +4032,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (closest != null) {
             if (closest.point != null) {
                 val qText = if (closest.subtitle.isNotBlank()) "${closest.title}, ${closest.subtitle}" else closest.title
-                return ResolvedPlace(closest.point, closest.title, qText, closest.placeId, closest.photoName)
+                return ResolvedPlace(closest.point, closest.title, qText, closest.placeId, closest.photoName, closest.photoNames)
             }
             if (!closest.placeId.isNullOrBlank()) {
                 resolvePlaceDetails(closest.placeId)?.let { details ->
@@ -3987,7 +4114,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                         resolved.title,
                         placeId = resolved.placeId,
                         queryText = resolved.queryText,
-                        photoName = resolved.photoName,
+                        photoNames = resolved.photoNames,
                     )
                 }
             }
@@ -4067,10 +4194,24 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         placeId: String? = null,
         queryText: String? = null,
         photoName: String? = null,
+        photoNames: List<String> = emptyList(),
+        startNavOnReady: Boolean = false,
     ) {
         val samePlace = (placeId != null && placeId == destPlaceId) ||
             (destPos != null && abs(destPos!!.latitude - target.latitude) < 1e-4 && abs(destPos!!.longitude - target.longitude) < 1e-4 && label == destLabel)
+        val mergedPhotoNames = when {
+            photoNames.isNotEmpty() -> photoNames
+            !photoName.isNullOrBlank() -> listOf(photoName)
+            samePlace -> destPhotoNames
+            else -> emptyList()
+        }
         searchEditingWhileLocked = false
+        startNavWhenRouteReady = startNavOnReady
+        if (inspectedPlace != null) {
+            inspectedPlace = null
+            inspectReqGen++
+            jsEval("clearInspectPin();")
+        }
         lastProgressSegIdx = -1
         lastProgressPoint = null
         lastJsProgressPoint = null
@@ -4078,8 +4219,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         destLabel = label
         destPlaceId = placeId
         destQueryText = queryText
-        destPhotoName = photoName ?: if (samePlace) destPhotoName else null
-        refreshDestPhoto(target, placeId, destPhotoName, label)
+        destPhotoNames = mergedPhotoNames
+        refreshDestPhotos(target, placeId, destPhotoNames, label)
         if (!keepNavState && externalNavSnap == null) {
             lastAutoSyncedHint = null
         }
@@ -4173,6 +4314,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 saveActiveNavState()
                 refresh3dHud()
                 refreshMinimal()
+                if (startNavWhenRouteReady) {
+                    startNavWhenRouteReady = false
+                    if (!navActive && destPos == target) {
+                        startInAppNavigation()
+                    }
+                }
             }
         }.start()
     }
@@ -4515,214 +4662,363 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
     }
 
-    private fun refreshDestPhoto(target: GeoPoint, placeId: String?, explicitPhotoName: String?, label: String?) {
-        val gen = ++photoFetchGen
-        val coordKey = coordPhotoKey(target, label)
-        val cacheKey = explicitPhotoName ?: placeId ?: coordKey
-        val cached = cacheKey?.let { placePhotoCache[it] } ?: coordKey?.let { placePhotoCache[it] }
+    private fun startInspectingMapPoint(pt: GeoPoint, placeId: String?) {
+        val reqGen = ++inspectReqGen
+        val distStr = currentPos?.let { formatDist(distanceMeters(it, pt)) }
+        val initName = if (placeId != null) "Loading place info…" else "Map Location"
+        val initInfo = listOfNotNull(
+            distStr?.let { "$it away" },
+            String.format(Locale.US, "%.4f, %.4f", pt.latitude, pt.longitude),
+        ).joinToString(" · ")
+        inspectedPlace = InspectedPlace(pt, initName, initInfo, placeId, loading = true)
+        applyDestPhotos(emptyList())
+        jsEval("setInspectPin(${pt.latitude}, ${pt.longitude});")
+        refresh3dHud()
+
+        val photoGen = ++photoFetchGen
+        val cached = placeId?.let { placePhotosCache[it] } ?: coordPhotoKey(pt, null)?.let { placePhotosCache[it] }
         if (cached != null) {
-            applyDestPhotoBitmap(cached)
-            return
+            applyDestPhotos(cached)
         }
-        destThumbView.visibility = View.GONE
-        destBannerPhotoView.visibility = View.GONE
-        val hasNamedFallback = !label.isNullOrBlank() &&
-            !label.equals("Pinned Destination", ignoreCase = true) &&
-            !label.startsWith("🅿️")
-        val canUseGooglePlaces = hasApiKey && !prefs.isMapsManualLimitReached() && !prefs.allMapsKeysExhaustedToday()
+        val queryArg = ""
+        val pidArg = JSONObject.quote(placeId.orEmpty())
+        jsEval("fetchJsPlaceDetailsAndPhotos($photoGen, $reqGen, $pidArg, ${JSONObject.quote(queryArg)}, ${pt.latitude}, ${pt.longitude}, true);")
 
+        // Fallback/parallel Kotlin resolution (Android Geocoder + Places v1 REST if available)
         Thread {
-            var resolvedPhotoName: String? = explicitPhotoName?.takeIf { it.isNotBlank() }
-            var bmp: Bitmap? = null
-
-            // Layer 1: Google Places Photo (high-res real photo if API key + Places photo SKU allowed)
-            if (canUseGooglePlaces) {
-                resolvedPhotoName = resolvedPhotoName
-                    ?: placeId?.let { resolvePlaceDetails(it)?.photoName }
-                    ?: if (hasNamedFallback) {
-                        fetchPlacesTextSearch(label!!, target, apiKey).firstOrNull { !it.photoName.isNullOrBlank() }?.photoName
-                    } else {
-                        null
-                    }
-                if (!resolvedPhotoName.isNullOrBlank()) {
-                    bmp = placePhotoCache[resolvedPhotoName] ?: fetchPlacePhotoBitmap(resolvedPhotoName!!)
-                }
+            val restPlace = if (!placeId.isNullOrBlank() && hasApiKey && !prefs.allMapsKeysExhaustedToday()) {
+                resolvePlaceDetails(placeId)
+            } else {
+                null
             }
-
-            // Layer 2: Free Wikipedia / Wikimedia Geosearch landmark thumbnail (0 API keys)
-            if (bmp == null) {
-                bmp = fetchWikipediaPhotoBitmap(target, label)
+            val geoName = if (restPlace == null) reverseGeocodeLabel(pt) else null
+            val restBitmaps = if (restPlace != null && restPlace.photoNames.isNotEmpty() && !prefs.allMapsKeysExhaustedToday()) {
+                restPlace.photoNames.take(8).mapNotNull { fetchPlacePhotoBitmap(it) }
+            } else {
+                emptyList()
             }
-
-            // Layer 3: Crisp Zoom-17 OSM / Carto map tile snapshot centered on destination with red marker pin
-            if (bmp == null) {
-                bmp = fetchGeoTileSnapshot(target)
-            }
-
-            if (bmp == null) return@Thread
-            val finalBmp = bmp
-            val finalPhotoName = resolvedPhotoName
             host.runOnUiThread {
-                if (gen != photoFetchGen || destPos == null) return@runOnUiThread
-                if (!finalPhotoName.isNullOrBlank()) destPhotoName = finalPhotoName
-                synchronized(placePhotoCache) {
-                    if (placePhotoCache.size > 16) placePhotoCache.clear()
-                    if (!finalPhotoName.isNullOrBlank()) placePhotoCache[finalPhotoName] = finalBmp
-                    if (!placeId.isNullOrBlank()) placePhotoCache[placeId] = finalBmp
-                    if (!coordKey.isNullOrBlank()) placePhotoCache[coordKey] = finalBmp
+                val cur = inspectedPlace
+                if (reqGen != inspectReqGen || cur == null || destPos != null) return@runOnUiThread
+                if (restPlace != null) {
+                    val info = listOfNotNull(
+                        distStr?.let { "$it away" },
+                        restPlace.queryText.removePrefix(restPlace.title).trimStart(',', ' ').takeIf { it.isNotBlank() },
+                    ).joinToString(" · ").ifBlank { cur.info }
+                    inspectedPlace = cur.copy(
+                        point = restPlace.point,
+                        name = restPlace.title.ifBlank { cur.name },
+                        info = info,
+                        placeId = restPlace.placeId ?: cur.placeId,
+                        loading = false,
+                    )
+                } else if (cur.loading && !geoName.isNullOrBlank()) {
+                    inspectedPlace = cur.copy(
+                        name = geoName.substringBefore(',').trim().ifBlank { geoName },
+                        info = listOfNotNull(distStr?.let { "$it away" }, geoName).distinct().joinToString(" · "),
+                        loading = false,
+                    )
                 }
-                applyDestPhotoBitmap(finalBmp)
+                if (restBitmaps.isNotEmpty() && photoGen == photoFetchGen) {
+                    cacheDestPhotos(restPlace?.point ?: pt, restPlace?.placeId ?: placeId, restPlace?.photoNames ?: emptyList(), inspectedPlace?.name, restBitmaps)
+                    applyDestPhotos(restBitmaps)
+                }
+                refresh3dHud()
             }
         }.start()
     }
 
-    /** Free 0-API nearby landmark photo via Wikipedia Geosearch & PageImages. */
-    private fun fetchWikipediaPhotoBitmap(target: GeoPoint, label: String?): Bitmap? {
-        try {
-            val geoUrl = URL(
-                String.format(
-                    Locale.US,
-                    "https://en.wikipedia.org/w/api.php?action=query&generator=geosearch&ggscoord=%.5f%%7C%.5f&ggsradius=900&ggslimit=5&prop=pageimages&piprop=thumbnail&pithumbsize=480&format=json",
-                    target.latitude,
-                    target.longitude,
-                ),
-            )
-            val conn = (geoUrl.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 2_200
-                readTimeout = 2_500
-                setRequestProperty("User-Agent", "MayureshAccessNav/1.0")
+    private fun reverseGeocodeLabel(pt: GeoPoint): String? {
+        return try {
+            val g = Geocoder(host, Locale.ENGLISH)
+            @Suppress("DEPRECATION")
+            val list = g.getFromLocation(pt.latitude, pt.longitude, 2)
+            val a = list?.firstOrNull() ?: return null
+            listOfNotNull(
+                a.featureName?.takeIf { it.isNotBlank() && !it.all { ch -> ch.isDigit() || ch == '+' || ch == '-' } },
+                a.subLocality ?: a.thoroughfare,
+                a.locality,
+            ).distinct().joinToString(", ").takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun clearInspectedPlace(keepRouteClear: Boolean = false) {
+        if (inspectedPlace == null && !keepRouteClear) return
+        inspectedPlace = null
+        inspectReqGen++
+        jsEval("clearInspectPin();")
+        if (!keepRouteClear && destPos == null) {
+            photoFetchGen++
+            applyDestPhotos(emptyList())
+            refresh3dHud()
+        }
+    }
+
+    private fun navigateToInspectedPlace(autoStartNav: Boolean) {
+        val p = inspectedPlace ?: return
+        val label = p.name.takeUnless { it == "Loading place info…" } ?: "Selected Place"
+        val query = if (p.info.isNotBlank()) "$label, ${p.info}" else label
+        setDestination(
+            target = p.point,
+            label = label,
+            placeId = p.placeId,
+            queryText = query,
+            startNavOnReady = autoStartNav,
+        )
+    }
+
+    private fun cacheDestPhotos(
+        target: GeoPoint,
+        placeId: String?,
+        photoNames: List<String>,
+        label: String?,
+        bitmaps: List<Bitmap>,
+    ) {
+        if (bitmaps.isEmpty()) return
+        val coordKey = coordPhotoKey(target, label)
+        synchronized(placePhotosCache) {
+            if (placePhotosCache.size > 16) placePhotosCache.clear()
+            photoNames.firstOrNull()?.let { placePhotosCache[it] = bitmaps }
+            if (!placeId.isNullOrBlank()) placePhotosCache[placeId] = bitmaps
+            if (!coordKey.isNullOrBlank()) placePhotosCache[coordKey] = bitmaps
+        }
+    }
+
+    private fun refreshDestPhotos(target: GeoPoint, placeId: String?, explicitPhotoNames: List<String>, label: String?) {
+        val gen = ++photoFetchGen
+        val coordKey = coordPhotoKey(target, label)
+        val cached = explicitPhotoNames.firstNotNullOfOrNull { placePhotosCache[it] }
+            ?: placeId?.let { placePhotosCache[it] }
+            ?: coordKey?.let { placePhotosCache[it] }
+        if (cached != null && cached.isNotEmpty()) {
+            applyDestPhotos(cached)
+            return
+        }
+        applyDestPhotos(emptyList())
+        val hasNamedFallback = !label.isNullOrBlank() &&
+            !label.equals("Pinned Destination", ignoreCase = true) &&
+            !label.startsWith("🅿️")
+        val canUseGoogleRest = hasApiKey && !prefs.isMapsManualLimitReached() && !prefs.allMapsKeysExhaustedToday()
+
+        // Query Google Maps JS PlacesService inside the WebView (works with Maps JS / Demo Keys and pulls up to 10 Google Maps photos!)
+        if (mode == Mode.API_3D && mapReady && (hasNamedFallback || !placeId.isNullOrBlank())) {
+            val pidArg = JSONObject.quote(placeId.orEmpty())
+            val qArg = JSONObject.quote(label.orEmpty())
+            jsEval("fetchJsPlaceDetailsAndPhotos($gen, -1, $pidArg, $qArg, ${target.latitude}, ${target.longitude}, false);")
+        }
+
+        if (!canUseGoogleRest || (explicitPhotoNames.isEmpty() && placeId.isNullOrBlank() && !hasNamedFallback)) return
+        Thread {
+            val resolvedNames = when {
+                explicitPhotoNames.isNotEmpty() -> explicitPhotoNames
+                !placeId.isNullOrBlank() -> resolvePlaceDetails(placeId)?.photoNames.orEmpty()
+                hasNamedFallback -> fetchPlacesTextSearch(label!!, target, apiKey).firstOrNull { it.photoNames.isNotEmpty() }?.photoNames.orEmpty()
+                else -> emptyList()
             }
-            if (conn.responseCode in 200..299) {
-                val pages = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-                    .optJSONObject("query")
-                    ?.optJSONObject("pages")
-                if (pages != null) {
-                    val labelTokens = label.orEmpty().lowercase(Locale.US)
-                        .split(Regex("[^a-z0-9]+"))
-                        .filter { it.length >= 3 }
-                    var bestUrl: String? = null
-                    var bestScore = -1
-                    val keys = pages.keys()
-                    while (keys.hasNext()) {
-                        val p = pages.optJSONObject(keys.next()) ?: continue
-                        val thumb = p.optJSONObject("thumbnail")?.optString("source")?.trim() ?: continue
-                        if (thumb.isBlank() || thumb.endsWith(".svg", ignoreCase = true)) continue
-                        val title = p.optString("title").lowercase(Locale.US)
-                        val matchScore = labelTokens.count { title.contains(it) }
-                        if (matchScore > bestScore) {
-                            bestScore = matchScore
-                            bestUrl = thumb
-                        }
-                    }
-                    // Only accept Wikipedia thumbnail if title matches at least one destination word or place is general
-                    if (!bestUrl.isNullOrBlank() && (bestScore > 0 || label.isNullOrBlank())) {
-                        val imgConn = (URL(bestUrl).openConnection() as HttpURLConnection).apply {
-                            connectTimeout = 2_500
-                            readTimeout = 3_000
-                            setRequestProperty("User-Agent", "MayureshAccessNav/1.0")
-                        }
-                        if (imgConn.responseCode in 200..299) {
-                            return imgConn.inputStream.use { BitmapFactory.decodeStream(it) }
-                        }
-                    }
+            if (resolvedNames.isEmpty()) return@Thread
+            val bitmaps = ArrayList<Bitmap>(minOf(resolvedNames.size, 8))
+            for (name in resolvedNames.take(8)) {
+                val bmp = fetchPlacePhotoBitmap(name) ?: continue
+                bitmaps += bmp
+                val snapshot = bitmaps.toList()
+                host.runOnUiThread {
+                    if (gen != photoFetchGen || (destPos == null && inspectedPlace == null)) return@runOnUiThread
+                    destPhotoNames = resolvedNames
+                    cacheDestPhotos(target, placeId, resolvedNames, label, snapshot)
+                    applyDestPhotos(snapshot)
                 }
             }
-        } catch (_: Exception) {
+        }.start()
+    }
+
+    private fun handleJsPlaceDetails(jsonStr: String) {
+        val obj = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return
+        val reqId = obj.optInt("reqId", -1)
+        val inspectId = obj.optInt("inspectId", -1)
+        val isInspect = obj.optBoolean("isInspect", false)
+        val name = obj.optString("name").trim()
+        val address = obj.optString("address").trim()
+        val vicinity = obj.optString("vicinity").trim()
+        val category = formatPlaceTypeLabel(obj.optJSONArray("types"))
+        val rating = obj.optDouble("rating", Double.NaN)
+        val ratingCount = obj.optInt("ratingCount", 0)
+        val resolvedPid = obj.optString("placeId").trim().takeIf { it.isNotEmpty() }
+        val rLat = obj.optDouble("lat", Double.NaN)
+        val rLng = obj.optDouble("lng", Double.NaN)
+        val urlArr = obj.optJSONArray("photoUrls")
+        val photoUrls = ArrayList<String>()
+        if (urlArr != null) {
+            for (i in 0 until minOf(urlArr.length(), 10)) {
+                urlArr.optString(i).trim().takeIf { it.startsWith("http") }?.let { photoUrls += it }
+            }
+        }
+
+        host.runOnUiThread {
+            if (isInspect && inspectId == inspectReqGen && inspectedPlace != null && destPos == null) {
+                val cur = inspectedPlace!!
+                val newPt = if (!rLat.isNaN() && !rLng.isNaN()) GeoPoint(rLat, rLng) else cur.point
+                val distStr = currentPos?.let { formatDist(distanceMeters(it, newPt)) }
+                val ratingStr = if (!rating.isNaN() && rating > 0) {
+                    val cntStr = if (ratingCount > 0) " ($ratingCount)" else ""
+                    "★ ${String.format(Locale.US, "%.1f", rating)}$cntStr"
+                } else null
+                val areaStr = address.ifBlank { vicinity }
+                val infoLine = listOfNotNull(category, ratingStr, distStr, areaStr)
+                    .distinct()
+                    .joinToString(" · ")
+                    .ifBlank { cur.info }
+                inspectedPlace = cur.copy(
+                    point = newPt,
+                    name = name.ifBlank { if (cur.name == "Loading place info…") "Selected Area" else cur.name },
+                    info = infoLine,
+                    placeId = resolvedPid ?: cur.placeId,
+                    loading = false,
+                )
+                refresh3dHud()
+            }
+        }
+
+        if (photoUrls.isEmpty()) return
+        Thread {
+            val loaded = ArrayList<Bitmap>(photoUrls.size)
+            for (u in photoUrls) {
+                val bmp = fetchGooglePhotoUrlBitmap(u) ?: continue
+                loaded += bmp
+                val snapshot = loaded.toList()
+                host.runOnUiThread {
+                    if (reqId != photoFetchGen || (destPos == null && inspectedPlace == null)) return@runOnUiThread
+                    val targetPt = destPos ?: inspectedPlace?.point ?: return@runOnUiThread
+                    val label = destLabel ?: inspectedPlace?.name
+                    cacheDestPhotos(targetPt, resolvedPid ?: destPlaceId ?: inspectedPlace?.placeId, destPhotoNames, label, snapshot)
+                    applyDestPhotos(snapshot)
+                }
+            }
+        }.start()
+    }
+
+    private fun formatPlaceTypeLabel(types: JSONArray?): String? {
+        if (types == null) return null
+        val skip = setOf("point_of_interest", "establishment", "political", "geocode", "premise", "subpremise", "route", "street_address")
+        for (i in 0 until types.length()) {
+            val raw = types.optString(i).trim()
+            if (raw.isEmpty() || raw in skip) continue
+            return raw.replace('_', ' ').replaceFirstChar { it.uppercaseChar() }
         }
         return null
     }
 
-    /** Zoom-17 Web Mercator street-tile preview with red destination pin — works 100% free without API keys. */
-    private fun fetchGeoTileSnapshot(target: GeoPoint): Bitmap? {
-        val z = 17
-        val n = 1 shl z
-        val xExact = (target.longitude + 180.0) / 360.0 * n
-        val latRad = Math.toRadians(target.latitude.coerceIn(-85.0, 85.0))
-        val yExact = (1.0 - ln(tan(latRad) + 1.0 / cos(latRad)) / Math.PI) / 2.0 * n
-        val tileX = floor(xExact).toInt().coerceIn(0, n - 1)
-        val tileY = floor(yExact).toInt().coerceIn(0, n - 1)
-        val pinX = ((xExact - tileX).toFloat() * 256f).coerceIn(28f, 228f)
-        val pinY = ((yExact - tileY).toFloat() * 256f).coerceIn(34f, 232f)
-
-        val isDark = !Palette.isLight
-        val tileStyle = if (isDark) "dark_all" else "voyager"
-        val urls = listOf(
-            "https://basemaps.cartocdn.com/rastertiles/$tileStyle/$z/$tileX/$tileY.png",
-            "https://tile.openstreetmap.org/$z/$tileX/$tileY.png",
-        )
-        var rawTile: Bitmap? = null
-        for (u in urls) {
-            try {
-                val conn = (URL(u).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 2_500
-                    readTimeout = 3_000
-                    setRequestProperty("User-Agent", "MayureshAccessNav/1.0")
-                }
-                if (conn.responseCode in 200..299) {
-                    val decoded = conn.inputStream.use { BitmapFactory.decodeStream(it) }
-                    if (decoded != null) {
-                        rawTile = decoded
-                        break
-                    }
-                }
-            } catch (_: Exception) {
+    private fun fetchGooglePhotoUrlBitmap(urlStr: String): Bitmap? {
+        return try {
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = true
+                connectTimeout = 5_000
+                readTimeout = 6_000
+                setRequestProperty("Referer", "https://localhost/")
+                setRequestProperty("Origin", "https://localhost")
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36")
             }
+            if (conn.responseCode !in 200..299) return null
+            conn.inputStream.use { BitmapFactory.decodeStream(it) }
+        } catch (_: Exception) {
+            null
         }
-
-        val out = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(out)
-        if (rawTile != null) {
-            canvas.drawBitmap(rawTile, null, android.graphics.Rect(0, 0, 256, 256), null)
-        } else {
-            canvas.drawColor(if (isDark) 0xFF141B29.toInt() else 0xFFE5ECF6.toInt())
-            val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = if (isDark) 0xFF23304A.toInt() else 0xFFCBD7EA.toInt()
-                strokeWidth = 2f
-            }
-            for (step in 32..224 step 48) {
-                canvas.drawLine(step.toFloat(), 0f, step.toFloat(), 256f, gridPaint)
-                canvas.drawLine(0f, step.toFloat(), 256f, step.toFloat(), gridPaint)
-            }
-        }
-
-        // Crisp destination pin marker + white ring at destination coordinate
-        val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x55EA4335 }
-        val pinPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFEA4335.toInt() }
-        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            style = Paint.Style.STROKE
-            strokeWidth = 3f
-        }
-        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-        canvas.drawCircle(pinX, pinY, 16f, haloPaint)
-        val pinPath = Path().apply {
-            moveTo(pinX, pinY)
-            cubicTo(pinX - 16f, pinY - 14f, pinX - 15f, pinY - 34f, pinX, pinY - 34f)
-            cubicTo(pinX + 15f, pinY - 34f, pinX + 16f, pinY - 14f, pinX, pinY)
-            close()
-        }
-        canvas.drawPath(pinPath, pinPaint)
-        canvas.drawPath(pinPath, strokePaint)
-        canvas.drawCircle(pinX, pinY - 22f, 5f, dotPaint)
-        return out
     }
 
-    private fun applyDestPhotoBitmap(bmp: Bitmap?) {
+    private fun applyDestPhotos(photos: List<Bitmap>) {
         val ext = if (!navActive) externalNavSnap else null
         val isNav = (navActive && destPos != null) || ext != null
-        val show = bmp != null && destPos != null && ext == null
-        if (!show) {
+        val activeTarget = destPos != null || inspectedPlace != null
+        if (photos.isEmpty() || !activeTarget || ext != null) {
             destThumbView.visibility = View.GONE
-            destBannerPhotoView.visibility = View.GONE
+            destPhotoGalleryRow.removeAllViews()
+            destPhotoGalleryWrap.visibility = View.GONE
             return
         }
-        destThumbView.setImageBitmap(bmp)
-        destBannerPhotoView.setImageBitmap(bmp)
-        // Prominent square thumbnail in route overview; tucked inside expanded drawer during active nav
+        destThumbView.setImageBitmap(photos.first())
         destThumbView.visibility = if (!isNav) View.VISIBLE else View.GONE
-        destBannerPhotoView.visibility = View.VISIBLE
+
+        destPhotoGalleryRow.removeAllViews()
+        val multi = photos.size > 1
+        destPhotoCountText.text = if (multi) {
+            "Google Maps Photos (${photos.size}) · Swipe to browse · Tap to zoom →"
+        } else {
+            "Google Maps Photo · Tap to view"
+        }
+        val cardW = if (multi) ui.dp(176) else ui.dp(296)
+        val cardH = if (multi) ui.dp(116) else ui.dp(136)
+        photos.forEachIndexed { idx, bmp ->
+            val iv = ImageView(ui.ctx).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setImageBitmap(bmp)
+                isClickable = true
+                isFocusable = true
+                clipRoundedView(this, ui.dp(13).toFloat())
+                setOnClickListener { showPhotoGalleryDialog(photos, idx) }
+            }
+            destPhotoGalleryRow.addView(
+                iv,
+                LinearLayout.LayoutParams(cardW, cardH).apply {
+                    if (idx > 0) marginStart = ui.dp(8)
+                },
+            )
+        }
+        destPhotoGalleryWrap.visibility = View.VISIBLE
+    }
+
+    private fun showPhotoGalleryDialog(photos: List<Bitmap>, startIndex: Int) {
+        if (photos.isEmpty()) return
+        val placeTitle = destLabel ?: inspectedPlace?.name ?: "Place Photos"
+        val counter = ui.text("${startIndex + 1} / ${photos.size}", 12.5f, Palette.MUTED, Ui.Weight.BOLD)
+        val strip = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val itemW = (ui.ctx.resources.displayMetrics.widthPixels - ui.dp(68)).coerceAtLeast(ui.dp(250))
+        val itemH = ui.dp(270)
+        photos.forEachIndexed { idx, bmp ->
+            val iv = ImageView(ui.ctx).apply {
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                setImageBitmap(bmp)
+                clipRoundedView(this, ui.dp(16).toFloat())
+            }
+            strip.addView(
+                iv,
+                LinearLayout.LayoutParams(itemW, itemH).apply {
+                    if (idx > 0) marginStart = ui.dp(10)
+                },
+            )
+        }
+        val scroll = HorizontalScrollView(ui.ctx).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_ALWAYS
+            addView(strip)
+            post {
+                val targetX = startIndex * (itemW + ui.dp(10))
+                scrollTo(targetX, 0)
+            }
+            setOnScrollChangeListener { _, scrollX, _, _, _ ->
+                val cur = ((scrollX + itemW / 2) / (itemW + ui.dp(10))).coerceIn(0, photos.lastIndex)
+                counter.text = "${cur + 1} / ${photos.size}"
+            }
+        }
+        val content = ui.vstack(
+            8,
+            ui.hstack(8, ui.text(placeTitle, 16f, Palette.TEXT, Ui.Weight.BOLD).apply {
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }, counter),
+            scroll,
+        ).apply {
+            setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14))
+        }
+        AlertDialog.Builder(host, host.dialogTheme)
+            .setView(content)
+            .setPositiveButton("Close", null)
+            .show()
     }
 
     private fun fetchPlacePhotoBitmap(photoName: String): Bitmap? {
@@ -4841,10 +5137,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         destLabel = null
         destPlaceId = null
         destQueryText = null
-        destPhotoName = null
+        destPhotoNames = emptyList()
+        startNavWhenRouteReady = false
+        inspectedPlace = null
+        inspectReqGen++
         photoFetchGen++
-        destThumbView.visibility = View.GONE
-        destBannerPhotoView.visibility = View.GONE
+        applyDestPhotos(emptyList())
+        jsEval("clearInspectPin();")
         layerPopupOpen = false
         clearSearchInputsOnly()
         lastAutoSyncedHint = null
@@ -4886,6 +5185,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         } else {
             0
         }
+        val extraInspect = if (inspectTopCard.visibility == View.VISIBLE) {
+            (inspectTopCard.height.takeIf { it > 0 } ?: ui.dp(58)) + ui.dp(6)
+        } else {
+            0
+        }
         val targetMargin = if (isNav) {
             val bannerBottom = if (navTopWrap.visibility == View.VISIBLE && navTopWrap.height > 0) {
                 topStack.paddingTop + navTopWrap.height + extraAlt + extraFuel + ui.dp(10)
@@ -4894,7 +5198,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             }
             maxOf(ui.dp(172) + extraAlt + extraFuel, bannerBottom)
         } else {
-            ui.dp(84) + extraFuel
+            ui.dp(84) + extraFuel + extraInspect
         }
         if (lp.topMargin != targetMargin) {
             lp.topMargin = targetMargin
@@ -4921,8 +5225,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
         fixKeyBtn.visibility = if (mapAuthError) View.VISIBLE else View.GONE
         navCloseLeftBtn.visibility = if (isNav) View.VISIBLE else View.GONE
-        clearBtn.visibility = if (!isNav && dest != null) View.VISIBLE else View.GONE
+        clearBtn.visibility = if (!isNav && (dest != null || inspectedPlace != null)) View.VISIBLE else View.GONE
         modeTabBar.visibility = if (isNav) View.GONE else View.VISIBLE
+        inspectTopCard.visibility = if (!isNav && dest == null && inspectedPlace != null) View.VISIBLE else View.GONE
+        inspectedPlace?.let { p ->
+            if (inspectTopCard.visibility == View.VISIBLE) {
+                inspectTopTitle.text = p.name
+                inspectTopInfo.text = p.info
+            }
+        }
         navSpeedBubble.visibility = if (isNav) View.VISIBLE else View.GONE
         navSpeedNum.text = if (liveSpeed > 0) liveSpeed.toString() else "--"
         externalMapsBtn.visibility = if (ext != null) View.GONE else View.VISIBLE
@@ -4997,7 +5308,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         )
 
         if (ext != null) {
-            applyDestPhotoBitmap(null)
+            applyDestPhotos(emptyList())
             val etaClock = ext.eta?.format(clockFmt)
             val hint = ext.destinationHint ?: destLabel ?: ext.roadHint
             val minOnly = ext.remainingSeconds?.let { "${(it / 60).coerceAtLeast(1)} min" }
@@ -5018,35 +5329,57 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             return
         }
         if (dest == null) {
-            applyDestPhotoBitmap(null)
+            val insp = inspectedPlace
+            if (insp != null) {
+                val iCoordKey = coordPhotoKey(insp.point, insp.name)
+                val inspPhotos = (insp.placeId?.let { placePhotosCache[it] })
+                    ?: (iCoordKey?.let { placePhotosCache[it] })
+                    ?: emptyList()
+                applyDestPhotos(inspPhotos)
+                etaTitle.setTextColor(Palette.TEXT)
+                etaTitle.textSize = 16f
+                etaTitle.text = insp.name
+                peekSubText.text = insp.info
+                metaText.text = listOfNotNull(insp.name, insp.info, "Tap ↗ on top or Route below to ride here").distinct().joinToString(" · ")
+                dashNavBtn.visibility = View.VISIBLE
+                dashNavBtn.text = "Route"
+                dashNavBtn.background = ui.accentPressable(14)
+                dashNavBtn.setTextColor(Palette.ON_ACCENT)
+                dashNavBtn.setOnClickListener { navigateToInspectedPlace(autoStartNav = false) }
+                return
+            }
+            applyDestPhotos(emptyList())
             etaTitle.setTextColor(Palette.TEXT)
             etaTitle.textSize = 16f
             etaTitle.text = if (mapAuthError) "Maps API Key Error" else (note ?: Parking.get(host)?.place?.let { "Near $it" } ?: "Ready (${travelModeShortLabel(tMode)})")
             peekSubText.text = if (mapAuthError) {
                 "Swipe up or tap to edit API key"
             } else if (sheetExpanded) {
-                "Search destination or drop 📍 Pin"
+                "Search destination, tap map, or drop 📍 Pin"
             } else {
-                "Tap or swipe up for map controls"
+                "Tap any place on map or search"
             }
             metaText.text = if (mapAuthError) {
                 note ?: "Google Maps rejected this key — tap Edit Key or Minimal"
             } else {
                 currentPos?.let {
-                    "GPS ${String.format(Locale.US, "%.4f, %.4f", it.latitude, it.longitude)} · Search or tap 📍 Pin"
-                } ?: "Waiting for GPS fix · Search or tap 📍 Pin"
+                    "GPS ${String.format(Locale.US, "%.4f, %.4f", it.latitude, it.longitude)} · Search or tap map"
+                } ?: "Waiting for GPS fix · Search or tap map"
             }
             dashNavBtn.visibility = View.VISIBLE
             dashNavBtn.text = "Open Maps"
             dashNavBtn.background = ui.accentPressable(14)
             dashNavBtn.setTextColor(Palette.ON_ACCENT)
+            dashNavBtn.setOnClickListener { toggleInAppNavigation() }
             return
         }
         val coordKey = coordPhotoKey(dest, destLabel)
-        val cachedPhoto = (destPhotoName?.let { placePhotoCache[it] })
-            ?: (destPlaceId?.let { placePhotoCache[it] })
-            ?: (coordKey?.let { placePhotoCache[it] })
-        applyDestPhotoBitmap(cachedPhoto)
+        val cachedPhotos = destPhotoNames.firstNotNullOfOrNull { placePhotosCache[it] }
+            ?: (destPlaceId?.let { placePhotosCache[it] })
+            ?: (coordKey?.let { placePhotosCache[it] })
+            ?: emptyList()
+        applyDestPhotos(cachedPhotos)
+        dashNavBtn.setOnClickListener { toggleInAppNavigation() }
         val secs = routeDurationSec
         val dist = routeDistanceM
         if (navActive && secs != null && dist != null) {
@@ -5425,8 +5758,18 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val costHigh = RouteFuelPredictor.formatCostRupees(cost.maxCostInr)
         val costMid = RouteFuelPredictor.formatCostRupees(cost.expectedCostInr)
         val costBand = if (costLow == costHigh) costMid else "$costLow–$costHigh"
-        fuelPlanText.text = "⛽ E20 $costBand ($litresStr) · 47–55 km/L @ ₹111.90/L"
         val startB = plan.startBars
+        val tankTag = if (startB != null) {
+            val endStr = when (val endB = plan.projectedEndBars) {
+                null -> ""
+                0 -> "→Res"
+                else -> "→$endB/5"
+            }
+            "Tank $startB/5$endStr · "
+        } else {
+            ""
+        }
+        fuelPlanText.text = "⛽ ${tankTag}E20 $costBand ($litresStr) · 47–55 km/L @ ₹111.90/L"
         if (startB != null) {
             fuelGaugeView.visibility = View.VISIBLE
             fuelGaugeView.setLevels(startB, plan.projectedEndBars)
@@ -5678,10 +6021,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             <body>
               <div id="map"></div>
               <script>
-                let map, scooterMarker, destMarker, outerLine, innerLine, completedCasing, completedCore, trafficLayer;
+                let map, scooterMarker, destMarker, inspectMarker, outerLine, innerLine, completedCasing, completedCore, trafficLayer;
+                let placesService = null;
                 let trafficLines = [];
                 let altLines = [];
                 let fuelMarkers = [];
+                let lastFuelsData = [];
                 let routeLabelMarkers = [];
                 let pressTimer = null;
                 let currentTravelMode = ${prefs.travelMode};
@@ -5806,6 +6151,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       gestureHandling: 'greedy'
                     });
 
+                    try {
+                      const placesLib = await google.maps.importLibrary('places');
+                      if (placesLib && placesLib.PlacesService) {
+                        placesService = new placesLib.PlacesService(map);
+                      } else if (google.maps.places && google.maps.places.PlacesService) {
+                        placesService = new google.maps.places.PlacesService(map);
+                      }
+                    } catch (_) {}
+
                     trafficLayer = new google.maps.TrafficLayer();
                     scooterMarker = new google.maps.Marker({
                       position: { lat: $lat, lng: $lng },
@@ -5828,6 +6182,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     map.addListener('heading_changed', () => {
                       AccessBridge.onCameraHeading(map.getHeading() || 0);
                     });
+                    map.addListener('zoom_changed', () => {
+                      if (lastFuelsData && lastFuelsData.length > 0) renderNonOverlappingFuelMarkers();
+                    });
                     map.addListener('contextmenu', (e) => {
                       if (e && e.latLng) AccessBridge.onLongPress(e.latLng.lat(), e.latLng.lng());
                     });
@@ -5835,6 +6192,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       if (pinModeActive && e && e.latLng) {
                         pinModeActive = false;
                         AccessBridge.onLongPress(e.latLng.lat(), e.latLng.lng());
+                      } else if (e && e.latLng) {
+                        if (e.placeId && e.stop) e.stop();
+                        AccessBridge.onMapTap();
+                        AccessBridge.onMapInspect(e.latLng.lat(), e.latLng.lng(), e.placeId || '');
                       } else {
                         AccessBridge.onMapTap();
                       }
@@ -5875,6 +6236,102 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       if (c) AccessBridge.onLongPress(c.lat(), c.lng());
                     };
 
+                    window.setInspectPin = function(lat, lng) {
+                      if (!map) return;
+                      if (inspectMarker) { inspectMarker.setMap(null); inspectMarker = null; }
+                      inspectMarker = new google.maps.Marker({
+                        position: { lat: lat, lng: lng },
+                        map: map,
+                        zIndex: 900
+                      });
+                    };
+                    window.clearInspectPin = function() {
+                      if (inspectMarker) { inspectMarker.setMap(null); inspectMarker = null; }
+                    };
+
+                    function emitJsPlaceResult(reqId, inspectId, isInspect, place, fallbackLat, fallbackLng) {
+                      if (!place) return;
+                      const urls = [];
+                      if (place.photos && place.photos.length) {
+                        for (let i = 0; i < Math.min(place.photos.length, 10); i++) {
+                          try {
+                            const u = place.photos[i].getUrl({ maxWidth: 640 });
+                            if (u) urls.push(u);
+                          } catch (_) {}
+                        }
+                      }
+                      const loc = place.geometry && place.geometry.location;
+                      AccessBridge.onJsPlaceDetails(JSON.stringify({
+                        reqId: reqId,
+                        inspectId: inspectId,
+                        isInspect: !!isInspect,
+                        placeId: place.place_id || '',
+                        name: place.name || '',
+                        address: place.formatted_address || '',
+                        vicinity: place.vicinity || '',
+                        types: place.types || [],
+                        rating: typeof place.rating === 'number' ? place.rating : null,
+                        ratingCount: typeof place.user_ratings_total === 'number' ? place.user_ratings_total : 0,
+                        lat: loc ? loc.lat() : fallbackLat,
+                        lng: loc ? loc.lng() : fallbackLng,
+                        photoUrls: urls
+                      }));
+                    }
+
+                    window.fetchJsPlaceDetailsAndPhotos = function(reqId, inspectId, placeId, queryText, lat, lng, isInspect) {
+                      if (!placesService) return;
+                      const fields = ['place_id', 'name', 'formatted_address', 'vicinity', 'types', 'rating', 'user_ratings_total', 'geometry', 'photos'];
+                      if (placeId) {
+                        placesService.getDetails({ placeId: placeId, fields: fields }, (place, status) => {
+                          if (status === google.maps.places.PlacesServiceStatus.OK && place) {
+                            emitJsPlaceResult(reqId, inspectId, isInspect, place, lat, lng);
+                          } else if (queryText) {
+                            window.fetchJsPlaceDetailsAndPhotos(reqId, inspectId, '', queryText, lat, lng, isInspect);
+                          }
+                        });
+                        return;
+                      }
+                      if (queryText) {
+                        placesService.findPlaceFromQuery({
+                          query: queryText,
+                          locationBias: { radius: 25000, center: { lat: lat, lng: lng } },
+                          fields: ['place_id', 'name', 'formatted_address', 'geometry', 'photos']
+                        }, (results, status) => {
+                          if (status === google.maps.places.PlacesServiceStatus.OK && results && results[0]) {
+                            const first = results[0];
+                            if (first.place_id) {
+                              placesService.getDetails({ placeId: first.place_id, fields: fields }, (fullPlace, dStatus) => {
+                                if (dStatus === google.maps.places.PlacesServiceStatus.OK && fullPlace) {
+                                  emitJsPlaceResult(reqId, inspectId, isInspect, fullPlace, lat, lng);
+                                } else {
+                                  emitJsPlaceResult(reqId, inspectId, isInspect, first, lat, lng);
+                                }
+                              });
+                            } else {
+                              emitJsPlaceResult(reqId, inspectId, isInspect, first, lat, lng);
+                            }
+                          }
+                        });
+                        return;
+                      }
+                      if (isInspect) {
+                        placesService.nearbySearch({ location: { lat: lat, lng: lng }, radius: 130 }, (results, status) => {
+                          if (status === google.maps.places.PlacesServiceStatus.OK && results && results.length) {
+                            const pick = results.find(r => r && r.place_id && r.name && !(r.types || []).includes('locality')) || results[0];
+                            if (pick && pick.place_id) {
+                              placesService.getDetails({ placeId: pick.place_id, fields: fields }, (fullPlace, dStatus) => {
+                                if (dStatus === google.maps.places.PlacesServiceStatus.OK && fullPlace) {
+                                  emitJsPlaceResult(reqId, inspectId, true, fullPlace, lat, lng);
+                                } else {
+                                  emitJsPlaceResult(reqId, inspectId, true, pick, lat, lng);
+                                }
+                              });
+                            }
+                          }
+                        });
+                      }
+                    };
+
                     AccessBridge.onMapReady();
                   } catch (e) {
                     AccessBridge.onMapError('3D Map load failed: ' + (e && e.message ? e.message : e));
@@ -5899,36 +6356,75 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 }
 
                 function fuelPinSvg(bars, kmText, colorHex) {
-                  const label = bars + '▮ ' + kmText;
+                  const barLabel = (bars <= 0 ? 'Res' : (bars + '/5'));
+                  const textStr = barLabel + ' · ' + kmText;
+                  let segs = '';
+                  for (let i = 0; i < 5; i++) {
+                    const lit = bars > i;
+                    const sx = 24 + i * 6;
+                    segs += '<rect x="' + sx + '" y="19" width="4.5" height="3" rx="1" fill="' + (lit ? colorHex : '#334155') + '"/>';
+                  }
                   const svg =
-                    '<svg xmlns="http://www.w3.org/2000/svg" width="76" height="30" viewBox="0 0 76 30">' +
-                    '<rect x="1" y="2" width="74" height="22" rx="11" fill="#0F172A" fill-opacity="0.93" stroke="' + colorHex + '" stroke-width="2"/>' +
-                    '<circle cx="13" cy="13" r="5" fill="' + colorHex + '"/>' +
-                    '<text x="45" y="16.5" text-anchor="middle" font-family="sans-serif" font-size="10.5" font-weight="700" fill="#F8FAFC">' + label + '</text>' +
-                    '<polygon points="34,24 42,24 38,29" fill="' + colorHex + '"/>' +
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="31" viewBox="0 0 96 31">' +
+                    '<rect x="1" y="1" width="94" height="24" rx="12" fill="#0F172A" fill-opacity="0.95" stroke="' + colorHex + '" stroke-width="1.8"/>' +
+                    '<path d="M9 17V7.5C9 6.67 9.67 6 10.5 6H15.5C16.33 6 17 6.67 17 7.5V17H9ZM11 8V11.5H15V8H11ZM17 9.5H18.2C18.75 9.5 19.2 9.95 19.2 10.5V14.5C19.2 15.05 19.65 15.5 20.2 15.5C20.75 15.5 21.2 15.05 21.2 14.5V9.8L19.4 8L20.1 7.3L22.2 9.4V14.5C22.2 15.6 21.3 16.5 20.2 16.5C19.1 16.5 18.2 15.6 18.2 14.5V11H17V9.5Z" fill="' + colorHex + '"/>' +
+                    '<text x="58" y="14.5" text-anchor="middle" font-family="sans-serif" font-size="10.2" font-weight="700" fill="#F8FAFC">' + escXml(textStr) + '</text>' +
+                    segs +
+                    '<polygon points="44,25 52,25 48,30" fill="' + colorHex + '"/>' +
                     '</svg>';
                   return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg);
                 }
 
-                window.setFuelMarkers = function(fuels) {
+                function fuelOverlapsRouteLabels(lat, lng) {
+                  if (!map) return false;
+                  const proj = map.getProjection && map.getProjection();
+                  const zoom = map.getZoom ? (map.getZoom() || 12) : 12;
+                  const scale = Math.pow(2, zoom);
+                  const blocked = [];
+                  routeLabelMarkers.forEach(m => { const p = m && m.getPosition && m.getPosition(); if (p) blocked.push({ p: p, hw: 96, hh: 36 }); });
+                  if (destMarker && destMarker.getPosition()) blocked.push({ p: destMarker.getPosition(), hw: 44, hh: 44 });
+                  if (scooterMarker && scooterMarker.getPosition()) blocked.push({ p: scooterMarker.getPosition(), hw: 48, hh: 48 });
+                  if (proj) {
+                    const fp = proj.fromLatLngToPoint(new google.maps.LatLng(lat, lng));
+                    if (fp) {
+                      const fx = fp.x * scale, fy = fp.y * scale;
+                      for (let i = 0; i < blocked.length; i++) {
+                        const bp = proj.fromLatLngToPoint(blocked[i].p);
+                        if (!bp) continue;
+                        if (Math.abs(fx - bp.x * scale) < (48 + blocked[i].hw) && Math.abs(fy - bp.y * scale) < (16 + blocked[i].hh)) {
+                          return true;
+                        }
+                      }
+                    }
+                  }
+                  return false;
+                }
+
+                function renderNonOverlappingFuelMarkers() {
                   fuelMarkers.forEach(m => m.setMap(null));
                   fuelMarkers = [];
-                  if (!map || !fuels || fuels.length === 0) return;
-                  fuels.forEach(f => {
+                  if (!map || !lastFuelsData || lastFuelsData.length === 0) return;
+                  lastFuelsData.forEach(f => {
+                    if (fuelOverlapsRouteLabels(f.lat, f.lng)) return;
                     const m = new google.maps.Marker({
                       position: { lat: f.lat, lng: f.lng },
                       map: map,
-                      title: 'Fuel ' + f.bars + ' bars at ' + f.km,
-                      zIndex: 45,
+                      title: 'Fuel ' + (f.bars <= 0 ? 'Reserve' : (f.bars + '/5 bars')) + ' at ' + f.km,
+                      zIndex: 30,
                       clickable: false,
                       icon: {
                         url: fuelPinSvg(f.bars, f.km, f.color || '#16A34A'),
-                        scaledSize: new google.maps.Size(76, 30),
-                        anchor: new google.maps.Point(38, 29)
+                        scaledSize: new google.maps.Size(96, 31),
+                        anchor: new google.maps.Point(48, 30)
                       }
                     });
                     fuelMarkers.push(m);
                   });
+                }
+
+                window.setFuelMarkers = function(fuels) {
+                  lastFuelsData = Array.isArray(fuels) ? fuels : [];
+                  renderNonOverlappingFuelMarkers();
                 };
 
                 function clearActiveLinesOnly() {
@@ -5946,6 +6442,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   altLines = [];
                   fuelMarkers.forEach(m => m.setMap(null));
                   fuelMarkers = [];
+                  lastFuelsData = [];
                   routeLabelMarkers.forEach(m => m.setMap(null));
                   routeLabelMarkers = [];
                 }
@@ -6228,6 +6725,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     points.forEach(p => bounds.extend(p));
                     bounds.extend(dest);
                     map.fitBounds(bounds, { top: 90, bottom: 170, left: 40, right: 60 });
+                    setTimeout(renderNonOverlappingFuelMarkers, 140);
                   }
                 };
 
@@ -6242,7 +6740,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   clearRouteLinesOnly();
                 };
               </script>
-              <script async src="https://maps.googleapis.com/maps/api/js?key=$safeKey&v=weekly&loading=async&language=en&region=IN&libraries=maps,core&callback=initMap"></script>
+              <script async src="https://maps.googleapis.com/maps/api/js?key=$safeKey&v=weekly&loading=async&language=en&region=IN&libraries=maps,core,places&callback=initMap"></script>
             </body>
             </html>
         """.trimIndent()
