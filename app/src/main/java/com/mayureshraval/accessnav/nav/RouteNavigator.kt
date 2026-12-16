@@ -53,6 +53,16 @@ object RouteNavigator {
     private const val STEP_ADVANCE_M = 28.0
     private const val OFF_ROUTE_M = 38.0
     private const val ARRIVAL_M = 30.0
+    private const val TURN_PREVIEW_METERS = 350.0
+    private val ROUNDABOUT_ICONS = setOf(
+        ClusterIcon.ENTER_ROUNDABOUT,
+        ClusterIcon.RAB_CW_45, ClusterIcon.RAB_CW_90, ClusterIcon.RAB_CW_135,
+        ClusterIcon.RAB_CW_180, ClusterIcon.RAB_CW_225, ClusterIcon.RAB_CW_270,
+        ClusterIcon.RAB_CW_315,
+        ClusterIcon.RAB_CCW_45, ClusterIcon.RAB_CCW_90, ClusterIcon.RAB_CCW_135,
+        ClusterIcon.RAB_CCW_180, ClusterIcon.RAB_CCW_225, ClusterIcon.RAB_CCW_270,
+        ClusterIcon.RAB_CCW_315,
+    )
 
     fun evaluate(
         steps: List<RouteStep>,
@@ -149,9 +159,17 @@ object RouteNavigator {
         val rawNextIcon: ClusterIcon?
 
         if (upcoming != null) {
-            bannerIcon = mapManeuverToIcon(upcoming.maneuver, upcoming.instruction, leftHandTraffic)
-            bannerInstruction = upcoming.instruction.ifBlank { bannerIcon.label }
-            rawNextIcon = thenStep?.let { mapManeuverToIcon(it.maneuver, it.instruction, leftHandTraffic) }
+            val maneuverIcon = iconForStep(upcoming, leftHandTraffic)
+            // Keep the rider oriented on the current road until the next maneuver
+            // is within 350 m. Do not show or announce a distant turn as immediate.
+            val showTurnNow = maneuverIcon in ROUNDABOUT_ICONS || distLeftInStep <= TURN_PREVIEW_METERS
+            bannerIcon = if (showTurnNow) maneuverIcon else ClusterIcon.STRAIGHT
+            bannerInstruction = if (showTurnNow) {
+                upcoming.instruction.ifBlank { maneuverIcon.label }
+            } else {
+                "Continue straight"
+            }
+            rawNextIcon = thenStep?.let { iconForStep(it, leftHandTraffic) }
             rawNextInst = thenStep?.instruction?.takeIf { it.isNotBlank() }
         } else {
             val rawLast = currentStep.instruction.ifBlank { "Arrive at $destLabel" }
@@ -186,6 +204,42 @@ object RouteNavigator {
         val normA = a.replace(Regex("""\s+"""), " ").trim()
         val normB = b.replace(Regex("""\s+"""), " ").trim()
         return normA.equals(normB, ignoreCase = true)
+    }
+
+    private fun iconForStep(step: RouteStep, leftHandTraffic: Boolean): ClusterIcon {
+        val maneuver = step.maneuver.trim().uppercase()
+        if (maneuver == "ROUNDABOUT_LEFT" || maneuver == "ROUNDABOUT_RIGHT") {
+            roundaboutIconFromGeometry(step, leftHandTraffic)?.let { return it }
+        }
+        return mapManeuverToIcon(step.maneuver, step.instruction, leftHandTraffic)
+    }
+
+    /**
+     * Uses the route polyline's actual change in travel bearing through a
+     * roundabout. Exit numbers alone are unreliable on non-standard layouts.
+     * The angle is bucketed into the same 45-degree variants drawn by TurnArt.
+     */
+    private fun roundaboutIconFromGeometry(step: RouteStep, leftHandTraffic: Boolean): ClusterIcon? {
+        val pts = stepPolyline(step)
+        if (pts.size < 3) return null
+        val first = (0 until pts.lastIndex).firstOrNull {
+            haversineMeters(pts[it], pts[it + 1]) >= 2.0
+        } ?: return null
+        val last = (pts.lastIndex - 1 downTo 0).firstOrNull {
+            haversineMeters(pts[it], pts[it + 1]) >= 2.0
+        } ?: return null
+        val entryBearing = bearingDegrees(pts[first], pts[first + 1])
+        val exitBearing = bearingDegrees(pts[last], pts[last + 1])
+        val signed = ((exitBearing - entryBearing + 540f) % 360f) - 180f
+        val travelled = if (leftHandTraffic) {
+            if (signed < 0f) signed + 360f else signed
+        } else {
+            if (signed > 0f) 360f - signed else -signed
+        }
+        // A tiny delta usually means the polyline omits the circular arc;
+        // fall back to the textual exit number in that case.
+        if (travelled < 35f) return null
+        return ClusterIcon.roundabout(travelled.coerceIn(0f, 359.9f), leftHandTraffic)
     }
 
     fun mapManeuverToIcon(maneuver: String, instruction: String, leftHandTraffic: Boolean = true): ClusterIcon {
