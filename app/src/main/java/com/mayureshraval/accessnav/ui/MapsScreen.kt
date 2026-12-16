@@ -1872,7 +1872,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 distText
             } else {
                 val est = RouteFuelPredictor.estimateE20Cost(dM, sec, tr, pCnt)
-                "$distText · ${RouteFuelPredictor.formatCostRupees(est.midCostInr)}"
+                "$distText · ${RouteFuelPredictor.formatCostRupees(est.expectedCostInr)}"
             }
             return l1 to l2
         }
@@ -2613,8 +2613,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
         modeTabBar.update(
             prefs.travelMode,
-            routeDistanceM ?: externalNavSnap?.distanceMeters,
-            routeDurationSec ?: externalNavSnap?.durationSeconds,
+            routeDistanceM ?: externalNavSnap?.remainingMeters?.toInt(),
+            routeDurationSec ?: externalNavSnap?.remainingSeconds,
         )
 
         pinBtn.background = if (pinDropMode) {
@@ -4144,13 +4144,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             host.toast("Only one route available")
             return
         }
+        val is24 = DateFormat.is24HourFormat(host)
+        val clockFmt = DateTimeFormatter.ofPattern(if (is24) "HH:mm" else "h:mm a", Locale.US)
         val items = routeOptions.mapIndexed { idx, r ->
             val min = (r.durationSeconds / 60).coerceAtLeast(1)
             val road = r.description.ifBlank { "Route ${idx + 1}" }
             val cost = RouteFuelPredictor.estimateE20Cost(r.distanceMeters, r.durationSeconds, r.trafficIntervals, r.points.size)
-            val costTag = if (prefs.travelMode == Prefs.TRAVEL_WALK) "" else " · ${RouteFuelPredictor.formatCostRupees(cost.midCostInr)} E20"
+            val costTag = if (prefs.travelMode == Prefs.TRAVEL_WALK) "" else " · ${RouteFuelPredictor.formatCostRupees(cost.expectedCostInr)} E20"
+            val etaStr = LocalTime.now().plusSeconds(r.durationSeconds.toLong()).format(clockFmt)
             val mark = if (idx == selectedRouteIndex) "✓ " else ""
-            "$mark$min min · ${formatMeters(r.distanceMeters)}$costTag · via $road (ETA ${formatClockEta(r.durationSeconds)})"
+            "$mark$min min · ${formatDist(r.distanceMeters.toDouble())}$costTag · via $road (ETA $etaStr)"
         }.toTypedArray()
         AlertDialog.Builder(host, host.dialogTheme)
             .setTitle("Choose Route (${routeOptions.size})")
@@ -4856,10 +4859,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             trafficIntervals = activeTrafficIntervals,
             pointCount = activeRoutePoints.size,
         )
-        val litresStr = String.format(Locale.US, "%.2f L", cost.midLitres)
-        val costLow = RouteFuelPredictor.formatCostRupees(cost.lowCostInr)
-        val costHigh = RouteFuelPredictor.formatCostRupees(cost.highCostInr)
-        val costMid = RouteFuelPredictor.formatCostRupees(cost.midCostInr)
+        val litresStr = String.format(Locale.US, "%.2f L", cost.expectedLitres)
+        val costLow = RouteFuelPredictor.formatCostRupees(cost.minCostInr)
+        val costHigh = RouteFuelPredictor.formatCostRupees(cost.maxCostInr)
+        val costMid = RouteFuelPredictor.formatCostRupees(cost.expectedCostInr)
         val costBand = if (costLow == costHigh) costMid else "$costLow–$costHigh"
         fuelPlanText.text = "⛽ E20 $costBand ($litresStr) · 47–55 km/L @ ₹111.90/L"
         val startB = plan.startBars
