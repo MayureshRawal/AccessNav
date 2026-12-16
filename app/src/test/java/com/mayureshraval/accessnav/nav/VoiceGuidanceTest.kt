@@ -17,7 +17,10 @@ class VoiceGuidanceTest {
 
     @Test fun computesAnnouncementBands() {
         assertEquals(0, VoiceGuidance.distanceBand(500.0))
+        assertEquals(0, VoiceGuidance.distanceBand(101.0))
         assertEquals(1, VoiceGuidance.distanceBand(100.0))
+        assertEquals(1, VoiceGuidance.distanceBand(26.0))
+        assertEquals(2, VoiceGuidance.distanceBand(25.0))
         assertEquals(2, VoiceGuidance.distanceBand(20.0))
     }
 
@@ -59,9 +62,9 @@ class VoiceGuidanceTest {
     @Test fun alertsOnlySpeaksFinalTurnRerouteAndArrival() {
         val p = VoiceGuidance.VoicePlanner(VoiceGuidance.MODE_ALERTS_ONLY)
         assertNull(p.onNavigationStarted("Thane Station", guidance(meters = 450.0)))
-        // Approach band (> 85m) stays silent in Alerts Only
+        // Approach band (> 25m) stays silent in Alerts Only
         assertNull(p.onGuidanceUpdate(guidance(meters = 240.0), "Thane Station", 1_000L))
-        // Final band (<= 85m) speaks
+        // Final band (<= 25m) speaks
         assertEquals("Turn left toward Waghbil Road", p.onGuidanceUpdate(guidance(meters = 20.0), "Thane Station", 2_000L))
         // No duplicate within same band
         assertNull(p.onGuidanceUpdate(guidance(meters = 18.0), "Thane Station", 3_000L))
