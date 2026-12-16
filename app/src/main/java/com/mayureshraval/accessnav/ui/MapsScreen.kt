@@ -150,6 +150,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val placePhotosCache = HashMap<String, List<Bitmap>>()
     private var photoFetchGen = 0
     private var destPhotosFallback = false
+    private var fallbackLabel = "Area preview"
+    @Volatile private var photoFailNote: String? = null
     private var inspectedPlace: InspectedPlace? = null
     private var inspectReqGen = 0
     private var startNavWhenRouteReady = false
@@ -4729,6 +4731,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         ).joinToString(" · ")
         inspectedPlace = InspectedPlace(pt, initName, initInfo, placeId, loading = true)
         destPhotosFallback = false
+        photoFailNote = null
         applyDestPhotos(emptyList())
         jsEval("setInspectPin(${pt.latitude}, ${pt.longitude});")
         refresh3dHud()
@@ -4785,6 +4788,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 refresh3dHud()
             }
             if (restBitmaps.isEmpty()) {
+                if (photoFailNote == null) {
+                    photoFailNote = when {
+                        !hasApiKey -> "no API key"
+                        placeId.isNullOrBlank() -> "no place id"
+                        restPlace == null -> "details unavailable"
+                        restPlace.photoNames.isEmpty() -> "no photos listed"
+                        else -> null
+                    }
+                }
                 val fbLabel = restPlace?.title ?: geoName?.substringBefore(',')?.trim()
                 applyFallbackPhotosIfEmpty(photoGen, restPlace?.point ?: pt, restPlace?.placeId ?: placeId, fbLabel)
             }
@@ -4861,6 +4873,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             return
         }
         destPhotosFallback = false
+        photoFailNote = null
         applyDestPhotos(emptyList())
         val hasNamedFallback = !label.isNullOrBlank() &&
             !label.equals("Pinned Destination", ignoreCase = true) &&
@@ -4906,13 +4919,28 @@ class MapsScreen(host: MainActivity) : Screen(host) {
      * later (e.g. from the Maps JS path) replace these.
      */
     private fun applyFallbackPhotosIfEmpty(gen: Int, target: GeoPoint, placeId: String?, label: String?) {
+        var kind = "Area preview"
+        var fallback: List<Bitmap> = emptyList()
         val wiki = fetchWikipediaPhotoBitmap(target, label)
-        val fallback: List<Bitmap> = if (wiki != null) listOf(wiki) else listOfNotNull(fetchGeoTileSnapshot(target))
+        if (wiki != null) {
+            fallback = listOf(wiki)
+            kind = "Wikipedia photo"
+        } else {
+            val nearby = fetchCommonsNearbyPhotos(target)
+            if (nearby.isNotEmpty()) {
+                fallback = nearby
+                kind = "Nearby photos (Wikimedia Commons)"
+            } else {
+                fallback = listOfNotNull(fetchGeoTileSnapshot(target))
+            }
+        }
         if (fallback.isEmpty()) return
+        val note = photoFailNote?.let { " · Google: $it" }.orEmpty()
         host.runOnUiThread {
             if (gen != photoFetchGen || (destPos == null && inspectedPlace == null)) return@runOnUiThread
             if (destPhotoGalleryWrap.visibility == View.VISIBLE && !destPhotosFallback) return@runOnUiThread
             destPhotosFallback = true
+            fallbackLabel = kind + note
             applyDestPhotos(fallback)
         }
     }
@@ -4968,6 +4996,51 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
     }
 
+    /** Real photos taken within ~300 m, from Wikimedia Commons geosearch. Free, no key. */
+    private fun fetchCommonsNearbyPhotos(target: GeoPoint): List<Bitmap> {
+        val out = ArrayList<Bitmap>(4)
+        try {
+            val api = URL(
+                String.format(
+                    Locale.US,
+                    "https://commons.wikimedia.org/w/api.php?action=query&generator=geosearch&ggscoord=%.5f%%7C%.5f&ggsradius=300&ggsnamespace=6&ggslimit=12&prop=imageinfo&iiprop=url&iiurlwidth=640&format=json",
+                    target.latitude,
+                    target.longitude,
+                ),
+            )
+            val conn = (api.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 3_000
+                readTimeout = 3_500
+                setRequestProperty("User-Agent", "SuperAccess/1.0 (https://github.com/MayureshRawal/AccessNav)")
+            }
+            if (conn.responseCode !in 200..299) return out
+            val pages = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                .optJSONObject("query")?.optJSONObject("pages") ?: return out
+            val urls = ArrayList<String>()
+            val keys = pages.keys()
+            while (keys.hasNext()) {
+                val info = pages.optJSONObject(keys.next())?.optJSONArray("imageinfo")?.optJSONObject(0) ?: continue
+                val u = info.optString("thumburl").trim().ifBlank { info.optString("url").trim() }
+                val l = u.lowercase(Locale.US)
+                if (l.endsWith(".jpg") || l.endsWith(".jpeg") || l.endsWith(".png")) urls += u
+            }
+            for (u in urls.take(6)) {
+                if (out.size >= 4) break
+                try {
+                    val c = (URL(u).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 3_000
+                        readTimeout = 4_000
+                        setRequestProperty("User-Agent", "SuperAccess/1.0 (https://github.com/MayureshRawal/AccessNav)")
+                    }
+                    if (c.responseCode in 200..299) c.inputStream.use { BitmapFactory.decodeStream(it) }?.let { out += it }
+                } catch (_: Exception) {
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return out
+    }
+
     /** Zoom-17 street-tile preview with a red pin on the place. Needs no API key. */
     private fun fetchGeoTileSnapshot(target: GeoPoint): Bitmap? {
         val z = 17
@@ -4980,11 +5053,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val pinX = ((xExact - tileX).toFloat() * 256f).coerceIn(28f, 228f)
         val pinY = ((yExact - tileY).toFloat() * 256f).coerceIn(34f, 232f)
         val isDark = !Palette.isLight
-        val tileStyle = if (isDark) "dark_all" else "voyager"
-        val urls = listOf(
-            "https://basemaps.cartocdn.com/rastertiles/$tileStyle/$z/$tileX/$tileY.png",
-            "https://tile.openstreetmap.org/$z/$tileX/$tileY.png",
-        )
+        val urls = listOf("https://tile.openstreetmap.org/$z/$tileX/$tileY.png")
         var rawTile: Bitmap? = null
         for (u in urls) {
             try {
@@ -5151,7 +5220,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         destPhotoGalleryRow.removeAllViews()
         val multi = photos.size > 1
         destPhotoCountText.text = when {
-            destPhotosFallback -> "Area preview · Tap to view"
+            destPhotosFallback -> "$fallbackLabel · Tap to view"
             multi -> "Google Maps Photos (${photos.size}) · Swipe to browse · Tap to zoom →"
             else -> "Google Maps Photo · Tap to view"
         }
@@ -5247,7 +5316,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val code = conn.responseCode
                 if (code !in 200..299) {
                     val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
-                    AppLog.d("Maps", "Place photo meta HTTP $code: ${err?.take(120)}")
+                    AppLog.d("Maps", "Place photo meta HTTP $code: ${err?.take(300)}")
+                    photoFailNote = "photo HTTP $code" + (runCatching { JSONObject(err.orEmpty()).optJSONObject("error")?.optString("status") }.getOrNull()?.takeIf { it.isNotBlank() }?.let { " $it" } ?: "")
                     if (code == 429) {
                         curKey = rotateKeyAndNotify(curKey, "HTTP 429 (Place Photo)") ?: return null
                         continue
@@ -5271,6 +5341,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 return imgConn.inputStream.use { BitmapFactory.decodeStream(it) }
             } catch (e: Exception) {
                 AppLog.d("Maps", "Place photo fetch error: ${e.message}")
+                photoFailNote = "photo error ${e.javaClass.simpleName}"
                 return null
             }
         }
