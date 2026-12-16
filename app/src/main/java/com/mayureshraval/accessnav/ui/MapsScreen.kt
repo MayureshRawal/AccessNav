@@ -593,6 +593,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val voiceModes = listOf(
             Prefs.VOICE_MUTE to "🔇 Mute",
             Prefs.VOICE_ALERTS to "🔔 Alerts",
+            Prefs.VOICE_CONCISE to "✂ Concise",
             Prefs.VOICE_ALL to "🔊 All",
         )
         minVoiceButtons = voiceModes.map { (vVal, label) ->
@@ -2533,13 +2534,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
         val gpsCourse = loc.bearing.takeIf { loc.hasBearing() && spd >= 8 }
         val routeNavPoints = activeRoutePoints.map { it.toNav() }
-        val snapped = if (routeNavPoints.size >= 2 && acc <= 18f) {
+        val snapped = if (routeNavPoints.size >= 2 && acc <= 25f) {
             // Keep matching near the last segment instead of globally jumping to
             // a crossing/parallel leg elsewhere on the route.
             RouteNavigator.snapToRoute(
                 pos = rawPt.toNav(),
                 points = routeNavPoints,
-                maxSnapMeters = 12.0,
+                maxSnapMeters = (acc.toDouble() * 1.1).coerceIn(16.0, 26.0),
                 previousSegmentIndex = lastProgressSegIdx.takeIf { it >= 0 },
                 travelBearingDeg = gpsCourse,
             )
@@ -2715,11 +2716,18 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun selectVoiceMode(modeVal: Int, closePopup: Boolean) {
-        val clamped = modeVal.coerceIn(Prefs.VOICE_MUTE, Prefs.VOICE_ALL)
+        val clamped = modeVal.coerceIn(Prefs.VOICE_MUTE, Prefs.VOICE_CONCISE)
         prefs.voiceMode = clamped
         val ext = if (!navActive) externalNavSnap else null
         if (ext != null) {
             voice.reset()
+            if (clamped == Prefs.VOICE_CONCISE) {
+                if (closePopup) voicePopupOpen = false
+                updateControlPills()
+                refreshMinimal()
+                host.toast("Concise voice is available in in-app navigation; Google Maps voice is unchanged")
+                return
+            }
             val sent = NavRepository.sendExternalVoiceAction(clamped)
             if (closePopup) voicePopupOpen = false
             updateControlPills()
@@ -7619,6 +7627,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         internal fun voiceModeShortIcon(mode: Int): String = when (mode) {
             Prefs.VOICE_MUTE -> "🔇"
             Prefs.VOICE_ALERTS -> "🔔"
+            Prefs.VOICE_CONCISE -> "✂"
             else -> "🔊"
         }
 
