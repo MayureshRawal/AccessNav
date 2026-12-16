@@ -162,6 +162,14 @@ class VoiceGuidance(context: Context) {
         private var lastMilestoneBand: Int = -1
         private var lastSpokenRerouteAt: Long = 0L
 
+        private fun instructionWithFollowing(state: RouteNavigator.GuidanceState): String {
+            val current = cleanInstruction(state.instruction)
+            val next = state.nextInstruction?.takeIf { it.isNotBlank() } ?: return current
+            if (!state.instruction.contains("roundabout", ignoreCase = true)) return current
+            val gap = ((state.nextMetersToTurn ?: state.metersToTurn) - state.metersToTurn).coerceAtLeast(0.0)
+            return "After the roundabout, ${cleanInstruction(next)} in ${formatSpokenDistance(gap)}"
+        }
+
         fun reset() {
             lastSpokenKey = ""
             lastMilestoneBand = -1
@@ -182,7 +190,7 @@ class VoiceGuidance(context: Context) {
                 val band = distanceBand(firstGuidance.metersToTurn)
                 lastSpokenKey = "${firstGuidance.stepIndex}|${firstGuidance.instruction}"
                 lastMilestoneBand = band
-                val inst = cleanInstruction(firstGuidance.instruction)
+                val inst = instructionWithFollowing(firstGuidance)
                 if (band == 2) " $inst" else " In ${formatSpokenDistance(firstGuidance.metersToTurn)}, $inst"
             } else {
                 ""
@@ -213,11 +221,7 @@ class VoiceGuidance(context: Context) {
             }
             val key = "${state.stepIndex}|${state.instruction}"
             val band = distanceBand(state.metersToTurn)
-            val inst = cleanInstruction(state.instruction)
-            val fullInst = if (state.instruction.contains("roundabout", ignoreCase = true) && !state.nextInstruction.isNullOrBlank()) {
-                val gap = ((state.nextMetersToTurn ?: state.metersToTurn) - state.metersToTurn).coerceAtLeast(0.0)
-                inst + ". Then " + cleanInstruction(state.nextInstruction!!) + " after " + formatSpokenDistance(gap)
-            } else inst
+            val fullInst = instructionWithFollowing(state)
             if (key != lastSpokenKey) {
                 lastSpokenKey = key
                 lastMilestoneBand = band
