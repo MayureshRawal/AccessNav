@@ -28,7 +28,15 @@ class VoiceGuidance(context: Context) {
     var speechVolume: Int = VOLUME_HIGH
         set(value) { field = value.coerceIn(VOLUME_LOW, VOLUME_HIGH) }
     var speechLocale: String = VOICE_EN_IN
-        set(value) { field = value.takeIf { it in SUPPORTED_VOICES } ?: VOICE_EN_IN }
+        set(value) {
+            field = value.takeIf { it in SUPPORTED_VOICES } ?: VOICE_EN_IN
+            if (ready) {
+                val result = tts?.setLanguage(localeFor(field))
+                if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    tts?.setLanguage(Locale.ENGLISH)
+                }
+            }
+        }
 
     /** Google-Maps-style 3-mode voice guidance: [MODE_MUTE], [MODE_ALERTS_ONLY], [MODE_ALL_TURNS]. */
     var mode: Int
