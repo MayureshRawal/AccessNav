@@ -572,6 +572,16 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                     ui.switchRow("Voice Turn Prompts", "Speak English turns in earphones while riding (ducks music automatically)", prefs.navVoice) {
                         prefs.navVoice = it
                     },
+                    ui.row("Speech Volume", "Navigation prompt loudness",
+                        ui.segmented(listOf("Low", "Medium", "High"), prefs.navVoiceVolume, fill = true) {
+                            prefs.navVoiceVolume = it
+                        }),
+                    ui.row("Speech Voice", "Choose the English voice used for navigation",
+                        ui.segmented(listOf("India", "UK", "US"), prefs.navVoiceLocale.let {
+                            when (it) { "en-GB" -> 1; "en-US" -> 2; else -> 0 }
+                        }, fill = true) {
+                            prefs.navVoiceLocale = when (it) { 1 -> "en-GB"; 2 -> "en-US"; else -> "en-IN" }
+                        }),
                     ui.switchRow("In-App Music Controls", "Show track info and play/pause/skip bar on Maps & Ride tabs", prefs.showMusicBar) {
                         prefs.showMusicBar = it
                     },
