@@ -3412,6 +3412,69 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
     }
 
+    private fun recentSearchSuggestions(): List<SearchSuggestion> {
+        return try {
+            val arr = JSONArray(recentSearchPrefs.getString("items", "[]"))
+            (0 until arr.length()).mapNotNull { i ->
+                val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                val lat = obj.optDouble("lat", Double.NaN)
+                val lng = obj.optDouble("lng", Double.NaN)
+                if (lat.isNaN() || lng.isNaN()) return@mapNotNull null
+                Triple(obj.optInt("count", 1), obj.optLong("updated", 0L),
+                    SearchSuggestion(obj.optString("title"), obj.optString("subtitle"),
+                        obj.optString("placeId").takeIf { it.isNotBlank() }, GeoPoint(lat, lng)))
+            }.sortedWith(compareByDescending<Triple<Int, Long, SearchSuggestion>> { it.first }.thenByDescending { it.second })
+                .map { it.third }
+        } catch (_: Exception) { emptyList() }
+    }
+
+    private fun recordRecentSearch(title: String, subtitle: String, point: GeoPoint, placeId: String?) {
+        if (title.isBlank() || title.startsWith("Pinned", ignoreCase = true)) return
+        try {
+            val arr = JSONArray(recentSearchPrefs.getString("items", "[]") ?: "[]")
+            val normalized = title.trim().lowercase(Locale.US)
+            var found: JSONObject? = null
+            val kept = JSONArray()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                if (item.optString("title").trim().lowercase(Locale.US) == normalized) found = item else kept.put(item)
+            }
+            val count = (found?.optInt("count", 0) ?: 0) + 1
+            kept.put(JSONObject().put("title", title).put("subtitle", subtitle).put("lat", point.latitude)
+                .put("lng", point.longitude).put("placeId", placeId ?: "").put("count", count)
+                .put("updated", System.currentTimeMillis()))
+            recentSearchPrefs.edit().putString("items", kept.toString()).apply()
+        } catch (_: Exception) { AppLog.d("Maps", "Could not save recent search") }
+    }
+
+    private fun renderRecentSearchesInto(card: LinearLayout, minimal: Boolean): Boolean {
+        val recent = recentSearchSuggestions()
+        if (recent.isEmpty()) return false
+        val scroller = android.widget.ScrollView(ui.ctx).apply { isFillViewport = true; overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS }
+        val content = LinearLayout(ui.ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8)) }
+        content.addView(ui.text("Recent searches", 11f, Palette.MUTED, Ui.Weight.BOLD))
+        (if (showAllRecentSearches) recent else recent.take(3)).forEach { item ->
+            val row = buildSuggestionRow(item = item, onTap = {
+                if (minimal) pickMinimalSuggestion(item, launchExternal = false) else pickSuggestion(item)
+            })
+            content.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        if (recent.size > 3) {
+            content.addView(ui.text(if (showAllRecentSearches) "Show less  ▴" else "View all (${recent.size})  ▾", 12f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
+                gravity = Gravity.CENTER
+                setPadding(ui.dp(8), ui.dp(10), ui.dp(8), ui.dp(8))
+                isClickable = true; isFocusable = true
+                setOnClickListener {
+                    showAllRecentSearches = !showAllRecentSearches
+                    if (minimal) renderMinimalSuggestions(emptyList()) else renderSuggestions(emptyList())
+                }
+            })
+        }
+        scroller.addView(content)
+        card.addView(scroller, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(240)))
+        return true
+    }
+
     private fun quickLocationSuggestions(): List<SearchSuggestion> {
         val out = ArrayList<SearchSuggestion>(2)
         if (currentPos == null) seedInitialLocation()
@@ -3743,6 +3806,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun renderMinimalSuggestions(items: List<SearchSuggestion>) {
         minSuggestionsCard.removeAllViews()
+        if (minSearchInput.text.isNullOrBlank() && renderRecentSearchesInto(minSuggestionsCard, minimal = true)) {
+            minSuggestionsCard.visibility = View.VISIBLE
+            return
+        }
         if (items.isEmpty()) {
             minSuggestionsCard.visibility = View.GONE
             return
@@ -3864,6 +3931,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         lastProgressPoint = null
         lastJsProgressPoint = null
         destPos = target
+        recordRecentSearch(label, queryText.orEmpty(), target, placeId)
+        showAllRecentSearches = false
         destLabel = label
         destPlaceId = placeId
         destQueryText = queryText
@@ -4068,6 +4137,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun renderSuggestions(items: List<SearchSuggestion>) {
         suggestionsCard.removeAllViews()
+        if (searchInput.text.isNullOrBlank() && renderRecentSearchesInto(suggestionsCard, minimal = false)) {
+            suggestionsCard.visibility = View.VISIBLE
+            syncBottomChrome()
+            return
+        }
         if (items.isEmpty()) {
             suggestionsCard.visibility = View.GONE
             syncBottomChrome()
