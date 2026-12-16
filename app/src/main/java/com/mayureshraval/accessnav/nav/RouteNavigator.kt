@@ -35,6 +35,7 @@ object RouteNavigator {
         val instruction: String,
         val nextInstruction: String?,
         val nextIcon: ClusterIcon?,
+        val nextMetersToTurn: Double? = null,
         val remainingMeters: Double,
         val remainingSeconds: Int,
         val offRoute: Boolean,
@@ -97,14 +98,18 @@ object RouteNavigator {
             )
         }
 
-        // Scan all remaining steps (not just +4) so shortcuts or skipped turns catch up immediately.
+        // Keep route progress ordered: nearby parallel roads and side streets must not
+        // steal the active step and announce a turn hundreds of metres early.
         var bestIdx = startIdx
-        var bestDist = Double.MAX_VALUE
-        for (i in startIdx..steps.lastIndex) {
-            val d = distanceToStepMeters(pos, steps[i])
-            if (d < bestDist - 8.0 || (i > bestIdx && d <= bestDist + 8.0 && d <= 22.0)) {
-                bestDist = d
-                bestIdx = i
+        var bestDist = distanceToStepMeters(pos, steps[startIdx])
+        // Recover from a genuine GPS jump only when the active leg is clearly behind us.
+        if (bestDist > OFF_ROUTE_M) {
+            for (i in (startIdx + 1)..steps.lastIndex) {
+                val d = distanceToStepMeters(pos, steps[i])
+                if (d < bestDist - OFF_ROUTE_M) {
+                    bestDist = d
+                    bestIdx = i
+                }
             }
         }
 
@@ -168,6 +173,7 @@ object RouteNavigator {
             instruction = bannerInstruction,
             nextInstruction = nextBannerInst,
             nextIcon = nextBannerIcon,
+            nextMetersToTurn = if (upcoming != null && nextBannerInst != null) distLeftInStep + upcoming.distanceMeters.toDouble() else null,
             remainingMeters = totalRemM,
             remainingSeconds = totalRemSec.coerceAtLeast(if (distToFinal <= ARRIVAL_M) 0 else 15),
             offRoute = bestDist > OFF_ROUTE_M,
