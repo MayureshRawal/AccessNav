@@ -2529,21 +2529,29 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val spd = if (loc.hasSpeed()) (loc.speed * 3.6f).toInt() else 0
         currentSpeedKmh = spd
 
-        val snapped = if (activeRoutePoints.size >= 2 && acc <= 18f) {
-            // Avoid snapping across a divided or parallel carriageway; keep raw GPS otherwise.
-            RouteNavigator.snapToRoute(rawPt.toNav(), activeRoutePoints.map { it.toNav() }, maxSnapMeters = 12.0)
+        val gpsCourse = loc.bearing.takeIf { loc.hasBearing() && spd >= 8 }
+        val routeNavPoints = activeRoutePoints.map { it.toNav() }
+        val snapped = if (routeNavPoints.size >= 2 && acc <= 18f) {
+            // Keep matching near the last segment instead of globally jumping to
+            // a crossing/parallel leg elsewhere on the route.
+            RouteNavigator.snapToRoute(
+                pos = rawPt.toNav(),
+                points = routeNavPoints,
+                maxSnapMeters = 12.0,
+                previousSegmentIndex = lastProgressSegIdx.takeIf { it >= 0 },
+                travelBearingDeg = gpsCourse,
+            )
         } else {
             null
         }
         currentPos = if (snapped != null) {
             val sp = GeoPoint(snapped.point.latitude, snapped.point.longitude)
-            val distFromStart = distanceMeters(activeRoutePoints.first(), sp)
-            if (snapped.segmentIndex >= 1 || distFromStart >= 12.0) {
-                lastProgressSegIdx = snapped.segmentIndex
-                lastProgressPoint = sp
-            }
+            lastProgressSegIdx = snapped.segmentIndex
+            lastProgressPoint = sp
             sp
         } else {
+            // If the route window cannot explain this fix, trust GPS rather than
+            // forcing a potentially incorrect snap to a distant route segment.
             rawPt
         }
         currentGpsBearing = when {
