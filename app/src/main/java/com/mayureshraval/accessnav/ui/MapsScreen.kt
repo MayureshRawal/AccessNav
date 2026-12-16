@@ -1269,6 +1269,26 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val drawerModeRow1 = ui.hstack(8, minimalToggleBtn, tiltBtn, followBtn, weighted = true)
         val drawerModeRow2 = ui.hstack(8, trafficBtn, satelliteBtn, externalMapsBtn, weighted = true)
 
+        fuelPlanText = ui.text("", 11.5f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM)
+        fuelBarsRow = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val fuelBarsScroll = HorizontalScrollView(ui.ctx).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(fuelBarsRow)
+        }
+        fuelSummaryBox = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ui.rounded(Palette.INSET, 12, Palette.BORDER)
+            setPadding(ui.dp(10), ui.dp(7), ui.dp(10), ui.dp(7))
+            visibility = View.GONE
+            addView(fuelPlanText)
+            addView(fuelBarsScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ui.dp(5)
+            })
+        }
+
         sheetDrawerContent = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
             visibility = if (sheetExpanded) View.VISIBLE else View.GONE
@@ -1306,25 +1326,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             visibility = View.GONE
             setPadding(0, ui.dp(6), 0, ui.dp(2))
             addView(altRoutesRow)
-        }
-        fuelPlanText = ui.text("", 11.5f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM)
-        fuelBarsRow = LinearLayout(ui.ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val fuelBarsScroll = HorizontalScrollView(ui.ctx).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(fuelBarsRow)
-        }
-        fuelSummaryBox = LinearLayout(ui.ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            background = ui.rounded(Palette.INSET, 12, Palette.BORDER)
-            setPadding(ui.dp(10), ui.dp(7), ui.dp(10), ui.dp(7))
-            visibility = View.GONE
-            addView(fuelPlanText)
-            addView(fuelBarsScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = ui.dp(5)
-            })
         }
 
         bottomSheet = SheetContainerLayout(
