@@ -167,7 +167,7 @@ class VoiceGuidance(context: Context) {
             val next = state.nextInstruction?.takeIf { it.isNotBlank() } ?: return current
             if (!state.instruction.contains("roundabout", ignoreCase = true)) return current
             val gap = ((state.nextMetersToTurn ?: state.metersToTurn) - state.metersToTurn).coerceAtLeast(0.0)
-            return "After the roundabout, ${cleanInstruction(next)} in ${formatSpokenDistance(gap)}"
+            return "$current. Then ${cleanInstruction(next)} after ${formatSpokenDistance(gap)}"
         }
 
         fun reset() {
