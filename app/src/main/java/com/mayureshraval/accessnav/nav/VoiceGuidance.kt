@@ -42,7 +42,7 @@ class VoiceGuidance(context: Context) {
     var mode: Int
         get() = planner.mode
         set(value) {
-            val clamped = value.coerceIn(MODE_MUTE, MODE_ALL_TURNS)
+            val clamped = value.coerceIn(MODE_MUTE, MODE_CONCISE)
             planner.mode = clamped
             if (clamped == MODE_MUTE) stopSpeaking()
         }
@@ -60,7 +60,8 @@ class VoiceGuidance(context: Context) {
     /** Cycles through All Turns -> Alerts Only -> Mute -> All Turns and returns the new mode. */
     fun cycleMode(): Int {
         mode = when (mode) {
-            MODE_ALL_TURNS -> MODE_ALERTS_ONLY
+            MODE_ALL_TURNS -> MODE_CONCISE
+            MODE_CONCISE -> MODE_ALERTS_ONLY
             MODE_ALERTS_ONLY -> MODE_MUTE
             else -> MODE_ALL_TURNS
         }
@@ -161,9 +162,9 @@ class VoiceGuidance(context: Context) {
 
     /** Pure-JVM speech planner for all 3 voice modes so unit tests can verify prompts without Android TTS. */
     internal class VoicePlanner(initialMode: Int = MODE_ALL_TURNS) {
-        var mode: Int = initialMode.coerceIn(MODE_MUTE, MODE_ALL_TURNS)
+        var mode: Int = initialMode.coerceIn(MODE_MUTE, MODE_CONCISE)
             set(value) {
-                field = value.coerceIn(MODE_MUTE, MODE_ALL_TURNS)
+                field = value.coerceIn(MODE_MUTE, MODE_CONCISE)
             }
 
         private var lastSpokenKey: String = ""
@@ -187,10 +188,10 @@ class VoiceGuidance(context: Context) {
         fun onNavigationStarted(destLabel: String, firstGuidance: RouteNavigator.GuidanceState?): String? {
             reset()
             if (mode == MODE_MUTE) return null
-            if (mode == MODE_ALERTS_ONLY) {
+            if (mode == MODE_ALERTS_ONLY || mode == MODE_CONCISE) {
                 if (firstGuidance != null && !firstGuidance.arrived) {
                     lastSpokenKey = "${firstGuidance.stepIndex}|${firstGuidance.instruction}"
-                    lastMilestoneBand = minOf(distanceBand(firstGuidance.metersToTurn), 1)
+                    lastMilestoneBand = if (mode == MODE_CONCISE) 0 else minOf(distanceBand(firstGuidance.metersToTurn), 1)
                 }
                 return null
             }
@@ -216,25 +217,27 @@ class VoiceGuidance(context: Context) {
                 val key = "arrived|$destLabel"
                 if (lastSpokenKey != key) {
                     lastSpokenKey = key
-                    return "You have arrived at $destLabel."
+                    return if (mode == MODE_CONCISE) "Arrived." else "You have arrived at $destLabel."
                 }
                 return null
             }
             if (state.offRoute) {
                 if (lastSpokenRerouteAt == 0L || nowMs - lastSpokenRerouteAt >= REROUTE_COOLDOWN_MS) {
                     lastSpokenRerouteAt = nowMs
-                    return "Rerouting"
+                    return if (mode == MODE_CONCISE) "Route changed." else "Rerouting"
                 }
                 return null
             }
             val key = "${state.stepIndex}|${state.instruction}"
             val band = distanceBand(state.metersToTurn)
             val fullInst = instructionWithFollowing(state)
+            val conciseInst = conciseInstruction(state.instruction)
             if (key != lastSpokenKey) {
                 lastSpokenKey = key
                 lastMilestoneBand = band
                 return when (mode) {
                     MODE_ALERTS_ONLY -> if (band == 2) fullInst else null
+                    MODE_CONCISE -> when (band) { 1 -> "In ${formatSpokenDistance(state.metersToTurn)}, $conciseInst"; 2 -> conciseInst; else -> null }
                     MODE_ALL_TURNS -> if (band == 2) fullInst else "In ${formatSpokenDistance(state.metersToTurn)}, $fullInst"
                     else -> null
                 }
@@ -243,6 +246,7 @@ class VoiceGuidance(context: Context) {
                 lastMilestoneBand = band
                 return when (mode) {
                     MODE_ALERTS_ONLY -> if (band == 2) fullInst else null
+                    MODE_CONCISE -> if (band == 1) "In ${formatSpokenDistance(state.metersToTurn)}, $conciseInst" else null
                     MODE_ALL_TURNS -> when (band) {
                         1 -> "In ${formatSpokenDistance(state.metersToTurn)}, $fullInst"
                         2 -> fullInst
@@ -259,6 +263,7 @@ class VoiceGuidance(context: Context) {
         const val MODE_MUTE = 0
         const val MODE_ALERTS_ONLY = 1
         const val MODE_ALL_TURNS = 2
+        const val MODE_CONCISE = 3
         const val VOLUME_LOW = 0
         const val VOLUME_MEDIUM = 1
         const val VOLUME_HIGH = 2
@@ -283,6 +288,7 @@ class VoiceGuidance(context: Context) {
         fun modeLabel(mode: Int): String = when (mode) {
             MODE_MUTE -> "Mute"
             MODE_ALERTS_ONLY -> "Alerts"
+            MODE_CONCISE -> "Concise"
             else -> "All"
         }
 
@@ -308,5 +314,19 @@ class VoiceGuidance(context: Context) {
                 .replace(" Rd", " Road")
                 .replace(" St", " Street")
                 .trim()
+
+        internal fun conciseInstruction(raw: String): String {
+            val clean = raw.substringBefore(Regex("""\bpass by\b""").find(raw)?.value ?: "\u0000")
+                .replace(Regex("""\([^)]*\)"""), " ")
+                .replace(Regex("""\brestricted usage road\b""", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("""\s+"""), " ").trim()
+            val maneuver = Regex("""(?i)\b(turn (?:sharp |slight )?(?:left|right)|keep (?:left|right)|make a u-turn|u-turn|take (?:the )?exit|merge|continue straight|at (?:the )?roundabout[^,.;]*)""")
+                .find(clean)?.value?.trim()
+            if (maneuver != null) {
+                val road = Regex("""(?i)\bonto\s+([^,.;]+)""").find(clean)?.groupValues?.get(1)?.trim()
+                return if (!road.isNullOrBlank()) "$"+"{maneuver} onto $ "+"{road}" else maneuver
+            }
+            return clean
+        }
     }
 }
