@@ -219,6 +219,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val recentSearchPrefs by lazy { host.getSharedPreferences("accessnav_recent_searches", Context.MODE_PRIVATE) }
     private var lastProgressSegIdx = -1
     private var lastProgressPoint: GeoPoint? = null
+    private var lastSnappedPosition: GeoPoint? = null
+    private var lastSnappedAtMs: Long = 0L
     private var lastJsProgressPoint: GeoPoint? = null
     private var mapAuthError = false
     private var lastCompassPushMs = 0L
@@ -2548,11 +2550,25 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             val sp = GeoPoint(snapped.point.latitude, snapped.point.longitude)
             lastProgressSegIdx = snapped.segmentIndex
             lastProgressPoint = sp
+            lastSnappedPosition = sp
+            lastSnappedAtMs = nowMs
             sp
         } else {
-            // If the route window cannot explain this fix, trust GPS rather than
-            // forcing a potentially incorrect snap to a distant route segment.
-            rawPt
+            // A moderately inaccurate fix can briefly fall outside the strict
+            // 12m snap gate. Hold the last road-locked marker only while the fix
+            // remains plausible and the previous snap is no more than 4s old.
+            val held = lastSnappedPosition?.takeIf { previous ->
+                lastProgressSegIdx >= 0 && routeNavPoints.size >= 2 &&
+                    RouteNavigator.shouldRetainLastSnappedPosition(
+                        rawPosition = rawPt.toNav(),
+                        lastSnappedPosition = previous.toNav(),
+                        snapAgeMs = nowMs - lastSnappedAtMs,
+                        accuracyMeters = acc,
+                        speedMetersPerSecond = if (loc.hasSpeed()) loc.speed else 0f,
+                    )
+            }
+            // Accurate off-route fixes and implausible jumps remain visible as raw GPS.
+            held ?: rawPt
         }
         currentGpsBearing = when {
             snapped != null && spd >= 4 -> snapped.bearingDeg
