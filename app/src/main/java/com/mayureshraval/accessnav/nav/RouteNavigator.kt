@@ -400,14 +400,38 @@ object RouteNavigator {
         pos: LatLngPoint,
         points: List<LatLngPoint>,
         maxSnapMeters: Double = OFF_ROUTE_M,
+        previousSegmentIndex: Int? = null,
+        travelBearingDeg: Float? = null,
+        backwardSegmentWindow: Int = 3,
+        forwardSegmentWindow: Int = 30,
     ): SnappedRoutePoint? {
         if (points.size < 2) return null
+        // When tracking is established, search only around the previous match.
+        // This prevents a crossing road or parallel carriageway elsewhere on the
+        // route from stealing the puck because it is fractionally closer.
+        val start = previousSegmentIndex?.let {
+            (it - backwardSegmentWindow.coerceAtLeast(0)).coerceIn(0, points.lastIndex - 1)
+        } ?: 0
+        val end = previousSegmentIndex?.let {
+            (it + forwardSegmentWindow.coerceAtLeast(0)).coerceIn(start, points.lastIndex - 1)
+        } ?: (points.lastIndex - 1)
+
+        var bestScore = Double.MAX_VALUE
         var bestDist = Double.MAX_VALUE
         var bestProj = points[0]
         var bestSeg = 0
-        for (i in 0 until points.lastIndex) {
+        for (i in start..end) {
             val (d, proj) = projectOnSegment(pos, points[i], points[i + 1])
-            if (d < bestDist) {
+            val headingPenalty = travelBearingDeg?.let { course ->
+                angularDifference(course, bearingDegrees(points[i], points[i + 1])).toDouble() * 0.12
+            } ?: 0.0
+            val continuityPenalty = previousSegmentIndex?.let { previous ->
+                // Small tie-breaker only: geometry distance remains dominant.
+                abs(i - previous).toDouble() * 0.08
+            } ?: 0.0
+            val score = d + headingPenalty + continuityPenalty
+            if (score < bestScore) {
+                bestScore = score
                 bestDist = d
                 bestProj = proj
                 bestSeg = i
