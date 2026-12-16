@@ -56,6 +56,7 @@ import com.mayureshraval.accessnav.media.MusicControl
 import com.mayureshraval.accessnav.nav.MapsNavListener
 import com.mayureshraval.accessnav.nav.NavRepository
 import com.mayureshraval.accessnav.nav.NavSnapshot
+import com.mayureshraval.accessnav.nav.ExternalRerouteLogic
 import com.mayureshraval.accessnav.nav.NearbySearchLogic
 import com.mayureshraval.accessnav.nav.OrientationMath
 import com.mayureshraval.accessnav.nav.OsrmRouter
@@ -173,6 +174,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var syncedExternalTripSeq = -1L
     private var gmapsDestPromptRunnable: Runnable? = null
     private var gmapsDestPromptDialog: AlertDialog? = null
+    /** Last positive remaining-distance value reported by the active external Google Maps trip. */
+    private var lastExternalRemainingMeters: Int? = null
+    private var externalReroutePending = false
+    private var lastExternalRerouteAtMs = 0L
+    private var externalRerouteGen = 0
 
     private fun cancelGmapsDestPrompt() {
         gmapsDestPromptRunnable?.let { uiHandler.removeCallbacks(it) }
@@ -2543,6 +2549,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             updateScooterOnMap(animate = followScooter)
             refresh3dHud()
         }
+        if (externalReroutePending && externalNavSnap != null && isGps && acc <= 35f) {
+            maybeAutoRerouteSyncedRoute(externalNavSnap!!, distanceIncreased = false, freshGpsFix = true)
+        }
     }
 
     private fun togglePinDropMode() {
@@ -3054,6 +3063,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val curTripSeq = NavRepository.externalTripSeq
         if (curTripSeq != syncedExternalTripSeq) {
             syncedExternalTripSeq = curTripSeq
+            lastExternalRemainingMeters = null
+            externalReroutePending = false
+            lastExternalRerouteAtMs = 0L
+            externalRerouteGen++
             cancelGmapsDestPrompt()
             gmapsDestPromptShown = false
             lastAutoSyncedHint = null
@@ -3084,12 +3097,18 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             }
             val extRemM = external.remainingMeters?.toInt()
             val extRemS = external.remainingSeconds
+            val externalDistanceIncreased = ExternalRerouteLogic.isSignificantIncrease(
+                previousMeters = lastExternalRemainingMeters,
+                currentMeters = extRemM,
+            )
+            if (extRemM != null && extRemM > 0) lastExternalRemainingMeters = extRemM
             val prevDistM = routeDistanceM
             val routeChangedInGmaps = !wasActive || (extRemM != null && (prevDistM == null || abs(extRemM - prevDistM) > 1500))
             if (extRemM != null && extRemM > 0) routeDistanceM = extRemM
             if (extRemS != null && extRemS > 0) routeDurationSec = extRemS
             dropMismatchedSyncedRoute(external)
             maybeAutoDrawSyncedRoute(external)
+            maybeAutoRerouteSyncedRoute(external, externalDistanceIncreased)
             maybePromptForGmapsDestination(external)
             if (routeChangedInGmaps) {
                 updateFuelPredictionAndPumpCheck(checkPumps = true)
@@ -3099,6 +3118,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             updateControlPills()
             refresh3dHud()
         } else if (wasActive) {
+            lastExternalRemainingMeters = null
+            externalReroutePending = false
+            lastExternalRerouteAtMs = 0L
+            externalRerouteGen++
             cancelGmapsDestPrompt()
             gmapsDestPromptShown = false
             lastAutoSyncedHint = null
@@ -3164,6 +3187,128 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 routeSteps = route.steps
                 updateFuelPredictionAndPumpCheck(checkPumps = true)
                 pushRouteToJs(route.points, resolved.first, hint, fitCamera = false)
+                refresh3dHud()
+                refreshMinimal()
+            }
+        }.start()
+    }
+
+    /**
+     * A sudden increase in Google's remaining distance usually means Maps has recalculated after a
+     * deviation. Refresh only the visual route preview from a fresh GPS fix to the same destination.
+     *
+     * Important: Android exposes only notification guidance, not Google Maps' private route polyline.
+     * This preview is requested from Google Routes API and is never fed into NavRepository; external
+     * turn-by-turn instructions, arrows, distance and ETA continue to come exclusively from Maps.
+     */
+    private fun maybeAutoRerouteSyncedRoute(
+        ext: NavSnapshot,
+        distanceIncreased: Boolean,
+        freshGpsFix: Boolean = false,
+    ) {
+        if (distanceIncreased) externalReroutePending = true
+        if (!externalReroutePending || !ext.fromExternalGoogleMaps) return
+
+        val target = destPos ?: return // Destination is unknown until the rider selects/resolves it.
+        if (!screenVisible) return
+        val now = System.currentTimeMillis()
+        if (!freshGpsFix && (lastGoodGpsAtMs == 0L || now - lastGoodGpsAtMs > 15_000L)) {
+            startLocationUpdates()
+            return
+        }
+        val origin = currentPos ?: return
+        if (now - lastExternalRerouteAtMs < 15_000L) {
+            externalReroutePending = false
+            return
+        }
+        if (!hasApiKey || prefs.isMapsManualLimitReached()) {
+            externalReroutePending = false
+            routeStatusNote = "Google route preview unavailable · Follow Google Maps"
+            refresh3dHud()
+            refreshMinimal()
+            return
+        }
+
+        externalReroutePending = false
+        lastExternalRerouteAtMs = now
+        val tripSeq = NavRepository.externalTripSeq
+        val generation = ++externalRerouteGen
+        val destinationLabel = destLabel ?: ext.destinationHint ?: "Destination"
+        val googleRemaining = ext.remainingMeters?.toInt()?.takeIf { it > 0 }
+        routeStatusNote = "Google Maps rerouted · refreshing route preview…"
+        refresh3dHud()
+        refreshMinimal()
+
+        Thread {
+            recordMapsApiUseWithRotation()
+            val routes = fetchRoutesApi(origin, target)
+            val bestIndex = ExternalRerouteLogic.fastestCompatibleRouteIndex(
+                routes.map { ExternalRerouteLogic.RouteMetric(it.distanceMeters, it.durationSeconds) },
+                googleRemaining,
+            )
+            val chosen = bestIndex?.let { routes.getOrNull(it) }
+            val compatible = if (googleRemaining == null || googleRemaining <= 0) {
+                routes
+            } else {
+                routes.filter { route ->
+                    abs(route.distanceMeters - googleRemaining) <= maxOf(600.0, googleRemaining * 0.30)
+                }
+            }
+            // Prefer the fastest traffic-aware Google Routes alternative, but only if its distance
+            // is reasonably consistent with the distance Google Maps itself reports.
+            host.runOnUiThread {
+                if (generation != externalRerouteGen ||
+                    tripSeq != NavRepository.externalTripSeq ||
+                    externalNavSnap == null || navActive || destPos != target
+                ) return@runOnUiThread
+
+                if (chosen == null || chosen.points.size < 2) {
+                    // The old line may now be wrong. Remove it rather than display a route that could
+                    // contradict Google's live turn-by-turn guidance; keep the destination marker.
+                    lastProgressSegIdx = -1
+                    lastProgressPoint = null
+                    lastJsProgressPoint = null
+                    routeOptions = emptyList()
+                    selectedRouteIndex = 0
+                    activeRoutePoints = emptyList()
+                    activeTrafficIntervals = emptyList()
+                    routeSteps = emptyList()
+                    routeDistanceM = googleRemaining
+                    routeDurationSec = ext.remainingSeconds
+                    routeStatusNote = "Route preview unavailable · Follow Google Maps"
+                    jsEval("clearRoutePreview();")
+                    AppLog.d("Maps", "External reroute preview skipped: no Google route matched remaining distance $googleRemaining")
+                } else {
+                    lastProgressSegIdx = -1
+                    lastProgressPoint = null
+                    lastJsProgressPoint = null
+                    routeOptions = compatible
+                    selectedRouteIndex = compatible.indexOf(chosen).coerceAtLeast(0)
+                    activeRoutePoints = chosen.points
+                    activeTrafficIntervals = chosen.trafficIntervals
+                    routeSteps = chosen.steps
+                    currentStepIdx = 0
+                    // Keep the notification's live remaining distance/ETA as the displayed guidance
+                    // metrics. The Routes API response is used for geometry and alternative ranking only.
+                    routeDistanceM = googleRemaining ?: chosen.distanceMeters
+                    routeDurationSec = ext.remainingSeconds ?: chosen.durationSeconds
+                    routeStatusNote = "Route preview refreshed · Follow Google Maps for turns"
+                    pushRouteToJs(
+                        points = chosen.points,
+                        dest = target,
+                        label = destinationLabel,
+                        fitCamera = false,
+                        trafficIntervals = chosen.trafficIntervals,
+                        alts = compatible,
+                        chosenIndex = selectedRouteIndex,
+                    )
+                    updateFuelPredictionAndPumpCheck(checkPumps = true)
+                    AppLog.d(
+                        "Maps",
+                        "External reroute preview refreshed from GPS; fastest compatible route " +
+                            "${chosen.distanceMeters} m / ${chosen.durationSeconds}s; Google reports $googleRemaining m",
+                    )
+                }
                 refresh3dHud()
                 refreshMinimal()
             }
@@ -6966,6 +7111,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     map.fitBounds(bounds, { top: 90, bottom: 170, left: 40, right: 60 });
                     setTimeout(renderNonOverlappingFuelMarkers, 140);
                   }
+                };
+
+                window.clearRoutePreview = function() {
+                  lastRoute = null;
+                  lastSpans = [];
+                  lastAlts = [];
+                  lastActiveLabel = null;
+                  progressSegIdx = -1;
+                  progressPt = null;
+                  clearRouteLinesOnly();
                 };
 
                 window.clearRoute = function() {
