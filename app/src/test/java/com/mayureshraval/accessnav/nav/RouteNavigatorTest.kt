@@ -73,7 +73,10 @@ class RouteNavigatorTest {
         assertEquals(ClusterIcon.STRAIGHT, far.icon)
         assertEquals("Continue straight", far.instruction)
 
-        val near = RouteNavigator.evaluate(steps, 0, p(19.2520, 72.9700), c, "End")
+        val middle = RouteNavigator.evaluate(steps, 0, p(19.2530, 72.9700), c, "End")
+        assertTrue(middle.metersToTurn > 150.0)
+        assertEquals(ClusterIcon.STRAIGHT, middle.icon)
+        val near = RouteNavigator.evaluate(steps, 0, p(19.2535, 72.9700), c, "End")
         assertTrue(near.metersToTurn < 150.0)
         assertEquals(ClusterIcon.TURN_RIGHT, near.icon)
     }
