@@ -3265,15 +3265,23 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 if (chosen == null || chosen.points.size < 2) {
                     // The old line may now be wrong. Remove it rather than display a route that could
                     // contradict Google's live turn-by-turn guidance; keep the destination marker.
+                    lastProgressSegIdx = -1
+                    lastProgressPoint = null
+                    lastJsProgressPoint = null
                     routeOptions = emptyList()
                     selectedRouteIndex = 0
                     activeRoutePoints = emptyList()
                     activeTrafficIntervals = emptyList()
                     routeSteps = emptyList()
+                    routeDistanceM = googleRemaining
+                    routeDurationSec = ext.remainingSeconds
                     routeStatusNote = "Route preview unavailable · Follow Google Maps"
                     jsEval("clearRoutePreview();")
                     AppLog.d("Maps", "External reroute preview skipped: no Google route matched remaining distance $googleRemaining")
                 } else {
+                    lastProgressSegIdx = -1
+                    lastProgressPoint = null
+                    lastJsProgressPoint = null
                     routeOptions = compatible
                     selectedRouteIndex = compatible.indexOf(chosen).coerceAtLeast(0)
                     activeRoutePoints = chosen.points
