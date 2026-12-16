@@ -93,6 +93,21 @@ class VoiceGuidanceTest {
         )
     }
 
+    @Test fun conciseModeSpeaksOneShortApproachPromptAndSuppressesRepeat() {
+        val p = VoiceGuidance.VoicePlanner(VoiceGuidance.MODE_CONCISE)
+        assertNull(p.onNavigationStarted("Thane Station", guidance(meters = 450.0)))
+        assertEquals("In 100 meters, Turn left", p.onGuidanceUpdate(guidance(meters = 95.0), "Thane Station", 1_000L))
+        assertNull(p.onGuidanceUpdate(guidance(meters = 20.0), "Thane Station", 2_000L))
+        assertEquals("Route changed.", p.onGuidanceUpdate(guidance(offRoute = true), "Thane Station", 3_000L))
+        assertEquals("Arrived.", p.onGuidanceUpdate(guidance(arrived = true), "Thane Station", 4_000L))
+    }
+
+    @Test fun speechRemovesProviderClutterAndKeepsManeuver() {
+        assertEquals("Turn left", VoiceGuidance.conciseInstruction(
+            "Turn left at Rai tours & travels Restricted usage road Pass by Hungers Heaven (on the right)",
+        ))
+    }
+
     @Test fun roundaboutPromptIncludesFollowingTurnAndGapDistance() {
         val p = VoiceGuidance.VoicePlanner(VoiceGuidance.MODE_ALL_TURNS)
         val roundabout = RouteNavigator.GuidanceState(
@@ -127,5 +142,6 @@ class VoiceGuidanceTest {
         assertEquals("Mute", VoiceGuidance.modeLabel(VoiceGuidance.MODE_MUTE))
         assertEquals("Alerts", VoiceGuidance.modeLabel(VoiceGuidance.MODE_ALERTS_ONLY))
         assertEquals("All", VoiceGuidance.modeLabel(VoiceGuidance.MODE_ALL_TURNS))
+        assertEquals("Concise", VoiceGuidance.modeLabel(VoiceGuidance.MODE_CONCISE))
     }
 }
