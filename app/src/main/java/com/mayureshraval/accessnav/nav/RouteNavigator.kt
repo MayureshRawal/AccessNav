@@ -291,8 +291,7 @@ object RouteNavigator {
             "FORK_LEFT" -> ClusterIcon.KEEP_LEFT
             "FORK_RIGHT" -> ClusterIcon.KEEP_RIGHT
             "MERGE" -> NavText.maneuverFromText(instruction, leftHandTraffic) ?: ClusterIcon.CONTINUE_STRAIGHT
-            "ROUNDABOUT_LEFT", "ROUNDABOUT_RIGHT" ->
-                roundaboutIconFromExitText(instruction, leftHandTraffic) ?: ClusterIcon.ENTER_ROUNDABOUT
+            "ROUNDABOUT_LEFT", "ROUNDABOUT_RIGHT" -> ClusterIcon.ENTER_ROUNDABOUT
             "FERRY", "FERRY_TRAIN" -> ClusterIcon.FERRY
             "STRAIGHT", "DEPART", "NAME_CHANGE", "MANEUVER_UNSPECIFIED", "" ->
                 NavText.maneuverFromText(instruction, leftHandTraffic) ?: ClusterIcon.STRAIGHT
