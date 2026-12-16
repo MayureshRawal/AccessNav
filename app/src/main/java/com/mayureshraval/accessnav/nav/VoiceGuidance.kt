@@ -286,10 +286,10 @@ class VoiceGuidance(context: Context) {
             else -> "All"
         }
 
-        /** Bands: 0 (>120m), 1 (26..120m advance warning), 2 (<=25m immediate turn call). */
+        /** Bands: 0 (>100m), 1 (26..100m advance warning), 2 (<=25m immediate turn call). */
         internal fun distanceBand(meters: Double): Int = when {
             meters <= 25.0 -> 2
-            meters <= 120.0 -> 1
+            meters <= 100.0 -> 1
             else -> 0
         }
 
