@@ -4645,7 +4645,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val pinX = ((xExact - tileX).toFloat() * 256f).coerceIn(28f, 228f)
         val pinY = ((yExact - tileY).toFloat() * 256f).coerceIn(34f, 232f)
 
-        val tileStyle = if (Palette.isDark) "dark_all" else "voyager"
+        val isDark = !Palette.isLight
+        val tileStyle = if (isDark) "dark_all" else "voyager"
         val urls = listOf(
             "https://basemaps.cartocdn.com/rastertiles/$tileStyle/$z/$tileX/$tileY.png",
             "https://tile.openstreetmap.org/$z/$tileX/$tileY.png",
@@ -4675,9 +4676,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (rawTile != null) {
             canvas.drawBitmap(rawTile, null, android.graphics.Rect(0, 0, 256, 256), null)
         } else {
-            canvas.drawColor(if (Palette.isDark) 0xFF141B29.toInt() else 0xFFE5ECF6.toInt())
+            canvas.drawColor(if (isDark) 0xFF141B29.toInt() else 0xFFE5ECF6.toInt())
             val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = if (Palette.isDark) 0xFF23304A.toInt() else 0xFFCBD7EA.toInt()
+                color = if (isDark) 0xFF23304A.toInt() else 0xFFCBD7EA.toInt()
                 strokeWidth = 2f
             }
             for (step in 32..224 step 48) {
