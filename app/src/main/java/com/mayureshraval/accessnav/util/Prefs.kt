@@ -610,7 +610,7 @@ class Prefs(context: Context) {
             if (sp.getBoolean(K_NAV_VOICE, true)) VOICE_ALL else VOICE_MUTE
         }
         set(v) {
-            val clamped = v.coerceIn(VOICE_MUTE, VOICE_ALL)
+            val clamped = v.coerceIn(VOICE_MUTE, VOICE_CONCISE)
             sp.edit()
                 .putInt(K_VOICE_MODE, clamped)
                 .putBoolean(K_NAV_VOICE, clamped != VOICE_MUTE)
