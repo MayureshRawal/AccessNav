@@ -54,7 +54,7 @@ object SettingsIndex {
         Entry("Skip Business SMS", "Keep bank, OTP and promo SMS off the dash", "Settings › Messages", page(SettingsKeys.MESSAGES), "otp bank spam promo ads offers government"),
         Entry("Auto-Reply While Riding", "Answers WhatsApp chats for you", "Settings › Messages", page(SettingsKeys.MESSAGES), "autoreply reply busy riding respond away"),
         // Appearance
-        Entry("Theme", "System, Light, Dark or AMOLED", "Settings › Appearance", page(SettingsKeys.APPEARANCE), "dark mode light amoled black night"),
+        Entry("Theme", "System, Light, Midnight, AMOLED, Neumorphism, Glassmorphism, Skeuomorphism, Polymorphism", "Settings › Appearance", page(SettingsKeys.APPEARANCE), "dark mode light amoled black night midnight neumorphism glassmorphism skeuomorphism polymorphism"),
         Entry("Accent", "The app's colour", "Settings › Appearance", page(SettingsKeys.APPEARANCE), "color colour wallpaper aurora ember viridian ultraviolet solar"),
         // Connection
         Entry("Connect Automatically", "On ignition and after the phone restarts", "Settings", page(SettingsKeys.MENU), "auto connect bluetooth boot start"),

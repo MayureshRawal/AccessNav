@@ -65,16 +65,20 @@ class DashPanel(private val host: MainActivity) {
     private val engineText = numberText(17f, Palette.TEXT)
     private val engineUnit = label("°C")
     private val engineState = ui.text("", 11f, Palette.MUTED, Ui.Weight.MEDIUM)
-    private val engineBlock: LinearLayout
+    private val scooterIcon = ImageView(ui.ctx).apply { setImageResource(R.drawable.ic_scooter_battery) }
+    private val scooterBar = FuelCellsView(ui.ctx).apply { showE = false }
+    private val scooterVoltsValue = numberText(16f, Palette.TEXT)
+    private val scooterVoltsUnit = label("V")
+    private val scooterVoltsText = ui.text("", 11f, Palette.MUTED)
+    private val scooterHealthBadge = ui.text("", 11f, Palette.OK, Ui.Weight.MEDIUM)
+    private val scooterBatteryBlock: LinearLayout
 
-    private val battIcon = ImageView(ui.ctx).apply { setImageResource(R.drawable.ic_battery) }
+    private val battIcon = ImageView(ui.ctx).apply { setImageResource(R.drawable.ic_phone_battery) }
     private val battBar = FuelCellsView(ui.ctx).apply { showE = false }
     private val battPct = numberText(16f, Palette.TEXT)
     private val battHealthBadge = ui.text("", 11f, Palette.OK, Ui.Weight.MEDIUM)
-    private val scooterBar = FuelCellsView(ui.ctx).apply { showE = false }
-    private val scooterVoltsText = ui.text("", 11f, Palette.MUTED)
-    private val scooterHealthBadge = ui.text("", 11f, Palette.OK, Ui.Weight.MEDIUM)
     private val batteryBlock: LinearLayout
+    private val engineBlock: LinearLayout
     private val chipsRow: LinearLayout
 
     private val eta = numberText(17f, Palette.TEXT)
@@ -135,6 +139,53 @@ class DashPanel(private val host: MainActivity) {
         content.addView(fuelRow)
         content.addView(reserveBanner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(6) })
 
+        val scooterTop = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(scooterIcon, LinearLayout.LayoutParams(ui.dp(20), ui.dp(20)).apply { marginEnd = ui.dp(10) })
+            addView(scooterBar, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(scooterVoltsValue, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(12) })
+            addView(scooterVoltsUnit, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(2) })
+        }
+        val scooterMeta = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(scooterVoltsText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(scooterHealthBadge)
+        }
+        scooterBatteryBlock = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            isClickable = true
+            isFocusable = true
+            background = android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(Palette.RIPPLE), null, ui.rounded(android.graphics.Color.WHITE, 10),
+            )
+            setOnClickListener { askScooterVoltage() }
+            addView(scooterTop)
+            addView(scooterMeta, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ui.dp(4)
+            })
+        }
+        content.addView(scooterBatteryBlock)
+
+        val battTop = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(battIcon, LinearLayout.LayoutParams(ui.dp(20), ui.dp(20)).apply { marginEnd = ui.dp(10) })
+            addView(battBar, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(battPct, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(12) })
+            addView(label("%"), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(2) })
+        }
+        batteryBlock = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(battTop)
+            addView(battHealthBadge, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.END
+                topMargin = ui.dp(4)
+            })
+        }
+        content.addView(batteryBlock)
+
         val engineRow = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -153,42 +204,6 @@ class DashPanel(private val host: MainActivity) {
         }
         content.addView(engineBlock)
 
-        val battTop = LinearLayout(ui.ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(battIcon, LinearLayout.LayoutParams(ui.dp(20), ui.dp(20)).apply { marginEnd = ui.dp(10) })
-            addView(battBar, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(battPct, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(12) })
-            addView(label("%"), LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(2) })
-        }
-        val scooterMeta = LinearLayout(ui.ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(scooterVoltsText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(scooterHealthBadge)
-        }
-        batteryBlock = LinearLayout(ui.ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            isClickable = true
-            isFocusable = true
-            background = android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(Palette.RIPPLE), null, ui.rounded(android.graphics.Color.WHITE, 10),
-            )
-            setOnClickListener { askScooterVoltage() }
-            addView(battTop)
-            addView(battHealthBadge, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                gravity = Gravity.END
-                topMargin = ui.dp(4)
-            })
-            addView(scooterBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = ui.dp(6)
-            })
-            addView(scooterMeta, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = ui.dp(4)
-            })
-        }
-        content.addView(batteryBlock)
-
         etaRow = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -199,7 +214,13 @@ class DashPanel(private val host: MainActivity) {
         }
         content.addView(etaRow)
 
-        content.background = ui.rounded(Palette.SURFACE, 22, Palette.BORDER)
+        content.background = ui.cardSurface(Palette.SURFACE, 22, Palette.BORDER)
+        if (Palette.surfaceStyle == Palette.SurfaceStyle.NEUMORPHISM ||
+            Palette.surfaceStyle == Palette.SurfaceStyle.SKEUOMORPHISM ||
+            Palette.surfaceStyle == Palette.SurfaceStyle.POLYMORPHISM
+        ) {
+            content.elevation = ui.dp(4).toFloat()
+        }
         view = content
 
         chipsRow = ui.hstack(8, chip("Odo", odo), chip("Trip A", tripA), chip("Trip B", tripB), weighted = true)
@@ -472,18 +493,29 @@ class DashPanel(private val host: MainActivity) {
                 v >= 12.0f -> Triple("Fair", Palette.WARN, 3)
                 else -> Triple("Weak", Palette.DANGER, 1)
             }
-            scooterBar.visibility = View.VISIBLE
             scooterBar.set(barsFilled, 6)
-            scooterVoltsText.text = String.format(Locale.US, "Access 12V Battery: %.1fV", v)
+            scooterIcon.setColorFilter(color)
+            scooterVoltsValue.text = String.format(Locale.US, "%.1f", v)
+            scooterVoltsValue.setTextColor(color)
+            scooterVoltsUnit.visibility = View.VISIBLE
+            scooterVoltsText.text = "Access 12V · Tap to update"
             scooterHealthBadge.visibility = View.VISIBLE
-            scooterHealthBadge.text = state
+            scooterHealthBadge.text = "Scooty · $state"
             scooterHealthBadge.setTextColor(color)
             scooterHealthBadge.background = ui.rounded(Accents.withAlpha(color, 0x24), 8)
             scooterHealthBadge.setPadding(ui.dp(8), ui.dp(2), ui.dp(8), ui.dp(2))
         } else {
-            scooterBar.visibility = View.GONE
-            scooterVoltsText.text = "Access 12V Battery: Tap to log V from dash (12.6V full)"
-            scooterHealthBadge.visibility = View.GONE
+            scooterBar.set(0, 6)
+            scooterIcon.setColorFilter(Palette.MUTED)
+            scooterVoltsValue.text = "--"
+            scooterVoltsValue.setTextColor(Palette.MUTED)
+            scooterVoltsUnit.visibility = View.VISIBLE
+            scooterVoltsText.text = "Access 12V Battery · Tap to log from dash"
+            scooterHealthBadge.visibility = View.VISIBLE
+            scooterHealthBadge.text = "12.6V full"
+            scooterHealthBadge.setTextColor(Palette.MUTED)
+            scooterHealthBadge.background = ui.rounded(Accents.withAlpha(Palette.MUTED, 0x1E), 8)
+            scooterHealthBadge.setPadding(ui.dp(8), ui.dp(2), ui.dp(8), ui.dp(2))
         }
     }
 
@@ -527,7 +559,7 @@ class DashPanel(private val host: MainActivity) {
         value.gravity = Gravity.CENTER
         return ui.vstack(2, label(title).apply { gravity = Gravity.CENTER }, value).apply {
             gravity = Gravity.CENTER_HORIZONTAL
-            background = ui.rounded(Palette.SURFACE, 16, Palette.BORDER)
+            background = ui.cardSurface(Palette.SURFACE, 16, Palette.BORDER)
             setPadding(ui.dp(6), ui.dp(10), ui.dp(6), ui.dp(10))
         }
     }

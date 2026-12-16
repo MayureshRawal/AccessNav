@@ -1273,22 +1273,6 @@ class DashService : Service(), ClusterLink.Listener {
             return true
         }
 
-        /** Sends a custom icon byte (65..255 or 0..255) paired with ASCII dot-matrix fields for 15 s. */
-        fun testCustomPixel(iconByte: Int, toTurn: String, eta: String, remaining: String): Boolean {
-            val s = instance ?: return false
-            if (NavRepository.current != null) return false
-            val clamped = iconByte.coerceIn(0, 255)
-            s.main.post {
-                s.testFrame = { m ->
-                    SuzukiFrames.navigationText(clamped, toTurn, eta, remaining, m.checksum)
-                }
-                s.testUntil = System.currentTimeMillis() + 15_000
-                s.wake()
-                AppLog.d("Dash", "Testing custom pixel slot=$clamped text=\"$toTurn|$eta|$remaining\"")
-            }
-            return true
-        }
-
         /** Sends a 20-char Hello `'6'` banner frame cleanly for [durationMs] without call/SMS popups. */
         fun testHelloBanner(text: String, durationMs: Long = 15_000L): Boolean {
             val s = instance ?: return false

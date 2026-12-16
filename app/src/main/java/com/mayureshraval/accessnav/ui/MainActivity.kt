@@ -129,18 +129,20 @@ class MainActivity : Activity() {
         Prefs.THEME_CRIMSON -> Palette.Mode.CRIMSON
         Prefs.THEME_FOREST -> Palette.Mode.FOREST
         Prefs.THEME_PAPER -> Palette.Mode.PAPER
+        Prefs.THEME_NEUMORPHIC -> Palette.Mode.NEUMORPHIC
+        Prefs.THEME_GLASSMORPHIC -> Palette.Mode.GLASSMORPHIC
+        Prefs.THEME_SKEUOMORPHIC -> Palette.Mode.SKEUOMORPHIC
+        Prefs.THEME_POLYMORPHIC -> Palette.Mode.POLYMORPHIC
         else -> if ((resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES
         ) Palette.Mode.DARK else Palette.Mode.LIGHT
     }
 
-    private fun currentMode(): Palette.Mode = Palette.currentMode
-
-    /** Switches app surface theme; the screen is rebuilt cleanly in the new colours. */
+    /** Switches app surface theme; always recreates so Midnight <-> System transitions take effect. */
     fun setThemeChoice(choice: Int) {
         if (prefs.theme == choice) return
         prefs.theme = choice
-        if (themeMode() != currentMode()) recreate()
+        recreate()
     }
 
     /** Switches the accent colours; the screen is rebuilt in them. */
@@ -370,8 +372,8 @@ class MainActivity : Activity() {
         content = FrameLayout(this)
         tabBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = ui.rounded(Palette.NAV_BG, 24, Palette.BORDER)
-            elevation = if (Palette.isLight) ui.dp(6).toFloat() else 0f
+            background = ui.cardSurface(Palette.NAV_BG, 24, Palette.BORDER)
+            elevation = if (Palette.isLight || Palette.surfaceStyle != Palette.SurfaceStyle.FLAT) ui.dp(6).toFloat() else 0f
             setPadding(ui.dp(6), ui.dp(4), ui.dp(6), ui.dp(4))
         }
         tabDock = FrameLayout(this).apply {
@@ -803,24 +805,6 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Opens the system picture picker to convert a photo into a pixel-art grid in Dash Test. */
-    fun pickPixelArtPhoto(onDone: (android.net.Uri?) -> Unit) {
-        pixelPhotoCallback = onDone
-        val pick = if (Build.VERSION.SDK_INT >= 33) {
-            Intent(android.provider.MediaStore.ACTION_PICK_IMAGES)
-        } else {
-            Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE)
-        }
-        try {
-            @Suppress("DEPRECATION")
-            startActivityForResult(pick, REQ_PIXEL_PHOTO)
-        } catch (e: Exception) {
-            pixelPhotoCallback = null
-            onDone(null)
-            toast("No picture picker found")
-        }
-    }
-
     @Deprecated("Picture picker result")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
@@ -835,12 +819,6 @@ class MainActivity : Activity() {
         if (requestCode == REQ_BACKUP_CREATE || requestCode == REQ_BACKUP_OPEN || requestCode == REQ_PAPER) {
             val cb = fileCallback
             fileCallback = null
-            cb?.invoke(if (resultCode == RESULT_OK) data?.data else null)
-            return
-        }
-        if (requestCode == REQ_PIXEL_PHOTO) {
-            val cb = pixelPhotoCallback
-            pixelPhotoCallback = null
             cb?.invoke(if (resultCode == RESULT_OK) data?.data else null)
             return
         }
@@ -862,7 +840,6 @@ class MainActivity : Activity() {
     fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
 
     private var fileCallback: ((android.net.Uri?) -> Unit)? = null
-    private var pixelPhotoCallback: ((android.net.Uri?) -> Unit)? = null
     private var wakeCallback: ((Boolean) -> Unit)? = null
 
     /** A Wake On Ignition setup is under way: Android's list is open or about to be. */
@@ -1038,7 +1015,6 @@ class MainActivity : Activity() {
         private const val REQ_WAKE = 7
         private const val REQ_PAPER = 8
         private const val REQ_MAP_LOCATION = 11
-        private const val REQ_PIXEL_PHOTO = 12
     }
 }
 

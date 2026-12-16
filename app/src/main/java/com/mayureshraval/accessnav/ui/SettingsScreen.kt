@@ -338,6 +338,10 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         Prefs.THEME_CRIMSON -> "Crimson"
         Prefs.THEME_FOREST -> "Forest"
         Prefs.THEME_PAPER -> "Paper"
+        Prefs.THEME_NEUMORPHIC -> "Neumorphism"
+        Prefs.THEME_GLASSMORPHIC -> "Glassmorphism"
+        Prefs.THEME_SKEUOMORPHIC -> "Skeuomorphism"
+        Prefs.THEME_POLYMORPHIC -> "Polymorphism"
         else -> "System"
     }
 
@@ -774,6 +778,10 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             ThemeOpt(Prefs.THEME_CRIMSON, "Crimson", 0xFF10070B.toInt(), 0xFF241118.toInt(), 0xFFFB7185.toInt()),
             ThemeOpt(Prefs.THEME_FOREST, "Forest", 0xFF06110E.toInt(), 0xFF12261E.toInt(), 0xFF34D399.toInt()),
             ThemeOpt(Prefs.THEME_PAPER, "Warm Paper", 0xFFF5F1E8.toInt(), 0xFFFFFDF8.toInt(), 0xFFB45309.toInt()),
+            ThemeOpt(Prefs.THEME_NEUMORPHIC, "Neumorphism", 0xFF1A1F2B.toInt(), 0xFF262D3E.toInt(), 0xFF7D93BD.toInt()),
+            ThemeOpt(Prefs.THEME_GLASSMORPHIC, "Glassmorphism", 0xFF0A0F24.toInt(), 0x40FFFFFF, 0xFF7FE0FF.toInt()),
+            ThemeOpt(Prefs.THEME_SKEUOMORPHIC, "Skeuomorphism", 0xFF14161A.toInt(), 0xFF333842.toInt(), 0xFFFBBF24.toInt()),
+            ThemeOpt(Prefs.THEME_POLYMORPHIC, "Polymorphism", 0xFF0C0C1A.toInt(), 0xFF282046.toInt(), 0xFFFF4F8B.toInt()),
         )
         val themeGrid = ui.vstack(8)
         options.chunked(2).forEach { pair ->

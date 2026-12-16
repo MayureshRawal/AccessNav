@@ -31,5 +31,16 @@ class PaletteTest {
         assertEquals(Palette.Mode.entries.size, seenBg.size)
         assertTrue(Accents.presets.any { it.key == "cobalt" })
         assertTrue(Accents.presets.any { it.key == "titanium" })
+
+        Palette.apply(null, Palette.Mode.NEUMORPHIC, Accents.DEFAULT)
+        assertEquals(Palette.SurfaceStyle.NEUMORPHISM, Palette.surfaceStyle)
+        Palette.apply(null, Palette.Mode.GLASSMORPHIC, Accents.DEFAULT)
+        assertEquals(Palette.SurfaceStyle.GLASSMORPHISM, Palette.surfaceStyle)
+        Palette.apply(null, Palette.Mode.SKEUOMORPHIC, Accents.DEFAULT)
+        assertEquals(Palette.SurfaceStyle.SKEUOMORPHISM, Palette.surfaceStyle)
+        Palette.apply(null, Palette.Mode.POLYMORPHIC, Accents.DEFAULT)
+        assertEquals(Palette.SurfaceStyle.POLYMORPHISM, Palette.surfaceStyle)
+        Palette.apply(null, Palette.Mode.DARK, Accents.DEFAULT)
+        assertEquals(Palette.SurfaceStyle.FLAT, Palette.surfaceStyle)
     }
 }

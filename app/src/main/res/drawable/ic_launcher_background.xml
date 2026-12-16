@@ -5,16 +5,18 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Soft dark-neumorphic studio backdrop: gentle top-left light wash falling into deep bottom-right shade -->
     <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
-                android:type="radial"
-                android:centerX="54"
-                android:centerY="44"
-                android:gradientRadius="76">
-                <item android:offset="0" android:color="#FF162038" />
-                <item android:offset="0.62" android:color="#FF0A0E19" />
-                <item android:offset="1" android:color="#FF04060B" />
+                android:type="linear"
+                android:startX="10"
+                android:startY="10"
+                android:endX="98"
+                android:endY="98">
+                <item android:offset="0" android:color="#FF252D3F" />
+                <item android:offset="0.52" android:color="#FF181D29" />
+                <item android:offset="1" android:color="#FF0E111A" />
             </gradient>
         </aapt:attr>
     </path>

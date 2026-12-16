@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Scooter 12V battery icon: dual terminal posts + power bolt inside battery body -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Left & right 12V battery terminals -->
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M7,6V4 M17,6V4" />
+    <!-- Outer 12V battery case + spark bolt -->
+    <path
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000"
+        android:pathData="M4,6.5 h16 a1.5,1.5 0 0 1 1.5,1.5 v9.5 a1.5,1.5 0 0 1 -1.5,1.5 h-16 a1.5,1.5 0 0 1 -1.5,-1.5 v-9.5 a1.5,1.5 0 0 1 1.5,-1.5 Z M13,9.2 l-3,4.2 h3.5 l-1.5,3.4" />
+</vector>

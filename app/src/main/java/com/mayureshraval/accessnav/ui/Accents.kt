@@ -123,6 +123,11 @@ class AuroraBackground : Drawable() {
         val h = b.height().toFloat()
         glow(canvas, w, 0f, w * 1.15f, h * 0.55f, Palette.BG_GLOW_1)
         glow(canvas, 0f, h * 0.72f, w * 0.95f, h * 0.45f, Palette.BG_GLOW_2)
+        if (Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM ||
+            Palette.surfaceStyle == Palette.SurfaceStyle.POLYMORPHISM
+        ) {
+            glow(canvas, w * 0.52f, h * 0.42f, w * 0.85f, h * 0.40f, Accents.withAlpha(Palette.ACCENT_MID, 0x3D))
+        }
     }
 
     private fun glow(canvas: Canvas, cx: Float, cy: Float, rx: Float, ry: Float, color: Int) {

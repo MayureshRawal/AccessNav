@@ -4,7 +4,6 @@ import com.mayureshraval.accessnav.nav.OsrmRouter
 import com.mayureshraval.accessnav.nav.RouteNavigator.LatLngPoint
 import com.mayureshraval.accessnav.nav.RouteTrafficLogic.TrafficInterval
 import com.mayureshraval.accessnav.nav.RouteTrafficLogic.TrafficSpeed
-import com.mayureshraval.accessnav.protocol.PixelArtDash
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -125,33 +124,6 @@ class FuelAndPixelTest {
         assertEquals(3, decoded.size)
         assertEquals(38.5, decoded[0].latitude, 0.01)
         assertEquals(-120.2, decoded[0].longitude, 0.01)
-    }
-
-    @Test
-    fun pixelArtGridPresetsAndDashPackersWork() {
-        assertEquals(8, PixelArtDash.PRESETS.size)
-        val heart = PixelArtDash.fromPreset(PixelArtDash.PRESETS[0])
-        assertEquals(PixelArtDash.GRID_H, heart.size)
-        assertEquals(PixelArtDash.GRID_W, heart[0].size)
-
-        val triptych = PixelArtDash.toAsciiTriptych(heart)
-        assertEquals(4, triptych.left4.length)
-        assertEquals(6, triptych.mid6.length)
-        assertEquals(4, triptych.right4.length)
-
-        val probeBytes = PixelArtDash.toProbeByteSequence(heart, baseByte = 65)
-        assertTrue(probeBytes.isNotEmpty())
-        assertTrue(probeBytes.all { it in 65..255 })
-
-        val luma = Array(PixelArtDash.GRID_H) { y ->
-            IntArray(PixelArtDash.GRID_W) { x -> if ((x + y) % 2 == 0) 40 else 220 }
-        }
-        val normal = PixelArtDash.thresholdLuminance(luma, threshold = 128, invert = false)
-        val inverted = PixelArtDash.thresholdLuminance(luma, threshold = 128, invert = true)
-        assertEquals(true, normal[0][0])
-        assertEquals(false, inverted[0][0])
-        assertEquals(false, normal[0][1])
-        assertEquals(true, inverted[0][1])
     }
 
     @Test
