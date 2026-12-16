@@ -150,6 +150,7 @@ class MapsNavListener : NotificationListenerService() {
             lastRemaining = null
             lastRemainingSeconds = null
             lastIcon = null
+            NavRepository.markExternalRemoved()
             if (arrived) {
                 // Maps pulls its notification the moment you arrive, so the
                 // dash never gets the destination icon. Hold it here instead.
