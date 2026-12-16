@@ -2146,27 +2146,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         val activeDistM = routeDistanceM ?: points.sumDistanceMetersApprox()
         val activeDurS = routeDurationSec ?: 0
-        val is24 = DateFormat.is24HourFormat(host)
-        val clockFmt = DateTimeFormatter.ofPattern(if (is24) "HH:mm" else "h:mm a", Locale.US)
-        fun formatRouteBubble(dM: Int, sec: Int, tr: List<RouteTrafficLogic.TrafficInterval>, pCnt: Int): Pair<String, String> {
-            val mins = (sec / 60).coerceAtLeast(1)
-            val etaStr = LocalTime.now().plusSeconds(sec.toLong()).format(clockFmt)
-            val l1 = "$mins min · ETA $etaStr"
-            val distText = formatDist(dM.toDouble())
-            val l2 = if (prefs.travelMode == Prefs.TRAVEL_WALK) {
-                distText
-            } else {
-                val est = RouteFuelPredictor.estimateE20Cost(dM, sec, tr, pCnt)
-                "$distText · ${RouteFuelPredictor.formatCostRupees(est.expectedCostInr)}"
-            }
-            return l1 to l2
+        fun formatRouteBubble(dM: Int): Pair<String, String> {
+            // Keep map labels useful for comparing geometry without exposing ETA or fuel-cost estimates.
+            return "Route" to formatDist(dM.toDouble())
         }
         val tiers = computeRouteTiers()
         val activeTier = tiers.getOrElse(chosenIndex) { RouteTrafficLogic.RouteTier.GREEN }
         val activeLabelObj = JSONObject()
         if (points.size >= 2 && activeDurS > 0) {
             val midPt = points[(points.size * 0.44).toInt().coerceIn(0, points.lastIndex)]
-            val (l1, l2) = formatRouteBubble(activeDistM, activeDurS, trafficIntervals, points.size)
+            val (l1, l2) = formatRouteBubble(activeDistM)
             activeLabelObj
                 .put("lat", midPt.latitude)
                 .put("lng", midPt.longitude)
@@ -2183,7 +2172,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 }
                 val ratio = (0.58 + (idx % 3) * 0.11).coerceAtMost(0.78)
                 val altMid = r.points[(r.points.size * ratio).toInt().coerceIn(0, r.points.lastIndex)]
-                val (a1, a2) = formatRouteBubble(r.distanceMeters, r.durationSeconds, r.trafficIntervals, r.points.size)
+                val (a1, a2) = formatRouteBubble(r.distanceMeters)
                 val altTier = tiers.getOrElse(idx) { RouteTrafficLogic.RouteTier.YELLOW }
                 altsArr.put(
                     JSONObject()
@@ -4897,14 +4886,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             host.toast("Only one route available")
             return
         }
-        val is24 = DateFormat.is24HourFormat(host)
-        val clockFmt = DateTimeFormatter.ofPattern(if (is24) "HH:mm" else "h:mm a", Locale.US)
         val tiers = computeRouteTiers()
         val cards = ArrayList<View>(routeOptions.size + 1)
         cards += ui.vstack(
             2,
             ui.text("Choose Route (${routeOptions.size})", 18f, Palette.TEXT, Ui.Weight.BOLD),
-            ui.text("Green: fastest & cheapest · Yellow: medium · Red: longest", 12f, Palette.MUTED),
+            ui.text("Tap a route, then confirm to lock it for this trip.", 12f, Palette.MUTED),
         )
         var dlg: android.app.Dialog? = null
         routeOptions.forEachIndexed { idx, r ->
@@ -4915,49 +4902,35 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 RouteTrafficLogic.RouteTier.YELLOW -> Triple(0xFFFACC15.toInt(), 0x24CA8A04, 0xFFEAB308.toInt())
                 RouteTrafficLogic.RouteTier.RED -> Triple(0xFFF87171.toInt(), 0x24DC2626, 0xFFEF4444.toInt())
             }
-            val min = (r.durationSeconds / 60).coerceAtLeast(1)
             val road = r.description.ifBlank { "Route ${idx + 1}" }
-            val etaStr = LocalTime.now().plusSeconds(r.durationSeconds.toLong()).format(clockFmt)
-            val cost = RouteFuelPredictor.estimateE20Cost(r.distanceMeters, r.durationSeconds, r.trafficIntervals, r.points.size)
-            val costStr = if (prefs.travelMode == Prefs.TRAVEL_WALK) "" else " · ${RouteFuelPredictor.formatCostRupees(cost.expectedCostInr)} E20"
-
             val tierPill = ui.text(tier.badge, 10f, accentCol, Ui.Weight.BOLD).apply {
                 background = ui.rounded(softBg, 8, withAlpha(borderCol, 0x88))
                 setPadding(ui.dp(8), ui.dp(3), ui.dp(8), ui.dp(3))
             }
-            val activePill = if (selected) {
-                ui.text("✓ ACTIVE", 10f, Palette.ON_ACCENT, Ui.Weight.BOLD).apply {
+            val selectedPill = if (selected) {
+                ui.text("✓ SELECTED", 10f, Palette.ON_ACCENT, Ui.Weight.BOLD).apply {
                     background = ui.accentGradient(8)
                     setPadding(ui.dp(8), ui.dp(3), ui.dp(8), ui.dp(3))
                 }
             } else null
-
             val badgeRow = LinearLayout(ui.ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 addView(tierPill)
-                if (activePill != null) {
-                    addView(activePill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(6) })
+                if (selectedPill != null) {
+                    addView(selectedPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(6) })
                 }
-                addView(ui.spring())
-                addView(ui.text("ETA $etaStr", 12f, Palette.TEXT_SOFT, Ui.Weight.BOLD))
             }
-            val mainLine = ui.text("$min min · ${formatDist(r.distanceMeters.toDouble())}$costStr", 16f, if (selected) accentCol else Palette.TEXT, Ui.Weight.BOLD)
+            val mainLine = ui.text(formatDist(r.distanceMeters.toDouble()), 16f, if (selected) accentCol else Palette.TEXT, Ui.Weight.BOLD)
             val roadLine = ui.text("via $road", 12.5f, Palette.MUTED).apply {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
-            val bar = View(ui.ctx).apply {
-                background = ui.rounded(borderCol, 3)
-            }
+            val bar = View(ui.ctx).apply { background = ui.rounded(borderCol, 3) }
             val rowCard = LinearLayout(ui.ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = ui.pressable(
-                    if (selected) softBg else Palette.INSET,
-                    16,
-                    if (selected) borderCol else withAlpha(borderCol, 0x77),
-                )
+                background = ui.pressable(if (selected) softBg else Palette.INSET, 16, if (selected) borderCol else withAlpha(borderCol, 0x77))
                 setPadding(ui.dp(10), ui.dp(12), ui.dp(12), ui.dp(12))
                 isClickable = true
                 isFocusable = true
@@ -4965,7 +4938,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 addView(ui.vstack(4, badgeRow, mainLine, roadLine), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 setOnClickListener {
                     dlg?.dismiss()
-                    selectRouteOption(idx)
+                    AlertDialog.Builder(host, host.dialogTheme)
+                        .setTitle("Confirm route")
+                        .setMessage("Lock $road for this trip? You can choose another route later from the route button.")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Confirm route") { _, _ ->
+                            selectRouteOption(idx)
+                            host.toast("Route locked: $road")
+                        }
+                        .show()
                 }
             }
             cards += rowCard
