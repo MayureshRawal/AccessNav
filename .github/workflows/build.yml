@@ -3,7 +3,7 @@ name: Build
 # Builds on the guidance branch and main, or when a version tag is pushed
 # (e.g. v0.2.0) or the workflow is started by hand from the Actions tab.
 # A tag push also publishes a GitHub Release with the APK and the list of
-# commits since the previous tag.
+# commits since the previous tag. Main pushes run verification builds only.
 on:
   push:
     branches:
