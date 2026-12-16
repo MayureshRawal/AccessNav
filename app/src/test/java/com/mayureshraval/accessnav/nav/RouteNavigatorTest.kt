@@ -256,6 +256,32 @@ class RouteNavigatorTest {
     }
 
 
+    @Test fun retainsLastSnapBrieflyForPlausibleModeratelyInaccurateFix() {
+        val snapped = p(19.2500, 72.9700)
+        val raw = p(19.2501, 72.9700) // about 11m away
+        assertTrue(RouteNavigator.shouldRetainLastSnappedPosition(
+            raw, snapped, snapAgeMs = 2_000L, accuracyMeters = 30f, speedMetersPerSecond = 4f,
+        ))
+    }
+
+    @Test fun doesNotRetainSnapForAccurateFixOrLargeJumpOrExpiredSnap() {
+        val snapped = p(19.2500, 72.9700)
+        val nearby = p(19.2501, 72.9700)
+        val far = p(19.2510, 72.9700)
+        assertFalse(RouteNavigator.shouldRetainLastSnappedPosition(
+            nearby, snapped, 1_000L, 10f, 2f,
+        ))
+        assertFalse(RouteNavigator.shouldRetainLastSnappedPosition(
+            far, snapped, 1_000L, 40f, 2f,
+        ))
+        assertFalse(RouteNavigator.shouldRetainLastSnappedPosition(
+            nearby, snapped, 4_001L, 40f, 2f,
+        ))
+        assertFalse(RouteNavigator.shouldRetainLastSnappedPosition(
+            nearby, snapped, 1_000L, 50f, 2f,
+        ))
+    }
+
     @Test fun routeSnapStaysNearPreviousSegmentAtSelfCrossing() {
         val p0 = p(19.25005, 72.9695)
         val p1 = p(19.25005, 72.9710)
