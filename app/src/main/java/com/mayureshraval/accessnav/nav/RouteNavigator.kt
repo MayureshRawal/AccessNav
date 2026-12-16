@@ -2,6 +2,7 @@ package com.mayureshraval.accessnav.nav
 
 import com.mayureshraval.accessnav.protocol.ClusterIcon
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
@@ -71,6 +72,8 @@ object RouteNavigator {
         dest: LatLngPoint?,
         destLabel: String,
         leftHandTraffic: Boolean = true,
+        bearingDeg: Float? = null,
+        speedKmh: Int = 0,
     ): GuidanceState {
         if (steps.isEmpty()) {
             val dist = dest?.let { haversineMeters(pos, it) } ?: 0.0
@@ -108,18 +111,25 @@ object RouteNavigator {
             )
         }
 
-        // Keep route progress ordered: nearby parallel roads and side streets must not
-        // steal the active step and announce a turn hundreds of metres early.
+        // Progress is monotonic. A nearby later leg alone is not proof that the
+        // rider has reached it: parallel roads, flyovers and overlapping route
+        // geometry can all be laterally close while still being on the current leg.
         var bestIdx = startIdx
         var bestDist = distanceToStepMeters(pos, steps[startIdx])
-        // Recover from a genuine GPS jump only when the active leg is clearly behind us.
-        if (bestDist > OFF_ROUTE_M) {
-            for (i in (startIdx + 1)..steps.lastIndex) {
-                val d = distanceToStepMeters(pos, steps[i])
-                if (d < bestDist - OFF_ROUTE_M) {
-                    bestDist = d
-                    bestIdx = i
-                }
+
+        // Recover at most one step per GPS fix, and only when the next leg is
+        // genuinely close. At riding speed, require the GPS course to agree with
+        // that leg so a parallel carriageway cannot steal the active instruction.
+        if (bestDist > OFF_ROUTE_M && startIdx < steps.lastIndex) {
+            val candidateIdx = startIdx + 1
+            val candidate = steps[candidateIdx]
+            val candidateDist = distanceToStepMeters(pos, candidate)
+            val candidateBearing = nearestSegmentBearing(pos, candidate)
+            val headingMatches = speedKmh < 8 || bearingDeg == null || candidateBearing == null ||
+                angularDifference(bearingDeg, candidateBearing) <= 55f
+            if (candidateDist <= 18.0 && candidateDist < bestDist - 12.0 && headingMatches) {
+                bestIdx = candidateIdx
+                bestDist = candidateDist
             }
         }
 
@@ -301,6 +311,24 @@ object RouteNavigator {
 
     private fun stepPolyline(step: RouteStep): List<LatLngPoint> =
         if (step.points.size >= 2) step.points else listOf(step.start, step.end)
+
+    private fun nearestSegmentBearing(pos: LatLngPoint, step: RouteStep): Float? {
+        val pts = stepPolyline(step)
+        if (pts.size < 2) return null
+        var bestDistance = Double.MAX_VALUE
+        var bestBearing: Float? = null
+        for (i in 0 until pts.lastIndex) {
+            val distance = distanceToSegmentMeters(pos, pts[i], pts[i + 1])
+            if (distance < bestDistance) {
+                bestDistance = distance
+                bestBearing = bearingDegrees(pts[i], pts[i + 1])
+            }
+        }
+        return bestBearing
+    }
+
+    private fun angularDifference(a: Float, b: Float): Float =
+        abs(((a - b + 540f) % 360f) - 180f)
 
     private fun distanceToStepMeters(pos: LatLngPoint, step: RouteStep): Double {
         val pts = stepPolyline(step)
