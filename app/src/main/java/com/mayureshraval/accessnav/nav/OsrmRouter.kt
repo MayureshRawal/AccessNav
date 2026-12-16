@@ -110,7 +110,7 @@ object OsrmRouter {
             }
             out += OsrmRoute(distM, durSec, summary, pts, steps)
         }
-        return out.sortedBy { it.durationSeconds }
+        return out.sortedBy { NearbySearchLogic.routeDirectnessScore(it.durationSeconds, it.distanceMeters) }
     }
 
     fun adjustDurationForMode(distanceMeters: Int, rawDurationSeconds: Int, travelMode: Int): Int {

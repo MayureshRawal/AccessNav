@@ -167,6 +167,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var minSuggestGen = 0
     private var suppressSearchWatch = false
     private var suppressMinSearchWatch = false
+    private var searchEditingWhileLocked = false
+    private var lastProgressSegIdx = -1
+    private var lastProgressPoint: GeoPoint? = null
+    private var lastJsProgressPoint: GeoPoint? = null
     private var mapAuthError = false
     private var lastCompassPushMs = 0L
     private var lastCompassDeg = -1f
@@ -549,18 +553,24 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             background = null
             setPadding(ui.dp(12), ui.dp(10), ui.dp(4), ui.dp(10))
             setOnFocusChangeListener { _, hasFocus ->
-                if (hasFocus && isEnabled && !isRouteLocked() && text.toString().trim().length < 3) {
+                val editable = !isRouteLocked() || searchEditingWhileLocked
+                if (hasFocus && isEnabled && editable && text.toString().trim().length < 3) {
                     renderMinimalSuggestions(quickLocationSuggestions())
                 }
             }
             setOnClickListener {
-                if (isEnabled && !isRouteLocked() && text.toString().trim().length < 3) {
+                if (isRouteLocked() && !searchEditingWhileLocked) {
+                    beginEditingLockedSearch(this)
+                    return@setOnClickListener
+                }
+                val editable = !isRouteLocked() || searchEditingWhileLocked
+                if (isEnabled && editable && text.toString().trim().length < 3) {
                     renderMinimalSuggestions(quickLocationSuggestions())
                 }
             }
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_GO) {
-                    if (!isRouteLocked()) triggerMinimalSearch()
+                    if (!isRouteLocked() || searchEditingWhileLocked) triggerMinimalSearch()
                     true
                 } else {
                     false
@@ -571,8 +581,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                 override fun afterTextChanged(s: Editable?) {
                     val q = s?.toString().orEmpty()
-                    minSearchClearBtn.visibility = if (!isRouteLocked() && q.isNotEmpty()) View.VISIBLE else View.GONE
-                    if (suppressMinSearchWatch || isRouteLocked()) return
+                    val editable = !isRouteLocked() || searchEditingWhileLocked
+                    minSearchClearBtn.visibility = if (editable && q.isNotEmpty()) View.VISIBLE else View.GONE
+                    if (suppressMinSearchWatch || !editable) return
                     scheduleMinimalSuggestions(q.trim())
                 }
             })
@@ -587,7 +598,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 minSearchInput.setText("")
                 suppressMinSearchWatch = false
                 minSearchClearBtn.visibility = View.GONE
-                hideMinimalSuggestions()
+                minSearchInput.requestFocus()
+                renderMinimalSuggestions(quickLocationSuggestions())
             }
         }
         minGoBtn = ui.text("Go", 13f, Palette.ON_ACCENT, Ui.Weight.BOLD).apply {
@@ -598,7 +610,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             isClickable = true
             isFocusable = true
             setOnClickListener {
-                if (isRouteLocked()) clearSearchAndRoute() else triggerMinimalSearch()
+                if (isRouteLocked() && !searchEditingWhileLocked) clearSearchAndRoute() else triggerMinimalSearch()
             }
         }
         minSearchBar = LinearLayout(ui.ctx).apply {
@@ -762,18 +774,24 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             background = null
             setPadding(ui.dp(14), ui.dp(11), ui.dp(4), ui.dp(11))
             setOnFocusChangeListener { _, hasFocus ->
-                if (hasFocus && isEnabled && !isRouteLocked() && text.toString().trim().length < 3 && !navActive) {
+                val editable = !isRouteLocked() || searchEditingWhileLocked
+                if (hasFocus && isEnabled && editable && text.toString().trim().length < 3 && !navActive) {
                     renderSuggestions(quickLocationSuggestions())
                 }
             }
             setOnClickListener {
-                if (isEnabled && !isRouteLocked() && text.toString().trim().length < 3 && !navActive) {
+                if (isRouteLocked() && !searchEditingWhileLocked) {
+                    beginEditingLockedSearch(this)
+                    return@setOnClickListener
+                }
+                val editable = !isRouteLocked() || searchEditingWhileLocked
+                if (isEnabled && editable && text.toString().trim().length < 3 && !navActive) {
                     renderSuggestions(quickLocationSuggestions())
                 }
             }
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_GO) {
-                    if (!isRouteLocked()) triggerSearch()
+                    if (!isRouteLocked() || searchEditingWhileLocked) triggerSearch()
                     true
                 } else {
                     false
@@ -784,8 +802,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                 override fun afterTextChanged(s: Editable?) {
                     val q = s?.toString().orEmpty()
-                    searchClearBtn.visibility = if (!isRouteLocked() && q.isNotEmpty()) View.VISIBLE else View.GONE
-                    if (suppressSearchWatch || isRouteLocked()) return
+                    val editable = !isRouteLocked() || searchEditingWhileLocked
+                    searchClearBtn.visibility = if (editable && q.isNotEmpty()) View.VISIBLE else View.GONE
+                    if (suppressSearchWatch || !editable) return
                     scheduleSuggestions(q.trim())
                 }
             })
@@ -800,7 +819,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 searchInput.setText("")
                 suppressSearchWatch = false
                 searchClearBtn.visibility = View.GONE
-                hideSuggestions()
+                searchInput.requestFocus()
+                renderSuggestions(quickLocationSuggestions())
             }
         }
         pinBtn = ui.text("📍 Pin", 12f, Palette.TEXT, Ui.Weight.BOLD).apply {
@@ -828,7 +848,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 it.animate().scaleX(0.92f).scaleY(0.92f).setDuration(80).withEndAction {
                     it.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
                 }.start()
-                if (isRouteLocked()) clearSearchAndRoute() else triggerSearch()
+                if (isRouteLocked() && !searchEditingWhileLocked) clearSearchAndRoute() else triggerSearch()
             }
         }
         searchBar = LinearLayout(ui.ctx).apply {
@@ -1753,6 +1773,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     hideSuggestions()
                     hideKeyboard()
                 }
+                if (searchEditingWhileLocked) {
+                    searchEditingWhileLocked = false
+                    hideKeyboard()
+                    updateSearchBarsState()
+                }
                 if (voicePopupOpen) {
                     voicePopupOpen = false
                     updateControlPills()
@@ -1795,6 +1820,17 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val navFlag = if (isNav) "true" else "false"
         val northFlag = if (northUpLocked) "true" else "false"
         jsEval("updateScooter(${pos.latitude}, ${pos.longitude}, $currentBearing, $lock, $tiltDeg, $navFlag, $northFlag);")
+        pushRouteProgressToJs(force = false)
+    }
+
+    private fun pushRouteProgressToJs(force: Boolean) {
+        val seg = lastProgressSegIdx
+        val pt = lastProgressPoint
+        if (seg < 0 || pt == null || activeRoutePoints.size < 2) return
+        val prev = lastJsProgressPoint
+        if (!force && prev != null && distanceMeters(prev, pt) < 8.0) return
+        lastJsProgressPoint = pt
+        jsEval("setRouteProgress($seg, ${pt.latitude}, ${pt.longitude});")
     }
 
     private fun pushRouteToJs(
@@ -1844,7 +1880,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val escaped = JSONObject.quote(label)
         val fitFlag = if (fitCamera) "true" else "false"
         val fuelsArr = buildFuelMarkersJsonArray()
-        jsEval("setRoute(${arr}, ${spansArr}, ${altsArr}, ${fuelsArr}, ${dest.latitude}, ${dest.longitude}, $escaped, $fitFlag);")
+        jsEval("setRoute(${arr}, ${spansArr}, ${altsArr}, ${fuelsArr}, ${dest.latitude}, ${dest.longitude}, $escaped, $fitFlag, $lastProgressSegIdx, ${lastProgressPoint?.latitude ?: "null"}, ${lastProgressPoint?.longitude ?: "null"});")
     }
 
     private fun buildFuelMarkersJsonArray(): JSONArray {
@@ -2096,7 +2132,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             null
         }
         currentPos = if (snapped != null) {
-            GeoPoint(snapped.point.latitude, snapped.point.longitude)
+            val sp = GeoPoint(snapped.point.latitude, snapped.point.longitude)
+            val distFromStart = distanceMeters(activeRoutePoints.first(), sp)
+            if (snapped.segmentIndex >= 1 || distFromStart >= 12.0) {
+                lastProgressSegIdx = snapped.segmentIndex
+                lastProgressPoint = sp
+            }
+            sp
         } else {
             rawPt
         }
@@ -2273,6 +2315,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun clearSearchAndRoute() {
+        searchEditingWhileLocked = false
         hideSuggestions()
         hideMinimalSuggestions()
         hideKeyboard()
@@ -2286,8 +2329,22 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
     }
 
+    private fun beginEditingLockedSearch(inp: EditText) {
+        if (!isRouteLocked()) return
+        searchEditingWhileLocked = true
+        updateSearchBarsState()
+        inp.post {
+            inp.requestFocus()
+            inp.selectAll()
+            val imm = host.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showSoftInput(inp, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
     private fun updateSearchBarsState() {
         val locked = isRouteLocked()
+        val showLockedLook = locked && !searchEditingWhileLocked
+        val allowEdit = !locked || searchEditingWhileLocked
         val lockedText = when {
             !locked -> null
             !destLabel.isNullOrBlank() -> destLabel
@@ -2296,7 +2353,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             else -> null
         }
 
-        if (locked) {
+        if (showLockedLook) {
             hideMinimalSuggestions()
             hideSuggestions()
             if (minSearchInput.hasFocus()) minSearchInput.clearFocus()
@@ -2315,21 +2372,22 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             }
         }
 
-        val inputAlpha = if (locked) 0.9f else 1f
+        val inputAlpha = if (showLockedLook) 0.9f else 1f
         for (inp in listOf(minSearchInput, searchInput)) {
-            inp.isEnabled = !locked
-            inp.isFocusable = !locked
-            inp.isFocusableInTouchMode = !locked
-            inp.isCursorVisible = !locked
+            inp.isEnabled = true
+            inp.isClickable = true
+            inp.isFocusable = allowEdit
+            inp.isFocusableInTouchMode = allowEdit
+            inp.isCursorVisible = allowEdit
             inp.alpha = inputAlpha
             inp.setTextColor(Palette.TEXT)
         }
 
-        minSearchClearBtn.visibility = if (!locked && minSearchInput.text?.isNotEmpty() == true) View.VISIBLE else View.GONE
-        searchClearBtn.visibility = if (!locked && searchInput.text?.isNotEmpty() == true) View.VISIBLE else View.GONE
-        pinBtn.visibility = if (locked) View.GONE else View.VISIBLE
+        minSearchClearBtn.visibility = if (allowEdit && minSearchInput.text?.isNotEmpty() == true) View.VISIBLE else View.GONE
+        searchClearBtn.visibility = if (allowEdit && searchInput.text?.isNotEmpty() == true) View.VISIBLE else View.GONE
+        pinBtn.visibility = if (showLockedLook) View.GONE else View.VISIBLE
 
-        if (locked) {
+        if (showLockedLook) {
             minGoBtn.text = "✕"
             minGoBtn.background = ui.pressable(Palette.DANGER_BG, 12, Palette.DANGER)
             minGoBtn.setTextColor(Palette.DANGER)
@@ -2706,6 +2764,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         var merged = NearbySearchLogic.mergeAndSortClosestFirst(
             placesItems.map(toRanked),
             osmItems.map(toRanked),
+            query = query,
         ).map { it.payload }
 
         if (merged.size < 3) {
@@ -2713,6 +2772,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             merged = NearbySearchLogic.mergeAndSortClosestFirst(
                 merged.map(toRanked),
                 nomItems.map(toRanked),
+                query = query,
             ).map { it.payload }
         }
         if (merged.isEmpty()) {
@@ -2999,6 +3059,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             host.toast("Type a place or open Google Maps")
             return
         }
+        searchEditingWhileLocked = false
         hideMinimalSuggestions()
         val imm = host.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         imm?.hideSoftInputFromWindow(minSearchInput.windowToken, 0)
@@ -3037,6 +3098,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         queryText: String? = null,
         launchExternal: Boolean,
     ) {
+        searchEditingWhileLocked = false
+        lastProgressSegIdx = -1
+        lastProgressPoint = null
+        lastJsProgressPoint = null
         destPos = target
         destLabel = label
         destPlaceId = placeId
@@ -3527,6 +3592,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             host.toast("Enter a destination to route")
             return
         }
+        searchEditingWhileLocked = false
         hideSuggestions()
         hideKeyboard()
         val gen = ++searchGen
@@ -3625,6 +3691,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         placeId: String? = null,
         queryText: String? = null,
     ) {
+        searchEditingWhileLocked = false
+        lastProgressSegIdx = -1
+        lastProgressPoint = null
+        lastJsProgressPoint = null
         destPos = target
         destLabel = label
         destPlaceId = placeId
@@ -3878,6 +3948,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     /** Seamlessly fetches a fresh route from current off-route position without clearing the active HUD. */
     private fun rerouteFromCurrentPosition(origin: GeoPoint, target: GeoPoint, label: String) {
+        lastProgressSegIdx = -1
+        lastProgressPoint = null
+        lastJsProgressPoint = null
         val rGen = ++rerouteGen
         val travelMode = prefs.travelMode
         val preferApi3d = mode == Mode.API_3D && hasApiKey && !prefs.isMapsManualLimitReached()
@@ -3930,6 +4003,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun selectRouteOption(idx: Int) {
         val chosen = routeOptions.getOrNull(idx) ?: return
         val dest = destPos ?: return
+        lastProgressSegIdx = -1
+        lastProgressPoint = null
+        lastJsProgressPoint = null
         selectedRouteIndex = idx
         dismissedFasterAltKey = null
         activeRoutePoints = chosen.points
@@ -4011,6 +4087,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun clearRoute() {
         searchGen++
         rerouteGen++
+        searchEditingWhileLocked = false
+        lastProgressSegIdx = -1
+        lastProgressPoint = null
+        lastJsProgressPoint = null
         if (navActive) {
             navActive = false
             voice.reset()
@@ -4799,7 +4879,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     }
                     out += ComputedRoute(dist, durSec, desc, pts, intervals, parsedSteps)
                 }
-                return out.sortedBy { it.durationSeconds }
+                return out.sortedBy { NearbySearchLogic.routeDirectnessScore(it.durationSeconds, it.distanceMeters) }
             } catch (_: Exception) {
                 return emptyList()
             }
@@ -4859,7 +4939,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             <body>
               <div id="map"></div>
               <script>
-                let map, scooterMarker, destMarker, outerLine, innerLine, trafficLayer;
+                let map, scooterMarker, destMarker, outerLine, innerLine, completedCasing, completedCore, trafficLayer;
                 let trafficLines = [];
                 let altLines = [];
                 let fuelMarkers = [];
@@ -4869,55 +4949,100 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 let lastRoute = null;
                 let lastSpans = [];
                 let lastAlts = [];
+                let progressSegIdx = -1;
+                let progressPt = null;
 
                 window.gm_authFailure = function() {
                   AccessBridge.onMapError('Google Maps API key rejected or daily limit reached.');
                 };
 
                 function riderSvg(deg, mode) {
-                  let accent = '#2563eb';
-                  let glow = '#60a5fa';
-                  let cone = '#93c5fd';
-                  let body =
-                    '<ellipse cx="30" cy="18.5" rx="2.8" ry="4" fill="#e0f2fe"/>' +
-                    '<rect x="19" y="21" width="22" height="3.2" rx="1.6" fill="#ffffff"/>' +
-                    '<circle cx="18.2" cy="22.6" r="1.9" fill="#bfdbfe"/>' +
-                    '<circle cx="41.8" cy="22.6" r="1.9" fill="#bfdbfe"/>' +
-                    '<path d="M25 22 C25 18.5 35 18.5 35 22 L34.5 38 C34.5 41 25.5 41 25.5 38 Z" fill="#ffffff"/>' +
-                    '<rect x="27" y="37" width="6" height="4" rx="2" fill="#f87171"/>' +
-                    '<circle cx="30" cy="28" r="4.2" fill="#1e3a8a" stroke="#dbeafe" stroke-width="1.3"/>';
+                  let auraGlow = '#38BDF8';
+                  let auraAccent = '#1D4ED8';
+                  let artwork = '';
                   if (mode === 1) {
-                    accent = '#1d4ed8';
-                    body =
-                      '<rect x="21.5" y="16.5" width="17" height="26" rx="5.5" fill="#ffffff"/>' +
-                      '<rect x="19.5" y="23" width="2.4" height="3.5" rx="1" fill="#dbeafe"/>' +
-                      '<rect x="38.1" y="23" width="2.4" height="3.5" rx="1" fill="#dbeafe"/>' +
-                      '<path d="M24 21 L36 21 L35 27.5 L25 27.5 Z" fill="#1e3a8a"/>' +
-                      '<path d="M25 34.5 L35 34.5 L34.5 38.5 L25.5 38.5 Z" fill="#334155"/>' +
-                      '<rect x="23" y="16.8" width="4" height="2" rx="1" fill="#fde047"/>' +
-                      '<rect x="33" y="16.8" width="4" height="2" rx="1" fill="#fde047"/>' +
-                      '<rect x="23" y="40.5" width="4.2" height="2" rx="1" fill="#ef4444"/>' +
-                      '<rect x="32.8" y="40.5" width="4.2" height="2" rx="1" fill="#ef4444"/>';
+                    // 3D Pearl-White Tesla Model 3/Y top-down fastback
+                    auraGlow = '#E2E8F0';
+                    auraAccent = '#64748B';
+                    artwork =
+                      '<polygon points="23,3 29,3 27.5,14 21,14" fill="#E0F2FE" fill-opacity="0.30"/>' +
+                      '<polygon points="35,3 41,3 43,14 36.5,14" fill="#E0F2FE" fill-opacity="0.30"/>' +
+                      '<rect x="20" y="13.5" width="28" height="44" rx="10.5" fill="#020617" fill-opacity="0.46"/>' +
+                      '<rect x="17.5" y="16.5" width="3" height="7" rx="1.2" fill="#0F172A"/>' +
+                      '<rect x="43.5" y="16.5" width="3" height="7" rx="1.2" fill="#0F172A"/>' +
+                      '<rect x="17.5" y="40.5" width="3" height="7" rx="1.2" fill="#0F172A"/>' +
+                      '<rect x="43.5" y="40.5" width="3" height="7" rx="1.2" fill="#0F172A"/>' +
+                      '<path d="M21 15 Q32 9.5 43 15 L45 23 L45 48 Q44.5 53.5 39 54.5 L25 54.5 Q19.5 53.5 19 48 L19 23 Z" fill="url(#teslaBody)" stroke="#F8FAFC" stroke-width="0.9"/>' +
+                      '<path d="M19 22.5 L15 24 L15.5 26.2 L19.2 25.5 Z" fill="#F1F5F9" stroke="#64748B" stroke-width="0.6"/>' +
+                      '<path d="M45 22.5 L49 24 L48.5 26.2 L44.8 25.5 Z" fill="#F1F5F9" stroke="#64748B" stroke-width="0.6"/>' +
+                      '<path d="M24 14.5 L26.5 20.5 M40 14.5 L37.5 20.5" stroke="#CBD5E1" stroke-width="0.9" stroke-linecap="round"/>' +
+                      '<path d="M30.4 13.8 L33.6 13.8 M32 13.8 L32 16.4" stroke="#DC2626" stroke-width="1.1" stroke-linecap="round"/>' +
+                      '<path d="M20.2 14.5 Q22.5 12.2 26 13.2" fill="none" stroke="#E0F2FE" stroke-width="2" stroke-linecap="round"/>' +
+                      '<path d="M43.8 14.5 Q41.5 12.2 38 13.2" fill="none" stroke="#E0F2FE" stroke-width="2" stroke-linecap="round"/>' +
+                      '<path d="M22.2 21.5 Q32 18.8 41.8 21.5 L42.4 29 L41.5 45.5 Q32 48.2 22.5 45.5 L21.6 29 Z" fill="url(#teslaGlass)" stroke="#334155" stroke-width="0.7"/>' +
+                      '<path d="M23.5 22.5 Q32 20.5 40.5 22.5 L39 27.5 Q32 26.2 25 27.5 Z" fill="#1E293B" fill-opacity="0.78"/>' +
+                      '<path d="M24.2 30.5 L36.5 23 L38.5 24 L25 32.5 Z" fill="#FFFFFF" fill-opacity="0.22"/>' +
+                      '<line x1="22.8" y1="38.2" x2="41.2" y2="38.2" stroke="#475569" stroke-width="0.7" stroke-opacity="0.7"/>' +
+                      '<path d="M21.5 52 Q32 53.8 42.5 52" fill="none" stroke="#EF4444" stroke-width="2.4" stroke-linecap="round"/>' +
+                      '<path d="M25.5 52.3 Q32 53.5 38.5 52.3" fill="none" stroke="#FCA5A5" stroke-width="1" stroke-linecap="round"/>';
                   } else if (mode === 2) {
-                    accent = '#059669';
-                    glow = '#34d399';
-                    cone = '#a7f3d0';
-                    body =
-                      '<circle cx="30" cy="21" r="3.6" fill="#ffffff"/>' +
-                      '<path d="M24 27.5 C26 24.5 34 24.5 36 27.5 L37.5 32.5 L34.2 33 L33 29 L32.2 39 L29.8 39 L29.8 33 L27.8 39 L25.2 39 L27 29 L24.8 32.5 L22.2 31.5 Z" fill="#ffffff"/>';
+                    // 3D Overhead Walker
+                    auraGlow = '#34D399';
+                    auraAccent = '#059669';
+                    artwork =
+                      '<ellipse cx="33" cy="34" rx="10" ry="12" fill="#020617" fill-opacity="0.40"/>' +
+                      '<path d="M22 30 Q32 24 42 30 L40 38 Q32 40 24 38 Z" fill="#10B981" stroke="#A7F3D0" stroke-width="0.9"/>' +
+                      '<circle cx="32" cy="31" r="6" fill="url(#helmetGrad)" stroke="#CBD5E1" stroke-width="0.8"/>' +
+                      '<path d="M27.5 28.5 Q32 25.5 36.5 28.5 Q32 27.5 27.5 28.5 Z" fill="#0F172A"/>';
+                  } else {
+                    // 3D Bike / Scooter + Helmeted Rider
+                    artwork =
+                      '<polygon points="32,2 24,15 40,15" fill="#93C5FD" fill-opacity="0.34"/>' +
+                      '<ellipse cx="33.5" cy="35.5" rx="9.5" ry="18.5" fill="#020617" fill-opacity="0.45"/>' +
+                      '<rect x="29.5" y="9" width="5" height="9" rx="2.5" fill="#0F172A" stroke="#64748B" stroke-width="0.9"/>' +
+                      '<rect x="28" y="13.5" width="8" height="3" rx="1.4" fill="#CBD5E1"/>' +
+                      '<path d="M24 19 Q32 13 40 19 L38.5 29 L25.5 29 Z" fill="url(#bikeBody)" stroke="#93C5FD" stroke-width="0.6"/>' +
+                      '<ellipse cx="32" cy="15.2" rx="3" ry="1.8" fill="#FEF08A"/>' +
+                      '<path d="M26 20 Q32 16 38 20 L36.8 25.5 Q32 23.5 27.2 25.5 Z" fill="#0F172A" fill-opacity="0.90" stroke="#93C5FD" stroke-width="0.7"/>' +
+                      '<path d="M18.5 23.5 Q32 20.5 45.5 23.5" fill="none" stroke="#E2E8F0" stroke-width="3" stroke-linecap="round"/>' +
+                      '<rect x="16.5" y="22.2" width="4.5" height="2.8" rx="1.3" fill="#0F172A"/>' +
+                      '<rect x="43" y="22.2" width="4.5" height="2.8" rx="1.3" fill="#0F172A"/>' +
+                      '<ellipse cx="18.2" cy="20.2" rx="2.6" ry="1.4" transform="rotate(-18 18.2 20.2)" fill="#334155" stroke="#CBD5E1" stroke-width="0.8"/>' +
+                      '<ellipse cx="45.8" cy="20.2" rx="2.6" ry="1.4" transform="rotate(18 45.8 20.2)" fill="#334155" stroke="#CBD5E1" stroke-width="0.8"/>' +
+                      '<path d="M26.2 33 L37.8 33 L36.2 50 Q32 53.5 27.8 50 Z" fill="#334155" stroke="#94A3B8" stroke-width="0.8"/>' +
+                      '<rect x="37.2" y="38.5" width="3.2" height="11" rx="1.4" fill="#CBD5E1" stroke="#475569" stroke-width="0.6"/>' +
+                      '<rect x="28" y="49.5" width="8" height="2.4" rx="1.2" fill="#EF4444"/>' +
+                      '<rect x="29.5" y="50" width="5" height="1.2" rx="0.6" fill="#FECACA"/>' +
+                      '<path d="M21 24 L25.5 31 L38.5 31 L43 24 L40 23 L36.5 27.5 L27.5 27.5 L24 23 Z" fill="#1E40AF"/>' +
+                      '<path d="M24 31 C24 27 40 27 40 31 L38.5 41.5 C38.5 44.5 25.5 44.5 25.5 41.5 Z" fill="#1E3A8A" stroke="#60A5FA" stroke-width="0.8"/>' +
+                      '<circle cx="32" cy="31" r="7.2" fill="url(#helmetGrad)" stroke="#CBD5E1" stroke-width="0.9"/>' +
+                      '<path d="M26.2 28.2 Q32 24.4 37.8 28.2 Q32 26.8 26.2 28.2 Z" fill="#0F172A"/>' +
+                      '<rect x="31.2" y="29.5" width="1.6" height="5.5" rx="0.8" fill="#64748B" fill-opacity="0.55"/>';
                   }
                   return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(
-                    '<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60" viewBox="0 0 60 60">' +
-                    '<defs><radialGradient id="g" cx="50%" cy="50%" r="50%">' +
-                    '<stop offset="0%" stop-color="' + glow + '" stop-opacity="0.48"/>' +
-                    '<stop offset="70%" stop-color="' + accent + '" stop-opacity="0.18"/>' +
-                    '<stop offset="100%" stop-color="' + accent + '" stop-opacity="0"/>' +
-                    '</radialGradient></defs>' +
-                    '<circle cx="30" cy="30" r="28" fill="url(#g)"/>' +
-                    '<circle cx="30" cy="30" r="18" fill="' + accent + '" fill-opacity="0.94" stroke="#ffffff" stroke-width="2.5"/>' +
-                    '<g transform="rotate(' + deg + ' 30 30)">' +
-                    '<polygon points="30,3 22,17 38,17" fill="' + cone + '" fill-opacity="0.90"/>' +
-                    body +
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">' +
+                    '<defs>' +
+                    '<radialGradient id="g" cx="50%" cy="50%" r="50%">' +
+                    '<stop offset="0%" stop-color="' + auraGlow + '" stop-opacity="0.38"/>' +
+                    '<stop offset="68%" stop-color="' + auraAccent + '" stop-opacity="0.16"/>' +
+                    '<stop offset="100%" stop-color="' + auraAccent + '" stop-opacity="0"/>' +
+                    '</radialGradient>' +
+                    '<linearGradient id="bikeBody" x1="0" y1="0" x2="1" y2="1">' +
+                    '<stop offset="0%" stop-color="#60A5FA"/><stop offset="55%" stop-color="#2563EB"/><stop offset="100%" stop-color="#1E3A8A"/>' +
+                    '</linearGradient>' +
+                    '<radialGradient id="helmetGrad" cx="38%" cy="32%" r="68%">' +
+                    '<stop offset="0%" stop-color="#FFFFFF"/><stop offset="60%" stop-color="#CBD5E1"/><stop offset="100%" stop-color="#64748B"/>' +
+                    '</radialGradient>' +
+                    '<linearGradient id="teslaBody" x1="0" y1="0" x2="1" y2="1">' +
+                    '<stop offset="0%" stop-color="#FFFFFF"/><stop offset="52%" stop-color="#E2E8F0"/><stop offset="100%" stop-color="#94A3B8"/>' +
+                    '</linearGradient>' +
+                    '<linearGradient id="teslaGlass" x1="0" y1="0" x2="1" y2="1">' +
+                    '<stop offset="0%" stop-color="#1E293B"/><stop offset="55%" stop-color="#0F172A"/><stop offset="100%" stop-color="#020617"/>' +
+                    '</linearGradient>' +
+                    '</defs>' +
+                    '<circle cx="32" cy="32" r="29" fill="url(#g)"/>' +
+                    '<g transform="rotate(' + deg + ' 32 32)">' +
+                    artwork +
                     '</g></svg>'
                   );
                 }
@@ -4947,8 +5072,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       title: 'Current Position',
                       icon: {
                         url: riderSvg(0, currentTravelMode),
-                        scaledSize: new google.maps.Size(54, 54),
-                        anchor: new google.maps.Point(27, 27)
+                        scaledSize: new google.maps.Size(58, 58),
+                        anchor: new google.maps.Point(29, 29)
                       },
                       zIndex: 999
                     });
@@ -5065,15 +5190,88 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   });
                 };
 
-                function clearRouteLinesOnly() {
+                function clearActiveLinesOnly() {
+                  if (completedCasing) { completedCasing.setMap(null); completedCasing = null; }
+                  if (completedCore) { completedCore.setMap(null); completedCore = null; }
                   if (outerLine) { outerLine.setMap(null); outerLine = null; }
                   if (innerLine) { innerLine.setMap(null); innerLine = null; }
                   trafficLines.forEach(l => l.setMap(null));
                   trafficLines = [];
+                }
+
+                function clearRouteLinesOnly() {
+                  clearActiveLinesOnly();
                   altLines.forEach(l => l.setMap(null));
                   altLines = [];
                   fuelMarkers.forEach(m => m.setMap(null));
                   fuelMarkers = [];
+                }
+
+                function drawActiveLinesOnly(points, spans) {
+                  if (!map || !points || points.length < 2) return;
+                  const split = (progressSegIdx >= 0 && progressPt) ? Math.min(progressSegIdx, points.length - 2) : -1;
+                  let aheadPts = points;
+                  if (split >= 0) {
+                    const donePts = points.slice(0, split + 1).concat([progressPt]);
+                    if (donePts.length >= 2) {
+                      completedCasing = new google.maps.Polyline({
+                        path: donePts, geodesic: true, strokeColor: '#1E293B', strokeOpacity: 0.72, strokeWeight: 9.5, map: map, zIndex: 8
+                      });
+                      completedCore = new google.maps.Polyline({
+                        path: donePts, geodesic: true, strokeColor: '#64748B', strokeOpacity: 0.85, strokeWeight: 5.5, map: map, zIndex: 9
+                      });
+                    }
+                    aheadPts = [progressPt].concat(points.slice(split + 1));
+                  }
+
+                  const st = routeStyle(currentTravelMode);
+                  if (st.dotted) {
+                    innerLine = new google.maps.Polyline({
+                      path: aheadPts,
+                      geodesic: true,
+                      strokeOpacity: 0,
+                      icons: [{
+                        icon: {
+                          path: google.maps.SymbolPath.CIRCLE,
+                          fillOpacity: 1,
+                          fillColor: st.innerColor,
+                          strokeColor: st.outerColor,
+                          strokeWeight: 1.5,
+                          scale: 4.5
+                        },
+                        offset: '0',
+                        repeat: '13px'
+                      }],
+                      map: map,
+                      zIndex: 11
+                    });
+                  } else {
+                    outerLine = new google.maps.Polyline({
+                      path: aheadPts, geodesic: true, strokeColor: st.outerColor, strokeOpacity: 0.88, strokeWeight: 10, map: map, zIndex: 10
+                    });
+                    innerLine = new google.maps.Polyline({
+                      path: aheadPts, geodesic: true, strokeColor: st.innerColor, strokeOpacity: 1.0, strokeWeight: 6, map: map, zIndex: 11
+                    });
+                    if (spans && spans.length > 0) {
+                      spans.forEach(sp => {
+                        if (sp.e <= split) return;
+                        const segPts = (split >= 0 && sp.s <= split)
+                          ? [progressPt].concat(points.slice(split + 1, sp.e + 1))
+                          : points.slice(sp.s, sp.e + 1);
+                        if (segPts.length < 2) return;
+                        const color = sp.c === 2 ? '#EF4444' : '#FBBF24';
+                        const casingColor = sp.c === 2 ? '#7F1D1D' : '#78350F';
+                        const z = sp.c === 2 ? 13 : 12;
+                        const tCasing = new google.maps.Polyline({
+                          path: segPts, geodesic: true, strokeColor: casingColor, strokeOpacity: 0.9, strokeWeight: 9.5, map: map, zIndex: z
+                        });
+                        const tCore = new google.maps.Polyline({
+                          path: segPts, geodesic: true, strokeColor: color, strokeOpacity: 1.0, strokeWeight: 6.2, map: map, zIndex: z + 0.5
+                        });
+                        trafficLines.push(tCasing, tCore);
+                      });
+                    }
+                  }
                 }
 
                 function drawRouteLines(points, spans, alts) {
@@ -5095,61 +5293,25 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       altLines.push(altCasing, altCore);
                     });
                   }
-
-                  const st = routeStyle(currentTravelMode);
-                  if (st.dotted) {
-                    innerLine = new google.maps.Polyline({
-                      path: points,
-                      geodesic: true,
-                      strokeOpacity: 0,
-                      icons: [{
-                        icon: {
-                          path: google.maps.SymbolPath.CIRCLE,
-                          fillOpacity: 1,
-                          fillColor: st.innerColor,
-                          strokeColor: st.outerColor,
-                          strokeWeight: 1.5,
-                          scale: 4.5
-                        },
-                        offset: '0',
-                        repeat: '13px'
-                      }],
-                      map: map,
-                      zIndex: 11
-                    });
-                  } else {
-                    outerLine = new google.maps.Polyline({
-                      path: points, geodesic: true, strokeColor: st.outerColor, strokeOpacity: 0.88, strokeWeight: 10, map: map, zIndex: 10
-                    });
-                    innerLine = new google.maps.Polyline({
-                      path: points, geodesic: true, strokeColor: st.innerColor, strokeOpacity: 1.0, strokeWeight: 6, map: map, zIndex: 11
-                    });
-                    if (spans && spans.length > 0) {
-                      spans.forEach(sp => {
-                        const segPts = points.slice(sp.s, sp.e + 1);
-                        if (segPts.length < 2) return;
-                        const color = sp.c === 2 ? '#EF4444' : '#FBBF24';
-                        const casingColor = sp.c === 2 ? '#7F1D1D' : '#78350F';
-                        const z = sp.c === 2 ? 13 : 12;
-                        const tCasing = new google.maps.Polyline({
-                          path: segPts, geodesic: true, strokeColor: casingColor, strokeOpacity: 0.9, strokeWeight: 9.5, map: map, zIndex: z
-                        });
-                        const tCore = new google.maps.Polyline({
-                          path: segPts, geodesic: true, strokeColor: color, strokeOpacity: 1.0, strokeWeight: 6.2, map: map, zIndex: z + 0.5
-                        });
-                        trafficLines.push(tCasing, tCore);
-                      });
-                    }
-                  }
+                  drawActiveLinesOnly(points, spans);
                 }
+
+                window.setRouteProgress = function(segIdx, pLat, pLng) {
+                  progressSegIdx = (typeof segIdx === 'number') ? segIdx : -1;
+                  progressPt = (pLat != null && pLng != null) ? { lat: pLat, lng: pLng } : null;
+                  if (map && lastRoute && lastRoute.length >= 2) {
+                    clearActiveLinesOnly();
+                    drawActiveLinesOnly(lastRoute, lastSpans);
+                  }
+                };
 
                 window.setTravelMode = function(modeVal) {
                   currentTravelMode = modeVal || 0;
                   if (scooterMarker) {
                     scooterMarker.setIcon({
                       url: riderSvg(lastRelDeg, currentTravelMode),
-                      scaledSize: new google.maps.Size(54, 54),
-                      anchor: new google.maps.Point(27, 27)
+                      scaledSize: new google.maps.Size(58, 58),
+                      anchor: new google.maps.Point(29, 29)
                     });
                   }
                   if (lastRoute && lastRoute.length >= 2) {
@@ -5196,8 +5358,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       lastRelDeg = relDeg;
                       scooterMarker.setIcon({
                         url: riderSvg(relDeg, currentTravelMode),
-                        scaledSize: new google.maps.Size(54, 54),
-                        anchor: new google.maps.Point(27, 27)
+                        scaledSize: new google.maps.Size(58, 58),
+                        anchor: new google.maps.Point(29, 29)
                       });
                     }
                     if (recenter) {
@@ -5238,9 +5400,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   map.panTo(dest);
                 };
 
-                window.setRoute = function(points, spans, alts, fuels, dLat, dLng, label, fitCamera) {
+                window.setRoute = function(points, spans, alts, fuels, dLat, dLng, label, fitCamera, progSeg, progLat, progLng) {
                   if (!map) return;
                   clearRoute();
+                  progressSegIdx = (typeof progSeg === 'number') ? progSeg : -1;
+                  progressPt = (progLat != null && progLng != null) ? { lat: progLat, lng: progLng } : null;
                   const dest = { lat: dLat, lng: dLng };
                   destMarker = new google.maps.Marker({ position: dest, map: map, title: label });
                   lastRoute = points;
@@ -5260,6 +5424,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   lastRoute = null;
                   lastSpans = [];
                   lastAlts = [];
+                  progressSegIdx = -1;
+                  progressPt = null;
                   if (destMarker) { destMarker.setMap(null); destMarker = null; }
                   clearRouteLinesOnly();
                 };

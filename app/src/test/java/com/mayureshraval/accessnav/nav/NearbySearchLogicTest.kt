@@ -37,4 +37,46 @@ class NearbySearchLogicTest {
         assertEquals("g_thane", sorted[1].payload)
         assertEquals("g_powai", sorted[2].payload)
     }
+
+    @Test
+    fun mergeAndSortClosestFirstRemovesPrimaryDuplicatesAndOverlappingStoreCluster() {
+        val tcsItems = listOf(
+            NearbySearchLogic.RankedItem("TCS Studio - One-Bedroom Apartment", "Hiranandani Estate", 19.255, 72.978, 1_400, "s1"),
+            NearbySearchLogic.RankedItem("TCS Olympus Block-A", "Hiranandani Estate", 19.259, 72.981, 1_900, "a1"),
+            NearbySearchLogic.RankedItem("TCS Olympus Block-A", "Hiranandani Estate", 19.25905, 72.98105, 1_900, "a2"),
+            NearbySearchLogic.RankedItem("TCS Security Block", "Hiranandani Estate", 19.2592, 72.9812, 1_900, "sec"),
+            NearbySearchLogic.RankedItem("TCS Olympus, Block-B", "Hiranandani Estate", 19.2594, 72.9814, 1_900, "b1"),
+        )
+        val tcsMerged = NearbySearchLogic.mergeAndSortClosestFirst(tcsItems, emptyList(), query = "tcs")
+        assertEquals(
+            listOf(
+                "TCS Studio - One-Bedroom Apartment",
+                "TCS Olympus Block-A",
+                "TCS Security Block",
+                "TCS Olympus, Block-B",
+            ),
+            tcsMerged.map { it.title },
+        )
+
+        val dmartCluster = listOf(
+            NearbySearchLogic.RankedItem("DMart - Kavesar, Thane", "Ghodbunder Road", 19.2670, 72.9685, 490, "g1"),
+            NearbySearchLogic.RankedItem("Vijay Garden (DMart)", "Parkwoods", 19.2672, 72.9682, 490, "o1"),
+            NearbySearchLogic.RankedItem("D Mart Thane West", "Parkwoods", 19.2666, 72.9688, 500, "g2"),
+            NearbySearchLogic.RankedItem("D mart", "MH SH 42, Kavesar", 19.2662, 72.9690, 630, "o2"),
+            NearbySearchLogic.RankedItem("DMart Ready", "Waghbil", 19.2740, 72.9715, 1_000, "o3"),
+        )
+        val dmartMerged = NearbySearchLogic.mergeAndSortClosestFirst(dmartCluster.take(2), dmartCluster.drop(2), query = "dmart")
+        assertEquals(listOf("DMart - Kavesar, Thane", "DMart Ready"), dmartMerged.map { it.title })
+    }
+
+    @Test
+    fun routeDirectnessScorePrefersShortDirectRoadOverBackAlleyLoop() {
+        val backLoop = NearbySearchLogic.routeDirectnessScore(durationSeconds = 290, distanceMeters = 1_100)
+        val directRoad = NearbySearchLogic.routeDirectnessScore(durationSeconds = 300, distanceMeters = 600)
+        assertTrue(directRoad < backLoop)
+
+        val fastHighway = NearbySearchLogic.routeDirectnessScore(durationSeconds = 180, distanceMeters = 2_000)
+        val cloggedStreet = NearbySearchLogic.routeDirectnessScore(durationSeconds = 360, distanceMeters = 1_500)
+        assertTrue(fastHighway < cloggedStreet)
+    }
 }

@@ -50,31 +50,109 @@ object NearbySearchLogic {
     )
 
     /**
-     * Merges nearby POI hits cleanly, keeping Google Places items when an
-     * identical place (< 140 m or same normalized title+sub) already exists, and
+     * Merges nearby POI hits cleanly, deduplicating both within `primary` and across
+     * `primary`/`secondary` (same place title or overlapping same-brand complex within 380 m
+     * unless distinguished by qualifiers like "Ready", "Block A/B", "Security", "Studio"), and
      * sorts strictly nearest-first (`distanceMeters` ascending, unknowns last).
      */
     fun <T> mergeAndSortClosestFirst(
         primary: List<RankedItem<T>>,
         secondary: List<RankedItem<T>>,
+        query: String = "",
     ): List<RankedItem<T>> {
-        val out = ArrayList<RankedItem<T>>(primary.size + secondary.size)
-        out.addAll(primary)
-        for (cand in secondary) {
-            val dup = out.any { existing ->
-                val sameCoords = existing.lat != null && existing.lng != null && cand.lat != null && cand.lng != null &&
-                    abs(existing.lat - cand.lat) < 0.0014 && abs(existing.lng - cand.lng) < 0.0014
-                val sameName = existing.title.lowercase(Locale.US).replace("-", "").replace(" ", "") ==
-                    cand.title.lowercase(Locale.US).replace("-", "").replace(" ", "")
-                val closeDist = existing.distanceMeters != null && cand.distanceMeters != null &&
-                    abs(existing.distanceMeters - cand.distanceMeters) < 160
-                sameCoords || (sameName && closeDist)
-            }
+        val qBrand = compactAlphaNum(query).takeIf { it.length >= 3 }
+        val sortedPool = (primary + secondary).sortedWith(
+            compareBy<RankedItem<T>> { if (it.lat != null && it.lng != null) 0 else 1 }
+                .thenBy {
+                    val comp = compactAlphaNum(it.title)
+                    if (qBrand != null && comp.startsWith(qBrand)) 0 else 1
+                }
+                .thenBy { it.distanceMeters ?: Int.MAX_VALUE }
+                .thenBy { it.title.lowercase(Locale.US) },
+        )
+        val out = ArrayList<RankedItem<T>>(sortedPool.size)
+        for (cand in sortedPool) {
+            val dup = out.any { existing -> isSamePlace(existing, cand, qBrand) }
             if (!dup) out += cand
         }
         return out.sortedWith(
             compareBy<RankedItem<T>> { it.distanceMeters ?: Int.MAX_VALUE }
                 .thenBy { it.title.lowercase(Locale.US) },
         )
+    }
+
+    /** Score used by both Google Routes and OSRM sorting: penalizes unnecessary distance detours (+1s per 10m). */
+    fun routeDirectnessScore(durationSeconds: Int, distanceMeters: Int): Int =
+        durationSeconds + (distanceMeters / 10)
+
+    private fun compactAlphaNum(raw: String): String =
+        raw.lowercase(Locale.US).replace(Regex("""[^a-z0-9]"""), "")
+
+    private val QUALIFIER_PREFIXES = setOf("block", "wing", "sector", "phase", "gate", "tower", "building")
+    private val DISTINCT_SITE_TYPES = setOf("ready", "studio", "security", "express", "mini", "depot", "warehouse", "annex", "annexe")
+
+    private fun extractDistinctQualifiers(raw: String): Set<String> {
+        val tokens = raw.lowercase(Locale.US)
+            .split(Regex("""[^a-z0-9]+"""))
+            .filter { it.isNotBlank() }
+        val out = LinkedHashSet<String>()
+        var i = 0
+        while (i < tokens.size) {
+            val t = tokens[i]
+            if (t in QUALIFIER_PREFIXES && i + 1 < tokens.size) {
+                out += "$t:${tokens[i + 1]}"
+                i += 2
+                continue
+            }
+            if (t in DISTINCT_SITE_TYPES) {
+                out += t
+            }
+            i++
+        }
+        return out
+    }
+
+    private fun isSamePlace(a: RankedItem<*>, b: RankedItem<*>, qBrand: String?): Boolean {
+        val na = compactAlphaNum(a.title)
+        val nb = compactAlphaNum(b.title)
+        if (na.isBlank() || nb.isBlank()) return false
+
+        val coordDist = if (a.lat != null && a.lng != null && b.lat != null && b.lng != null) {
+            distanceMeters(a.lat, a.lng, b.lat, b.lng)
+        } else {
+            null
+        }
+        val userDistGap = if (a.distanceMeters != null && b.distanceMeters != null) {
+            abs(a.distanceMeters - b.distanceMeters)
+        } else {
+            null
+        }
+
+        val qualA = extractDistinctQualifiers(a.title)
+        val qualB = extractDistinctQualifiers(b.title)
+        if ((qualA.isNotEmpty() || qualB.isNotEmpty()) && qualA != qualB) {
+            return false
+        }
+
+        // Exact normalized title match ("TCS Olympus Block-A" x2, or "D Mart" vs "DMart")
+        if (na == nb) {
+            if (coordDist == null || coordDist <= 500) return true
+        }
+
+        // Physical coordinate overlap (< 125m) without conflicting qualifiers -> same spot
+        if (coordDist != null && coordDist <= 125) return true
+
+        val withinCluster = when {
+            coordDist != null -> coordDist <= 380
+            userDistGap != null -> userDistGap <= 200
+            else -> false
+        }
+        if (!withinCluster) return false
+
+        // Same-brand complex within ~380m (e.g. "DMart - Kavesar", "Vijay Garden (DMart)", "D Mart Thane West")
+        if (qBrand != null && na.contains(qBrand) && nb.contains(qBrand)) {
+            return true
+        }
+        return false
     }
 }
