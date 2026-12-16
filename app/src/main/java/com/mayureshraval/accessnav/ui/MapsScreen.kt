@@ -245,6 +245,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         speechVolume = prefs.navVoiceVolume
         speechLocale = prefs.navVoiceLocale
     }
+
+    private fun applyVoiceSettings() {
+        voice.mode = prefs.voiceMode
+        voice.speechVolume = prefs.navVoiceVolume
+        voice.speechLocale = prefs.navVoiceLocale
+    }
     private val rotMatrix = FloatArray(9)
     private val compassListener = object : SensorEventListener {
         override fun onSensorChanged(event: SensorEvent?) {
