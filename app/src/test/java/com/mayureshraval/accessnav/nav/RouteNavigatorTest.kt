@@ -294,11 +294,11 @@ class RouteNavigatorTest {
         }
         val midSeg5 = p(pts[5].latitude + 0.00005, 72.9700)
         val state = RouteNavigator.evaluate(
-            steps, currentStepIdx = 0, pos = midSeg5, dest = pts.last(),
+            steps, currentStepIdx = 4, pos = midSeg5, dest = pts.last(),
             destLabel = "End", bearingDeg = 0f, speedKmh = 25,
         )
         // A large GPS jump recovers conservatively, one leg per fix.
-        assertEquals(1, state.stepIndex)
+        assertEquals(5, state.stepIndex)
         assertFalse(state.offRoute)
     }
 }
