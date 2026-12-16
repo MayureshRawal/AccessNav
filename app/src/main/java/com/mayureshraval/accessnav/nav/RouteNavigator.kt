@@ -53,7 +53,7 @@ object RouteNavigator {
     private const val STEP_ADVANCE_M = 28.0
     private const val OFF_ROUTE_M = 38.0
     private const val ARRIVAL_M = 30.0
-    private const val TURN_PREVIEW_METERS = 350.0
+    private const val TURN_PREVIEW_METERS = 150.0
     private val ROUNDABOUT_ICONS = setOf(
         ClusterIcon.ENTER_ROUNDABOUT,
         ClusterIcon.RAB_CW_45, ClusterIcon.RAB_CW_90, ClusterIcon.RAB_CW_135,
@@ -161,7 +161,7 @@ object RouteNavigator {
         if (upcoming != null) {
             val maneuverIcon = iconForStep(upcoming, leftHandTraffic)
             // Keep the rider oriented on the current road until the next maneuver
-            // is within 350 m. Do not show or announce a distant turn as immediate.
+            // is within 150 m. Do not show or announce a distant turn as immediate.
             val showTurnNow = maneuverIcon in ROUNDABOUT_ICONS || distLeftInStep <= TURN_PREVIEW_METERS
             bannerIcon = if (showTurnNow) maneuverIcon else ClusterIcon.STRAIGHT
             bannerInstruction = if (showTurnNow) {
@@ -209,37 +209,32 @@ object RouteNavigator {
     private fun iconForStep(step: RouteStep, leftHandTraffic: Boolean): ClusterIcon {
         val maneuver = step.maneuver.trim().uppercase()
         if (maneuver == "ROUNDABOUT_LEFT" || maneuver == "ROUNDABOUT_RIGHT") {
-            roundaboutIconFromGeometry(step, leftHandTraffic)?.let { return it }
+            return roundaboutIconFromExitText(step.instruction, leftHandTraffic) ?: ClusterIcon.ENTER_ROUNDABOUT
         }
         return mapManeuverToIcon(step.maneuver, step.instruction, leftHandTraffic)
     }
 
     /**
-     * Uses the route polyline's actual change in travel bearing through a
-     * roundabout. Exit numbers alone are unreliable on non-standard layouts.
-     * The angle is bucketed into the same 45-degree variants drawn by TurnArt.
+     * Map the explicit exit ordinal to the matching roundabout angle artwork.
+     * Step polylines often omit the circular arc; comparing their first and
+     * last segment bearings therefore gives false turn angles.
      */
-    private fun roundaboutIconFromGeometry(step: RouteStep, leftHandTraffic: Boolean): ClusterIcon? {
-        val pts = stepPolyline(step)
-        if (pts.size < 3) return null
-        val first = (0 until pts.lastIndex).firstOrNull {
-            haversineMeters(pts[it], pts[it + 1]) >= 2.0
-        } ?: return null
-        val last = (pts.lastIndex - 1 downTo 0).firstOrNull {
-            haversineMeters(pts[it], pts[it + 1]) >= 2.0
-        } ?: return null
-        val entryBearing = bearingDegrees(pts[first], pts[first + 1])
-        val exitBearing = bearingDegrees(pts[last], pts[last + 1])
-        val signed = ((exitBearing - entryBearing + 540f) % 360f) - 180f
-        val travelled = if (leftHandTraffic) {
-            if (signed < 0f) signed + 360f else signed
-        } else {
-            if (signed > 0f) 360f - signed else -signed
+    private fun roundaboutIconFromExitText(instruction: String, leftHandTraffic: Boolean): ClusterIcon? {
+        val text = instruction.lowercase()
+        val ordinal = Regex("\\b(1st|first|2nd|second|3rd|third|4th|fourth|5th|fifth|6th|sixth|7th|seventh|8th|eighth)\\s+exit\\b").find(text)?.groupValues?.getOrNull(1)
+        val numeric = Regex("\\bexit\\s*(?:number\\s*)?(\\d+)\\b").find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val exit = numeric ?: when (ordinal) {
+            "1st", "first" -> 1
+            "2nd", "second" -> 2
+            "3rd", "third" -> 3
+            "4th", "fourth" -> 4
+            "5th", "fifth" -> 5
+            "6th", "sixth" -> 6
+            "7th", "seventh" -> 7
+            "8th", "eighth" -> 8
+            else -> null
         }
-        // A tiny delta usually means the polyline omits the circular arc;
-        // fall back to the textual exit number in that case.
-        if (travelled < 35f) return null
-        return ClusterIcon.roundabout(travelled.coerceIn(0f, 359.9f), leftHandTraffic)
+        return exit?.takeIf { it in 1..8 }?.let { ClusterIcon.roundabout((it * 90f).coerceAtMost(359f), leftHandTraffic) }
     }
 
     fun mapManeuverToIcon(maneuver: String, instruction: String, leftHandTraffic: Boolean = true): ClusterIcon {
@@ -259,7 +254,7 @@ object RouteNavigator {
             "FORK_RIGHT" -> ClusterIcon.KEEP_RIGHT
             "MERGE" -> NavText.maneuverFromText(instruction, leftHandTraffic) ?: ClusterIcon.CONTINUE_STRAIGHT
             "ROUNDABOUT_LEFT", "ROUNDABOUT_RIGHT" ->
-                NavText.maneuverFromText(instruction, leftHandTraffic) ?: ClusterIcon.ENTER_ROUNDABOUT
+                roundaboutIconFromExitText(instruction, leftHandTraffic) ?: ClusterIcon.ENTER_ROUNDABOUT
             "FERRY", "FERRY_TRAIN" -> ClusterIcon.FERRY
             "STRAIGHT", "DEPART", "NAME_CHANGE", "MANEUVER_UNSPECIFIED", "" ->
                 NavText.maneuverFromText(instruction, leftHandTraffic) ?: ClusterIcon.STRAIGHT
