@@ -422,6 +422,15 @@ class FuelCellsView(ctx: Context) : View(ctx) {
             }
         }
 
+    /** Renders bars along a Red -> Orange -> Yellow -> Lime -> Full Green fuel gradient. */
+    var useGradientScale = false
+        set(v) {
+            if (field != v) {
+                field = v
+                invalidate()
+            }
+        }
+
     init {
         setLayerType(View.LAYER_TYPE_SOFTWARE, null)
     }
@@ -429,6 +438,13 @@ class FuelCellsView(ctx: Context) : View(ctx) {
     /** The colour the pieces (and the pump icon) use for this level. */
     val levelColor: Int
         get() = when {
+            useGradientScale && total <= 5 -> when {
+                filled <= 1 -> 0xFFEF4444.toInt() // Red
+                filled == 2 -> 0xFFFB923C.toInt() // Orange-Red
+                filled == 3 -> 0xFFFACC15.toInt() // Yellow
+                filled == 4 -> 0xFF84CC16.toInt() // Greenish-Yellow
+                else -> 0xFF22C55E.toInt()        // Full Green
+            }
             total <= 5 && filled <= 1 -> 0xFFFF5A4E.toInt()
             total <= 5 && filled == 2 -> 0xFFFFB547.toInt()
             total <= 5 -> 0xFF4ADE9A.toInt()
@@ -475,6 +491,16 @@ class FuelCellsView(ctx: Context) : View(ctx) {
         val top = (height - cellHeight) / 2
         val bottom = top + cellHeight
         val color = levelColor
+        val fuelShader = if (useGradientScale && w > 0f) {
+            val stopCols = intArrayOf(
+                withAlpha(0xFFEF4444.toInt(), pulse),
+                withAlpha(0xFFFB923C.toInt(), pulse),
+                withAlpha(0xFFFACC15.toInt(), pulse),
+                withAlpha(0xFF84CC16.toInt(), pulse),
+                withAlpha(0xFF22C55E.toInt(), pulse),
+            )
+            LinearGradient(0f, top, w, top, stopCols, floatArrayOf(0f, 0.25f, 0.50f, 0.75f, 1f), Shader.TileMode.CLAMP)
+        } else null
         val slotW = (w - gap * (total - 1)) / total
         val slant = cellHeight * 0.25f
         for (i in 0 until total) {
@@ -494,13 +520,24 @@ class FuelCellsView(ctx: Context) : View(ctx) {
                 path.close()
             }
             if (on) {
-                glow.color = withAlpha(color, 0.55f * pulse)
+                val cellGlowColor = if (useGradientScale) {
+                    when (i) {
+                        0 -> 0xFFEF4444.toInt()
+                        1 -> 0xFFFB923C.toInt()
+                        2 -> 0xFFFACC15.toInt()
+                        3 -> 0xFF84CC16.toInt()
+                        else -> 0xFF22C55E.toInt()
+                    }
+                } else color
+                glow.color = withAlpha(cellGlowColor, 0.55f * pulse)
                 if (!Palette.isLight) canvas.drawPath(path, glow)
-                fill.color = withAlpha(color, pulse)
+                fill.shader = fuelShader
+                fill.color = withAlpha(cellGlowColor, pulse)
                 canvas.drawPath(path, fill)
                 shine.shader = LinearGradient(0f, top, 0f, top + cellHeight / 2, 0x59FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
                 canvas.drawPath(path, shine)
             } else {
+                fill.shader = null
                 fill.color = Palette.TRACK
                 canvas.drawPath(path, fill)
             }

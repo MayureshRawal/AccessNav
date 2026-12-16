@@ -5,97 +5,97 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Modern dark neumorphism SuperAccess crest: soft outer shadow, top-left highlight bevel, and embossed S emblem -->
+    <!-- Modern minimalist Suzuki Access scooty silhouette + speed arc -->
     <group
         android:pivotX="54"
         android:pivotY="54"
-        android:scaleX="0.96"
-        android:scaleY="0.96">
+        android:scaleX="0.92"
+        android:scaleY="0.92">
 
-        <!-- Soft outer drop shadow (offset down-right) -->
+        <!-- Minimal geometric halo arc behind scooter -->
         <path
-            android:pathData="M34,27 L74,27 C79,27 83,31 83,36 L83,76 C83,81 79,85 74,85 L34,85 C29,85 25,81 25,76 L25,36 C25,31 29,27 34,27 Z"
-            android:translateX="3.5"
-            android:translateY="4"
-            android:fillColor="#9904060A" />
-
-        <!-- Soft upper-left neumorphic light bloom (offset up-left) -->
-        <path
-            android:pathData="M34,27 L74,27 C79,27 83,31 83,36 L83,76 C83,81 79,85 74,85 L34,85 C29,85 25,81 25,76 L25,36 C25,31 29,27 34,27 Z"
-            android:translateX="-2.2"
-            android:translateY="-2.2"
-            android:fillColor="#447284AA" />
-
-        <!-- Extruded soft matte pillow tile -->
-        <path
-            android:pathData="M34,27 L74,27 C79,27 83,31 83,36 L83,76 C83,81 79,85 74,85 L34,85 C29,85 25,81 25,76 L25,36 C25,31 29,27 34,27 Z"
-            android:strokeWidth="1.2">
-            <aapt:attr name="android:fillColor">
-                <gradient
-                    android:type="linear"
-                    android:startX="25"
-                    android:startY="27"
-                    android:endX="83"
-                    android:endY="85">
-                    <item android:offset="0" android:color="#FF262F42" />
-                    <item android:offset="0.55" android:color="#FF1A202E" />
-                    <item android:offset="1" android:color="#FF121621" />
-                </gradient>
-            </aapt:attr>
+            android:pathData="M29,63 A27,27 0 1,1 79,63"
+            android:strokeWidth="2.2"
+            android:strokeLineCap="round"
+            android:fillColor="#00000000">
             <aapt:attr name="android:strokeColor">
                 <gradient
                     android:type="linear"
-                    android:startX="25"
-                    android:startY="27"
-                    android:endX="83"
-                    android:endY="85">
-                    <item android:offset="0" android:color="#55FFFFFF" />
-                    <item android:offset="0.48" android:color="#1AFFFFFF" />
-                    <item android:offset="1" android:color="#6605070C" />
-                </gradient>
-            </aapt:attr>
-        </path>
-
-        <!-- Recessed inner track ring -->
-        <path
-            android:pathData="M54,32 C66.2,32 76,41.8 76,54 C76,66.2 66.2,76 54,76 C41.8,76 32,66.2 32,54 C32,41.8 41.8,32 54,32 Z"
-            android:fillColor="#FF131823"
-            android:strokeWidth="1.2">
-            <aapt:attr name="android:strokeColor">
-                <gradient
-                    android:type="linear"
-                    android:startX="32"
+                    android:startX="29"
                     android:startY="32"
-                    android:endX="76"
-                    android:endY="76">
-                    <item android:offset="0" android:color="#5506080E" />
-                    <item android:offset="1" android:color="#338BA3D1" />
+                    android:endX="79"
+                    android:endY="63">
+                    <item android:offset="0" android:color="#3338BDF8" />
+                    <item android:offset="0.5" android:color="#BB60A5FA" />
+                    <item android:offset="1" android:color="#332563EB" />
                 </gradient>
             </aapt:attr>
         </path>
 
-        <!-- Shadow underneath the glowing S emblem -->
+        <!-- Clean road horizon accent under wheels -->
         <path
-            android:pathData="M54,37 L40.5,46 L57.5,58 L42.5,61 L54,71 L67.5,62 L50.5,50 L65.5,47 Z"
-            android:translateX="1.4"
-            android:translateY="1.8"
-            android:fillColor="#88030509" />
+            android:pathData="M27,73.5 L81,73.5"
+            android:strokeWidth="2.2"
+            android:strokeLineCap="round">
+            <aapt:attr name="android:strokeColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="27"
+                    android:startY="73.5"
+                    android:endX="81"
+                    android:endY="73.5">
+                    <item android:offset="0" android:color="#0038BDF8" />
+                    <item android:offset="0.5" android:color="#AA38BDF8" />
+                    <item android:offset="1" android:color="#0038BDF8" />
+                </gradient>
+            </aapt:attr>
+        </path>
 
-        <!-- SuperAccess luminous ribbon S -->
+        <!-- Scooter chassis, stepped floorboard, sculpted rear cowling & aerodynamic apron (facing right) -->
         <path
-            android:pathData="M54,37 L40.5,46 L57.5,58 L42.5,61 L54,71 L67.5,62 L50.5,50 L65.5,47 Z">
+            android:pathData="M30,52.5 C32,48.5 39,47.5 47,48.5 L57,57 C59.5,58.8 62.5,58.5 64.5,56.5 L68,47 L63.5,39.5 L59,39.5 L59,37 L67.5,37 L70.5,41 L74.5,45.5 C77.5,49 78.5,54 77.5,58.5 L72.5,58.5 C70.5,56.2 66.5,56.2 64.5,58.5 L58,64.5 L42,64.5 C40,59.5 34,58.5 31,61 L28,58 C27.5,56 28.5,54 30,52.5 Z">
             <aapt:attr name="android:fillColor">
                 <gradient
                     android:type="linear"
-                    android:startX="41"
+                    android:startX="30"
                     android:startY="37"
-                    android:endX="67"
-                    android:endY="71">
-                    <item android:offset="0" android:color="#FF60A5FA" />
-                    <item android:offset="0.52" android:color="#FF38BDF8" />
-                    <item android:offset="1" android:color="#FFFF4F8B" />
+                    android:endX="78"
+                    android:endY="66">
+                    <item android:offset="0" android:color="#FFF8FAFC" />
+                    <item android:offset="0.52" android:color="#FF93C5FD" />
+                    <item android:offset="1" android:color="#FF2563EB" />
                 </gradient>
             </aapt:attr>
         </path>
+
+        <!-- LED Headlamp beam accent at handlebar cowl -->
+        <path
+            android:pathData="M71,40.5 L75,42.5 L71.5,44.5 Z"
+            android:fillColor="#FF38BDF8" />
+
+        <!-- Subtle contoured seat crown -->
+        <path
+            android:pathData="M34.5,49 C38.5,46.8 46.5,46.8 50.5,48.8 L48,51 L33.5,51 Z"
+            android:fillColor="#FF1E293B" />
+
+        <!-- Rear wheel -->
+        <path
+            android:pathData="M36,59.5 A6.2,6.2 0 1,0 36,71.9 A6.2,6.2 0 1,0 36,59.5 Z"
+            android:strokeColor="#FFE2E8F0"
+            android:strokeWidth="2.6"
+            android:fillColor="#FF0F172A" />
+        <path
+            android:pathData="M36,64 A1.7,1.7 0 1,0 36,67.4 A1.7,1.7 0 1,0 36,64 Z"
+            android:fillColor="#FF38BDF8" />
+
+        <!-- Front wheel -->
+        <path
+            android:pathData="M71,59.5 A6.2,6.2 0 1,0 71,71.9 A6.2,6.2 0 1,0 71,59.5 Z"
+            android:strokeColor="#FFE2E8F0"
+            android:strokeWidth="2.6"
+            android:fillColor="#FF0F172A" />
+        <path
+            android:pathData="M71,64 A1.7,1.7 0 1,0 71,67.4 A1.7,1.7 0 1,0 71,64 Z"
+            android:fillColor="#FF38BDF8" />
     </group>
 </vector>

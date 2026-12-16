@@ -45,7 +45,7 @@ class DashPanel(private val host: MainActivity) {
     private val speed = SpeedGaugeView(ui.ctx)
 
     private val fuelIcon = ImageView(ui.ctx)
-    private val fuel = FuelCellsView(ui.ctx)
+    private val fuel = FuelCellsView(ui.ctx).apply { useGradientScale = true }
     private val rangeText = numberText(17f, Palette.TEXT)
     private val rangeUnit = label("km")
     private val fuelRow: LinearLayout

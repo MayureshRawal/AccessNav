@@ -175,12 +175,14 @@ class RideScreen(host: MainActivity) : Screen(host) {
                 TripLog.startManualRide(host)
                 refresh()
             }.apply { setPadding(ui.dp(12), 0, ui.dp(12), 0) })
-            addView(ui.button("Log", Ui.Btn.SECONDARY, heightDp = 40) {
-                LogRideSheet.show(host) { refresh() }
-            }.apply {
-                setPadding(ui.dp(12), 0, ui.dp(12), 0)
-                (layoutParams as? LinearLayout.LayoutParams)?.marginStart = ui.dp(6)
-            })
+            addView(
+                ui.button("Log", Ui.Btn.SECONDARY, heightDp = 40) {
+                    LogRideSheet.show(host) { refresh() }
+                }.apply { setPadding(ui.dp(12), 0, ui.dp(12), 0) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = ui.dp(8)
+                },
+            )
         }
         rideCard = ui.card(rideMain, savedRow, startRideRow, gapDp = 0).apply {
             isClickable = true
@@ -199,7 +201,12 @@ class RideScreen(host: MainActivity) : Screen(host) {
             scooterMetaChip,
             ui.text("Suzuki Access 125", 17f, Palette.TEXT, Ui.Weight.BOLD),
             scooterSubText,
-        )
+        ).apply {
+            scooterMetaChip.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }
         scooterHeroCard = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -212,7 +219,7 @@ class RideScreen(host: MainActivity) : Screen(host) {
             addView(scooterImg, LinearLayout.LayoutParams(ui.dp(132), ui.dp(84)))
         }
 
-        view = host.page(header, bondedCard, engineHotCard, lowRangeCard, panel.view, panel.chips, scooterHeroCard, musicStrip.view, rideCard, monthCard.view, linkButton)
+        view = host.page(header, bondedCard, engineHotCard, lowRangeCard, panel.view, panel.chips, scooterHeroCard, linkButton, musicStrip.view, rideCard, monthCard.view)
         // The month card only fills spare room: re-checked whenever the page is laid out.
         view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitMonthCard() }
     }
@@ -407,13 +414,13 @@ class RideScreen(host: MainActivity) : Screen(host) {
     private fun fitMonthCard() {
         val page = view as? ViewGroup ?: return
         val column = page.getChildAt(0) as? LinearLayout ?: return
-        if (page.height == 0 || linkButton.bottom == 0) return
+        if (page.height == 0 || rideCard.bottom == 0) return
         val card = monthCard.view
         val row = monthCard.reminderRow
         val gap = ui.dp(14)
         // Page height without the card in it.
         val shown = card.visibility == View.VISIBLE
-        val without: Int = linkButton.bottom + column.paddingBottom - (if (shown) card.height + gap else 0)
+        val without: Int = rideCard.bottom + column.paddingBottom - (if (shown) card.height + gap else 0)
         val room: Int = page.height - without - gap
         // Measuring alone never asks for a new layout, so this can't loop.
         val inner = column.width - column.paddingLeft - column.paddingRight
