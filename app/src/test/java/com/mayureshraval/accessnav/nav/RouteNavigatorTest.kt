@@ -40,7 +40,7 @@ class RouteNavigatorTest {
         val a = p(19.2500, 72.9700)
         val entry = p(19.2540, 72.9700)
         val exit = p(19.2540, 72.9720)
-        val end = p(19.2560, 72.9720)
+        val end = p(19.2540, 72.9740)
         val steps = listOf(
             RouteNavigator.RouteStep("DEPART", "Head north", 430, 50, a, entry, listOf(a, entry)),
             RouteNavigator.RouteStep("ROUNDABOUT_LEFT", "At roundabout, take the 3rd exit", 180, 25,
@@ -56,7 +56,7 @@ class RouteNavigatorTest {
         val a = p(19.2500, 72.9700)
         val entry = p(19.2540, 72.9700)
         val exit = p(19.2520, 72.9700) // outgoing road heads south: 180-degree clockwise delta
-        val end = p(19.2500, 72.9700)
+        val end = p(19.2490, 72.9700)
         val steps = listOf(
             RouteNavigator.RouteStep("DEPART", "Head north", 430, 50, a, entry, listOf(a, entry)),
             RouteNavigator.RouteStep("ROUNDABOUT_LEFT", "At roundabout, take the 1st exit", 180, 25,
