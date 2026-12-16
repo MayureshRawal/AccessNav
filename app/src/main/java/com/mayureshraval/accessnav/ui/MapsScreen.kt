@@ -149,6 +149,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var destPhotoNames: List<String> = emptyList()
     private val placePhotosCache = HashMap<String, List<Bitmap>>()
     private var photoFetchGen = 0
+    private var destPhotosFallback = false
     private var inspectedPlace: InspectedPlace? = null
     private var inspectReqGen = 0
     private var startNavWhenRouteReady = false
@@ -4727,6 +4728,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             String.format(Locale.US, "%.4f, %.4f", pt.latitude, pt.longitude),
         ).joinToString(" · ")
         inspectedPlace = InspectedPlace(pt, initName, initInfo, placeId, loading = true)
+        destPhotosFallback = false
         applyDestPhotos(emptyList())
         jsEval("setInspectPin(${pt.latitude}, ${pt.longitude});")
         refresh3dHud()
@@ -4776,10 +4778,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     )
                 }
                 if (restBitmaps.isNotEmpty() && photoGen == photoFetchGen) {
+                    destPhotosFallback = false
                     cacheDestPhotos(restPlace?.point ?: pt, restPlace?.placeId ?: placeId, restPlace?.photoNames ?: emptyList(), inspectedPlace?.name, restBitmaps)
                     applyDestPhotos(restBitmaps)
                 }
                 refresh3dHud()
+            }
+            if (restBitmaps.isEmpty()) {
+                val fbLabel = restPlace?.title ?: geoName?.substringBefore(',')?.trim()
+                applyFallbackPhotosIfEmpty(photoGen, restPlace?.point ?: pt, restPlace?.placeId ?: placeId, fbLabel)
             }
         }.start()
     }
@@ -4849,9 +4856,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             ?: placeId?.let { placePhotosCache[it] }
             ?: coordKey?.let { placePhotosCache[it] }
         if (cached != null && cached.isNotEmpty()) {
+            destPhotosFallback = false
             applyDestPhotos(cached)
             return
         }
+        destPhotosFallback = false
         applyDestPhotos(emptyList())
         val hasNamedFallback = !label.isNullOrBlank() &&
             !label.equals("Pinned Destination", ignoreCase = true) &&
@@ -4865,15 +4874,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             jsEval("fetchJsPlaceDetailsAndPhotos($gen, -1, $pidArg, $qArg, ${target.latitude}, ${target.longitude}, false);")
         }
 
-        if (!canUseGoogleRest || (explicitPhotoNames.isEmpty() && placeId.isNullOrBlank() && !hasNamedFallback)) return
+        val tryGoogleRest = canUseGoogleRest && (explicitPhotoNames.isNotEmpty() || !placeId.isNullOrBlank() || hasNamedFallback)
         Thread {
-            val resolvedNames = when {
+            val resolvedNames = if (!tryGoogleRest) emptyList() else when {
                 explicitPhotoNames.isNotEmpty() -> explicitPhotoNames
                 !placeId.isNullOrBlank() -> resolvePlaceDetails(placeId)?.photoNames.orEmpty()
                 hasNamedFallback -> fetchPlacesTextSearch(label!!, target, apiKey).firstOrNull { it.photoNames.isNotEmpty() }?.photoNames.orEmpty()
                 else -> emptyList()
             }
-            if (resolvedNames.isEmpty()) return@Thread
             val bitmaps = ArrayList<Bitmap>(minOf(resolvedNames.size, 8))
             for (name in resolvedNames.take(8)) {
                 val bmp = fetchPlacePhotoBitmap(name) ?: continue
@@ -4882,11 +4890,154 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 host.runOnUiThread {
                     if (gen != photoFetchGen || (destPos == null && inspectedPlace == null)) return@runOnUiThread
                     destPhotoNames = resolvedNames
+                    destPhotosFallback = false
                     cacheDestPhotos(target, placeId, resolvedNames, label, snapshot)
                     applyDestPhotos(snapshot)
                 }
             }
+            if (bitmaps.isEmpty()) applyFallbackPhotosIfEmpty(gen, target, placeId, label)
         }.start()
+    }
+
+    /**
+     * Last-resort previews so a place card never sits empty when Google photos are unavailable
+     * (no key, quota, Places photo not enabled, no photos for that place): a Wikipedia landmark photo
+     * if one matches the place name, else a map-tile snapshot with a pin. Google photos arriving
+     * later (e.g. from the Maps JS path) replace these.
+     */
+    private fun applyFallbackPhotosIfEmpty(gen: Int, target: GeoPoint, placeId: String?, label: String?) {
+        val wiki = fetchWikipediaPhotoBitmap(target, label)
+        val fallback: List<Bitmap> = if (wiki != null) listOf(wiki) else listOfNotNull(fetchGeoTileSnapshot(target))
+        if (fallback.isEmpty()) return
+        host.runOnUiThread {
+            if (gen != photoFetchGen || (destPos == null && inspectedPlace == null)) return@runOnUiThread
+            if (destPhotoGalleryWrap.visibility == View.VISIBLE && !destPhotosFallback) return@runOnUiThread
+            destPhotosFallback = true
+            applyDestPhotos(fallback)
+        }
+    }
+
+    /** Free landmark photo via Wikipedia Geosearch and PageImages. Only accepted when the title matches the place name. */
+    private fun fetchWikipediaPhotoBitmap(target: GeoPoint, label: String?): Bitmap? {
+        val labelTokens = label.orEmpty().lowercase(Locale.US)
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.length >= 3 }
+        if (labelTokens.isEmpty()) return null
+        try {
+            val geoUrl = URL(
+                String.format(
+                    Locale.US,
+                    "https://en.wikipedia.org/w/api.php?action=query&generator=geosearch&ggscoord=%.5f%%7C%.5f&ggsradius=1500&ggslimit=10&prop=pageimages&piprop=thumbnail&pithumbsize=640&format=json",
+                    target.latitude,
+                    target.longitude,
+                ),
+            )
+            val conn = (geoUrl.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 3_000
+                readTimeout = 3_500
+                setRequestProperty("User-Agent", "SuperAccess/1.0 (https://github.com/MayureshRawal/AccessNav)")
+            }
+            if (conn.responseCode !in 200..299) return null
+            val pages = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                .optJSONObject("query")?.optJSONObject("pages") ?: return null
+            var bestUrl: String? = null
+            var bestScore = 0
+            val keys = pages.keys()
+            while (keys.hasNext()) {
+                val p = pages.optJSONObject(keys.next()) ?: continue
+                val thumb = p.optJSONObject("thumbnail")?.optString("source")?.trim() ?: continue
+                if (thumb.isBlank() || thumb.endsWith(".svg", ignoreCase = true)) continue
+                val title = p.optString("title").lowercase(Locale.US)
+                val score = labelTokens.count { title.contains(it) }
+                if (score > bestScore) {
+                    bestScore = score
+                    bestUrl = thumb
+                }
+            }
+            val url = bestUrl ?: return null
+            val imgConn = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 3_000
+                readTimeout = 4_000
+                setRequestProperty("User-Agent", "SuperAccess/1.0 (https://github.com/MayureshRawal/AccessNav)")
+            }
+            if (imgConn.responseCode !in 200..299) return null
+            return imgConn.inputStream.use { BitmapFactory.decodeStream(it) }
+        } catch (_: Exception) {
+            return null
+        }
+    }
+
+    /** Zoom-17 street-tile preview with a red pin on the place. Needs no API key. */
+    private fun fetchGeoTileSnapshot(target: GeoPoint): Bitmap? {
+        val z = 17
+        val n = 1 shl z
+        val xExact = (target.longitude + 180.0) / 360.0 * n
+        val latRad = Math.toRadians(target.latitude.coerceIn(-85.0, 85.0))
+        val yExact = (1.0 - ln(tan(latRad) + 1.0 / cos(latRad)) / Math.PI) / 2.0 * n
+        val tileX = floor(xExact).toInt().coerceIn(0, n - 1)
+        val tileY = floor(yExact).toInt().coerceIn(0, n - 1)
+        val pinX = ((xExact - tileX).toFloat() * 256f).coerceIn(28f, 228f)
+        val pinY = ((yExact - tileY).toFloat() * 256f).coerceIn(34f, 232f)
+        val isDark = !Palette.isLight
+        val tileStyle = if (isDark) "dark_all" else "voyager"
+        val urls = listOf(
+            "https://basemaps.cartocdn.com/rastertiles/$tileStyle/$z/$tileX/$tileY.png",
+            "https://tile.openstreetmap.org/$z/$tileX/$tileY.png",
+        )
+        var rawTile: Bitmap? = null
+        for (u in urls) {
+            try {
+                val conn = (URL(u).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 3_000
+                    readTimeout = 3_500
+                    setRequestProperty("User-Agent", "SuperAccess/1.0 (https://github.com/MayureshRawal/AccessNav)")
+                }
+                if (conn.responseCode in 200..299) {
+                    val decoded = conn.inputStream.use { BitmapFactory.decodeStream(it) }
+                    if (decoded != null) {
+                        rawTile = decoded
+                        break
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        val out = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        if (rawTile != null) {
+            canvas.drawBitmap(rawTile, null, android.graphics.Rect(0, 0, 256, 256), null)
+        } else {
+            canvas.drawColor(if (isDark) 0xFF141B29.toInt() else 0xFFE5ECF6.toInt())
+            val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (isDark) 0xFF23304A.toInt() else 0xFFCBD7EA.toInt()
+                strokeWidth = 2f
+            }
+            for (step in 32..224 step 48) {
+                canvas.drawLine(step.toFloat(), 0f, step.toFloat(), 256f, gridPaint)
+                canvas.drawLine(0f, step.toFloat(), 256f, step.toFloat(), gridPaint)
+            }
+        }
+        val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x55EA4335 }
+        val pinPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFEA4335.toInt() }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 3f
+        }
+        val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        canvas.drawCircle(pinX, pinY, 16f, haloPaint)
+        val pinPath = Path().apply {
+            moveTo(pinX, pinY)
+            cubicTo(pinX - 16f, pinY - 14f, pinX - 15f, pinY - 34f, pinX, pinY - 34f)
+            cubicTo(pinX + 15f, pinY - 34f, pinX + 16f, pinY - 14f, pinX, pinY)
+            close()
+        }
+        canvas.drawPath(pinPath, pinPaint)
+        canvas.drawPath(pinPath, strokePaint)
+        canvas.drawCircle(pinX, pinY - 22f, 5f, dotPaint)
+        return out
     }
 
     private fun handleJsPlaceDetails(jsonStr: String) {
@@ -4947,6 +5098,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     if (reqId != photoFetchGen || (destPos == null && inspectedPlace == null)) return@runOnUiThread
                     val targetPt = destPos ?: inspectedPlace?.point ?: return@runOnUiThread
                     val label = destLabel ?: inspectedPlace?.name
+                    destPhotosFallback = false
                     cacheDestPhotos(targetPt, resolvedPid ?: destPlaceId ?: inspectedPlace?.placeId, destPhotoNames, label, snapshot)
                     applyDestPhotos(snapshot)
                 }
@@ -4998,10 +5150,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
         destPhotoGalleryRow.removeAllViews()
         val multi = photos.size > 1
-        destPhotoCountText.text = if (multi) {
-            "Google Maps Photos (${photos.size}) · Swipe to browse · Tap to zoom →"
-        } else {
-            "Google Maps Photo · Tap to view"
+        destPhotoCountText.text = when {
+            destPhotosFallback -> "Area preview · Tap to view"
+            multi -> "Google Maps Photos (${photos.size}) · Swipe to browse · Tap to zoom →"
+            else -> "Google Maps Photo · Tap to view"
         }
         val cardW = if (multi) ui.dp(176) else ui.dp(296)
         val cardH = if (multi) ui.dp(116) else ui.dp(136)
