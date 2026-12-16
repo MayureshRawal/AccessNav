@@ -106,7 +106,7 @@ class VoiceGuidanceTest {
             arrived = false,
         )
         val prompt = p.onNavigationStarted("Destination", roundabout)
-        assertTrue(prompt!!.contains("After the roundabout"))
+        assertTrue(prompt!!.contains("At roundabout, take the 3rd exit"))
         assertTrue(prompt.contains("Turn right onto Service Road"))
         assertTrue(prompt.contains("500 meters"))
     }
