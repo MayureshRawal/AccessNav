@@ -5065,7 +5065,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 addView(ui.vstack(4, badgeRow, mainLine, roadLine), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 setOnClickListener {
                     dlg?.dismiss()
-                    confirmRouteOption(idx)
+                    previewRouteOption(idx)
                 }
             }
             cards += rowCard
@@ -5820,16 +5820,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             applyDestPhotos(emptyList())
             etaTitle.setTextColor(Palette.TEXT)
             etaTitle.textSize = 16f
-            etaTitle.text = if (mapAuthError) "Maps API Key Error" else (note ?: Parking.get(host)?.place?.let { "Near $it" } ?: "Ready (${travelModeShortLabel(tMode)})")
+            etaTitle.text = if (mapAuthError) "Maps JavaScript API Warning" else (note ?: Parking.get(host)?.place?.let { "Near $it" } ?: "Ready (${travelModeShortLabel(tMode)})")
             peekSubText.text = if (mapAuthError) {
-                "Swipe up or tap to edit API key"
+                "Map renderer reports a key issue; Places search or Routes may still work."
             } else if (sheetExpanded) {
                 "Search destination, tap map, or drop 📍 Pin"
             } else {
                 "Tap any place on map or search"
             }
             metaText.text = if (mapAuthError) {
-                note ?: "Google Maps rejected this key — tap Edit Key or Minimal"
+                note ?: "Only the Maps JavaScript renderer reported a key issue. Check its API restrictions separately from Places and Routes."
             } else {
                 currentPos?.let {
                     "GPS ${String.format(Locale.US, "%.4f, %.4f", it.latitude, it.longitude)} · Search or tap map"
