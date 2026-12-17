@@ -6640,7 +6640,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 let altLines = [];
                 let fuelMarkers = [];
                 let lastFuelsData = [];
-                let routeLabelMarkers = [];
+                let routeLabelMarkers = [];\n                let roundaboutMarkers = [];
                 let pressTimer = null;
                 let currentTravelMode = ${prefs.travelMode};
                 let lastRelDeg = 0;
@@ -7049,6 +7049,66 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   trafficLines = [];
                 }
 
+                // Detect roundabouts from the actual routed geometry, not from screen pixels.
+                // A candidate must form a sustained, mostly one-directional arc with a compact
+                // footprint; this filters ordinary bends and most U-turns.
+                function detectRoundaboutCenters(points) {
+                  if (!points || points.length < 5) return [];
+                  const rad = d => d * Math.PI / 180;
+                  const deg = r => r * 180 / Math.PI;
+                  const dist = (a, b) => {
+                    const x = (b.lng - a.lng) * 111320 * Math.cos(rad((a.lat + b.lat) / 2));
+                    const y = (b.lat - a.lat) * 110540;
+                    return Math.hypot(x, y);
+                  };
+                  const bearing = (a, b) => (deg(Math.atan2(
+                    Math.sin(rad(b.lng-a.lng))*Math.cos(rad(b.lat)),
+                    Math.cos(rad(a.lat))*Math.sin(rad(b.lat)) -
+                    Math.sin(rad(a.lat))*Math.cos(rad(b.lat))*Math.cos(rad(b.lng-a.lng))
+                  )) + 360) % 360;
+                  const turn = (a, b) => ((b-a+540)%360)-180;
+                  const found = [];
+                  for (let start=0; start<points.length-4; start++) {
+                    let length=0, signed=0, absTurn=0, positive=0, negative=0;
+                    let minLat=90, maxLat=-90, minLng=180, maxLng=-180;
+                    const endMax=Math.min(points.length-1,start+13);
+                    for (let end=start+1; end<=endMax; end++) {
+                      length += dist(points[end-1],points[end]);
+                      minLat=Math.min(minLat,points[end].lat); maxLat=Math.max(maxLat,points[end].lat);
+                      minLng=Math.min(minLng,points[end].lng); maxLng=Math.max(maxLng,points[end].lng);
+                      if (end-start<2) continue;
+                      const delta=turn(bearing(points[end-2],points[end-1]),bearing(points[end-1],points[end]));
+                      signed+=delta; absTurn+=Math.abs(delta);
+                      if(delta>2) positive++; else if(delta < -2) negative++;
+                      if(length<22 || length>145) continue;
+                      const chord=dist(points[start],points[end]);
+                      const consistency=Math.max(positive,negative)/Math.max(1,positive+negative);
+                      if(absTurn>=105 && Math.abs(signed)>=85 && consistency>=0.76 &&
+                         chord/length<=0.78 && chord>=5 && chord<=70) {
+                        const center={lat:(minLat+maxLat)/2,lng:(minLng+maxLng)/2};
+                        if(!found.some(p=>dist(p,center)<42)) found.push(center);
+                        break;
+                      }
+                    }
+                  }
+                  return found;
+                }
+
+                function drawRoundaboutMarkers(points) {
+                  roundaboutMarkers.forEach(m=>m.setMap(null));
+                  roundaboutMarkers=[];
+                  if(!map || !points || points.length<5) return;
+                  const svg='<svg xmlns="http://www.w3.org/2000/svg" width="52" height="52" viewBox="0 0 52 52"><circle cx="26" cy="26" r="21" fill="#FFFFFF" fill-opacity=".96" stroke="#0F172A" stroke-width="2.5"/><path d="M16 23a11 11 0 0 1 18-7l3 3m0-7v7h-7M36 29a11 11 0 0 1-18 7l-3-3m0 7v-7h7" fill="none" stroke="#1457C5" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+                  const url='data:image/svg+xml;charset=UTF-8,'+encodeURIComponent(svg);
+                  detectRoundaboutCenters(points).forEach(p=>{
+                    const marker=new google.maps.Marker({
+                      position:p,map:map,clickable:false,zIndex:18,
+                      icon:{url:url,scaledSize:new google.maps.Size(38,38),anchor:new google.maps.Point(19,19)}
+                    });
+                    roundaboutMarkers.push(marker);
+                  });
+                }
+
                 function clearRouteLinesOnly() {
                   clearActiveLinesOnly();
                   altLines.forEach(l => l.setMap(null));
@@ -7210,7 +7270,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       }
                     });
                   }
-                  drawActiveLinesOnly(points, spans);
+                  drawActiveLinesOnly(points, spans);\n                  drawRoundaboutMarkers(points);
                   if (activeLabel && activeLabel.l1 && activeLabel.lat != null && activeLabel.lng != null) {
                     addRouteBubble(activeLabel.lat, activeLabel.lng, activeLabel.l1, activeLabel.l2, true, -1, activeLabel.tier);
                   }
