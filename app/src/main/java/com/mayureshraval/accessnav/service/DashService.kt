@@ -91,7 +91,7 @@ class DashService : Service(), ClusterLink.Listener {
     private var directTurn = true
     private var slowLogged = false
     private var deepLogged = false
-    private var lastConnectWasBackground = false\n    /** Initial connection attempts must not leave a foreground search running indefinitely. */\n    private var connectedOnceThisService = false\n    private var initialSearchExpired = false\n    private val initialSearchTimeout = Runnable {\n        if (!connectedOnceThisService && link.state != ClusterLink.State.READY) {\n            initialSearchExpired = true\n            main.removeCallbacks(connectTimeout)\n            main.removeCallbacksAndMessages(null)\n            AppLog.d("Dash", "No bike connected within 60 seconds; stopping the initial search")\n            link.disconnect()\n            stopSelf()\n        }\n    }
+    private var lastConnectWasBackground = false\n    /** Initial connection attempts must not leave a foreground search running indefinitely. */\n    private var connectedOnceThisService = false\n    private var initialSearchTimerStarted = false\n    private var initialSearchExpired = false\n    private val initialSearchTimeout = Runnable {\n        if (!connectedOnceThisService && link.state != ClusterLink.State.READY) {\n            initialSearchExpired = true\n            main.removeCallbacks(connectTimeout)\n            AppLog.d("Dash", "No bike connected within 60 seconds; stopping the initial search")\n            link.disconnect()\n            stopSelf()\n        }\n    }
     private var lastNavHex: String? = null
     private var statusLogged = false
     /** Status frames still to send with the "clear" flags set. */
