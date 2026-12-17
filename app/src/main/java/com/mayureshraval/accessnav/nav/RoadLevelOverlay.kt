@@ -62,7 +62,7 @@ object RoadLevelOverlay {
                         ?.takeIf { it.lat.isFinite() && it.lng.isFinite() }
                 }
                 if (road.size < 2) continue
-                for (i in points.indices.dropLast(1)) {
+                for (i in 0 until points.lastIndex) {
                     val mid = Point((points[i].lat + points[i + 1].lat) / 2, (points[i].lng + points[i + 1].lng) / 2)
                     val d = minDistanceMeters(mid, road)
                     if (d <= 18.0 && (kinds[i] == null || (kind == "bridge" && kinds[i] != "bridge"))) {
