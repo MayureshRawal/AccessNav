@@ -2238,6 +2238,44 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         jsEval("setRouteProgress($seg, ${pt.latitude}, ${pt.longitude});")
     }
 
+    /**
+     * Finds where this route first becomes geographically distinct from every
+     * alternative. Requiring a short sustained separation avoids pinning at
+     * harmless polyline jitter while keeping the pin close to the real fork.
+     */
+    private fun firstRouteDivergencePoint(
+        route: List<GeoPoint>,
+        otherRoutes: List<List<GeoPoint>>,
+    ): GeoPoint {
+        if (route.size < 2 || otherRoutes.isEmpty()) {
+            return route.getOrElse((route.size * 0.2).toInt().coerceIn(0, route.lastIndex)) { route.first() }
+        }
+        val sampledOthers = otherRoutes.filter { it.size >= 2 }.map { other ->
+            val stride = (other.size / 180).coerceAtLeast(1)
+            other.filterIndexed { index, _ -> index % stride == 0 || index == other.lastIndex }
+        }
+        if (sampledOthers.isEmpty()) return route[(route.size * 0.2).toInt().coerceIn(0, route.lastIndex)]
+
+        var separatedRun = 0
+        var runStart = 0
+        for (i in 0 until route.lastIndex) {
+            val point = route[i]
+            val distinctFromEveryAlternative = sampledOthers.all { other ->
+                other.minOf { candidate -> distanceMeters(point, candidate) } >= 75.0
+            }
+            if (distinctFromEveryAlternative) {
+                if (separatedRun == 0) runStart = i
+                separatedRun++
+                if (separatedRun >= 3) return route[runStart]
+            } else {
+                separatedRun = 0
+            }
+        }
+        // Identical or nearly identical routes have no genuine fork; keep the
+        // marker away from the shared origin rather than stacking all pins there.
+        return route[(route.size * 0.2).toInt().coerceIn(0, route.lastIndex)]
+    }
+
     private fun pushRouteToJs(
         points: List<GeoPoint>,
         dest: GeoPoint,
@@ -2278,7 +2316,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val activeTier = tiers.getOrElse(chosenIndex) { RouteTrafficLogic.RouteTier.GREEN }
         val activeLabelObj = JSONObject()
         if (points.size >= 2 && activeDurS > 0) {
-            val midPt = points[(points.size * 0.44).toInt().coerceIn(0, points.lastIndex)]
+            val otherRoutePoints = alts.filterIndexed { idx, _ -> idx != chosenIndex }.map { it.points }
+            val midPt = firstRouteDivergencePoint(points, otherRoutePoints)
             val (l1, l2) = formatRouteBubble(activeDistM)
             activeLabelObj
                 .put("number", chosenIndex + 1)
@@ -2295,8 +2334,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 for (p in r.points) {
                     rPts.put(JSONObject().put("lat", p.latitude).put("lng", p.longitude))
                 }
-                val ratio = (0.58 + (idx % 3) * 0.11).coerceAtMost(0.78)
-                val altMid = r.points[(r.points.size * ratio).toInt().coerceIn(0, r.points.lastIndex)]
+                val otherRoutePoints = alts.filterIndexed { otherIdx, _ -> otherIdx != idx }.map { it.points }
+                val altMid = firstRouteDivergencePoint(r.points, otherRoutePoints)
                 val (a1, a2) = formatRouteBubble(r.distanceMeters)
                 val altTier = tiers.getOrElse(idx) { RouteTrafficLogic.RouteTier.YELLOW }
                 altsArr.put(
@@ -3779,7 +3818,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 Triple(obj.optInt("count", 1), obj.optLong("updated", 0L),
                     SearchSuggestion(obj.optString("title"), obj.optString("subtitle"),
                         obj.optString("placeId").takeIf { it.isNotBlank() }, GeoPoint(lat, lng)))
-            }.sortedWith(compareByDescending<Triple<Int, Long, SearchSuggestion>> { it.first }.thenByDescending { it.second })
+            }.sortedByDescending { it.second }
+                .take(3)
                 .map { it.third }
         } catch (_: Exception) { emptyList() }
     }
@@ -3814,17 +3854,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 if (minimal) pickMinimalSuggestion(item, launchExternal = false) else pickSuggestion(item)
             })
             content.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        }
-        if (recent.size > 3) {
-            content.addView(ui.text(if (showAllRecentSearches) "Show less  ▴" else "View all (${recent.size})  ▾", 12f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
-                gravity = Gravity.CENTER
-                setPadding(ui.dp(8), ui.dp(10), ui.dp(8), ui.dp(8))
-                isClickable = true; isFocusable = true
-                setOnClickListener {
-                    showAllRecentSearches = !showAllRecentSearches
-                    if (minimal) renderMinimalSuggestions(emptyList()) else renderSuggestions(emptyList())
-                }
-            })
         }
         scroller.addView(content)
         card.addView(scroller, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(240)))
