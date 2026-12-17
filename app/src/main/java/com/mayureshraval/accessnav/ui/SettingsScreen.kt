@@ -342,6 +342,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         Prefs.THEME_GLASSMORPHIC -> "Glassmorphism"
         Prefs.THEME_SKEUOMORPHIC -> "Skeuomorphism"
         Prefs.THEME_POLYMORPHIC -> "Polymorphism"
+        Prefs.THEME_MANGA -> "Manga Mode"
         else -> "System"
     }
 
@@ -795,6 +796,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             ThemeOpt(Prefs.THEME_GLASSMORPHIC, "Glassmorphism", 0xFF0A0F24.toInt(), 0x40FFFFFF, 0xFF7FE0FF.toInt()),
             ThemeOpt(Prefs.THEME_SKEUOMORPHIC, "Skeuomorphism", 0xFF14161A.toInt(), 0xFF333842.toInt(), 0xFFFBBF24.toInt()),
             ThemeOpt(Prefs.THEME_POLYMORPHIC, "Polymorphism", 0xFF0C0C1A.toInt(), 0xFF282046.toInt(), 0xFFFF4F8B.toInt()),
+            ThemeOpt(Prefs.THEME_MANGA, "Manga Mode", 0xFF100B0A.toInt(), 0xFF32190F.toInt(), 0xFFFF6A22.toInt()),
         )
         val themeGrid = ui.vstack(8)
         options.chunked(2).forEach { pair ->

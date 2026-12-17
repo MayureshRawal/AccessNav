@@ -134,6 +134,7 @@ class MainActivity : Activity() {
         Prefs.THEME_GLASSMORPHIC -> Palette.Mode.GLASSMORPHIC
         Prefs.THEME_SKEUOMORPHIC -> Palette.Mode.SKEUOMORPHIC
         Prefs.THEME_POLYMORPHIC -> Palette.Mode.POLYMORPHIC
+        Prefs.THEME_MANGA -> Palette.Mode.MANGA
         else -> if ((resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES
         ) Palette.Mode.DARK else Palette.Mode.LIGHT
@@ -438,6 +439,11 @@ class MainActivity : Activity() {
         current = next
         content.removeAllViews()
         content.addView(next.view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        if (prefs.theme == Prefs.THEME_MANGA) {
+            val effect = MangaTransitionView(this).apply { isClickable = false; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+            content.addView(effect, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            effect.start()
+        }
         if (resumed) next.onShow()
     }
 

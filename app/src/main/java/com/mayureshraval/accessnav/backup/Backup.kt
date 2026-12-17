@@ -19,8 +19,13 @@ import java.util.zip.ZipOutputStream
  * (trips, routes, fuel, maintenance, avatar) and its settings.
  *
  * manifest.json  what's inside and when it was made
- * prefs.json     settings, with their types
+ * prefs.json     settings, with their types (including Maps API keys)
+ * searches.json  recent destinations and favourites
  * files/...      the app's private files
+
+ * NOTE: API keys are intentionally included in plain text inside this ZIP at
+ * the owner's request. Treat the archive like a password: anyone with the
+ * file can read and use its Maps credentials.
  */
 object Backup {
 
@@ -35,8 +40,7 @@ object Backup {
     /** Settings that belong to this install only, so a restore leaves them alone. */
     private val LOCAL_KEYS = setOf(
         Prefs.K_BACKUP_URI, Prefs.K_BACKUP_FOLDER, Prefs.K_BACKUP_LAST, Prefs.K_BACKUP_LAST_SIZE, Prefs.K_BACKUP_AFTER_TRIP,
-        "active_trip", Prefs.K_CONTACTS_DENIALS, Prefs.K_MAPS_API_KEY,
-        Prefs.K_MAPS_API_KEYS, Prefs.K_MAPS_API_KEY_INDEX, Prefs.K_MAPS_KEY_EXHAUSTED,
+        "active_trip", Prefs.K_CONTACTS_DENIALS,
     )
 
     private val lock = Any()
@@ -65,6 +69,17 @@ object Backup {
             zip.closeEntry()
             zip.putNextEntry(ZipEntry("prefs.json"))
             zip.write(Prefs(app).exportAll(LOCAL_KEYS).toString().toByteArray())
+            zip.closeEntry()
+            // Search history and favourites live in a dedicated SharedPreferences file,
+            // outside filesDir; include them explicitly so device migrations retain them.
+            val searchPrefs = app.getSharedPreferences("accessnav_recent_searches", Context.MODE_PRIVATE)
+            zip.putNextEntry(ZipEntry("searches.json"))
+            zip.write(
+                JSONObject()
+                    .put("recent", searchPrefs.getString("items", "[]") ?: "[]")
+                    .put("favorites", searchPrefs.getString("favorites", "[]") ?: "[]")
+                    .toString().toByteArray(),
+            )
             zip.closeEntry()
             for (f in all) {
                 zip.putNextEntry(ZipEntry("files/" + f.relativeTo(files).invariantSeparatorsPath))
@@ -100,6 +115,7 @@ object Backup {
         val app = ctx.applicationContext
         val staging = File(app.cacheDir, "restore").apply { deleteRecursively(); mkdirs() }
         var prefs: JSONObject? = null
+        var searches: JSONObject? = null
         var sawManifest = false
         ZipInputStream(input.buffered()).use { zip ->
             while (true) {
@@ -112,6 +128,7 @@ object Backup {
                         sawManifest = true
                     }
                     e.name == "prefs.json" -> prefs = JSONObject(zip.readBytes().toString(Charsets.UTF_8))
+                    e.name == "searches.json" -> searches = JSONObject(zip.readBytes().toString(Charsets.UTF_8))
                     e.name.startsWith("files/") && !e.isDirectory -> {
                         val rel = e.name.removePrefix("files/")
                         val target = File(staging, rel)
@@ -135,6 +152,12 @@ object Backup {
         }
         staging.deleteRecursively()
         prefs?.let { Prefs(app).importAll(it, LOCAL_KEYS) }
+        searches?.let { saved ->
+            app.getSharedPreferences("accessnav_recent_searches", Context.MODE_PRIVATE).edit()
+                .putString("items", saved.optString("recent", "[]"))
+                .putString("favorites", saved.optString("favorites", "[]"))
+                .commit()
+        }
         AppLog.d("Backup", "Restored a backup")
     }
 
