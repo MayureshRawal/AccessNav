@@ -5,7 +5,7 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Bundle
-import android.text.SpannableString
+import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.LocaleSpan
 import android.icu.text.Transliterator
@@ -178,8 +178,8 @@ class VoiceGuidance(context: Context) {
      */
     private fun speechText(raw: String): CharSequence {
         if (!hindiPlaceNames) return raw
-        val result = SpannableString(raw)
-        val pattern = Regex("(?i)\\\\b(towards?|onto|into|near|at)\\\\s+([A-Za-z][A-Za-z .'-]{1,38}?)(?=\\\\s+(?:road|rd|street|st|highway|hwy|avenue|ave|circle|station|nagar|chowk)\\\\b|[,.;]|$)")
+        val result = SpannableStringBuilder(raw)
+        val pattern = Regex("(?i)\\b(towards?|onto|into|near|at)\\s+([A-Za-z][A-Za-z .'-]{1,38}?)(?=\\s+(?:road|rd|street|st|highway|hwy|avenue|ave|circle|station|nagar|chowk)\\b|[,.;]|$)")
         val transliterator = runCatching { Transliterator.getInstance("Latin-Devanagari") }.getOrNull()
         for (match in pattern.findAll(raw).toList().asReversed()) {
             val original = match.groupValues[2].trim()
@@ -192,7 +192,7 @@ class VoiceGuidance(context: Context) {
             }
         }
         // Names already supplied in Devanagari should also be spoken as Hindi.
-        val devanagari = Regex("[\\\\u0900-\\\\u097F]+(?:[ \\u0900-\\\\u097F]+)*")
+        val devanagari = Regex("[\\u0900-\\u097F]+(?:[ \\u0900-\\u097F]+)*")
         for (m in devanagari.findAll(result)) result.setSpan(LocaleSpan(Locale("hi", "IN")), m.range.first, m.range.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         return result
     }
