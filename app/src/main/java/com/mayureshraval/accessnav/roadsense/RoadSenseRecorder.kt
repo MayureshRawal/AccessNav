@@ -167,7 +167,7 @@ class RoadSenseRecorder(
             publish(State(recording, "Collecting sensor samples…", savedWindows = loadReports().size))
             return
         }
-        if (fix == null || !fix.hasAccuracy() || fix.accuracy > MAX_GPS_ACCURACY_M) {
+        if (fix == null || now - fix.time > MAX_GPS_AGE_MS || !fix.hasAccuracy() || fix.accuracy > MAX_GPS_ACCURACY_M) {
             publish(State(recording, "Waiting for an accurate GPS fix", savedWindows = loadReports().size))
             return
         }
@@ -216,6 +216,7 @@ class RoadSenseRecorder(
         private const val WINDOW_MS = 5_000L
         private const val MIN_SPEED_KMH = 8.0
         private const val MAX_GPS_ACCURACY_M = 30f
+        private const val MAX_GPS_AGE_MS = 10_000L
         private const val MAX_REPORTS = 2_000
     }
 }
