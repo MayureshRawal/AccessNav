@@ -24,7 +24,8 @@ class SetupScreen(host: MainActivity) : Screen(host) {
     private val scanState = FrameLayout(host.ui.ctx)
     private val results = LinearLayout(host.ui.ctx).apply { orientation = LinearLayout.VERTICAL }
     private val scanButton: Button = ui.button("Scan For Bike", Ui.Btn.SECONDARY, 48) { if (scanning) stopScan() else startScan() }
-    private val finishButton: Button = ui.button("Finish Setup") { finish() }\n    private val skipButton: Button = ui.button("Skip for now", Ui.Btn.SECONDARY) { host.showTab(MainActivity.Tab.RIDE) }
+    private val finishButton: Button = ui.button("Finish Setup") { finish() }
+    private val skipButton: Button = ui.button("Skip for now", Ui.Btn.SECONDARY) { host.showTab(MainActivity.Tab.RIDE) }
 
     private lateinit var restoreCard: LinearLayout
     private lateinit var restoredNote: android.widget.TextView
@@ -172,9 +173,10 @@ class SetupScreen(host: MainActivity) : Screen(host) {
         checklist.addView(card)
 
         val done = host.setupComplete()
-        finishButton.isEnabled = done
-        finishButton.alpha = if (done) 1f else 0.5f
-        finishButton.text = if (done) "Finish Setup" else "Finish The Steps Above"
+        finishButton.isEnabled = true
+        finishButton.alpha = 1f
+        finishButton.text = if (done) "Finish Setup" else "Continue"
+        skipButton.visibility = if (done) View.GONE else View.VISIBLE
     }
 
     private fun smallButton(label: String, primary: Boolean = true, onClick: () -> Unit): Button =
@@ -233,7 +235,10 @@ class SetupScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun finish() {
-        if (!host.setupComplete()) return
+        if (!host.setupComplete()) {
+            host.showTab(MainActivity.Tab.RIDE)
+            return
+        }
         prefs.restoredNote = null
         if (DashService.instance == null) host.startLink()
         host.showTab(MainActivity.Tab.RIDE)
