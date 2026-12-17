@@ -79,7 +79,7 @@ class MainActivity : Activity() {
         styleSystemBars(light)
         // After a theme change the app reopens on the tab it was on.
         val reopen = savedInstanceState?.getString(STATE_TAB)?.let { n -> Tab.entries.firstOrNull { it.name == n } }
-        if (setupComplete()) showTab(reopen ?: Tab.RIDE) else showSetup()
+        showTab(reopen ?: Tab.RIDE)
         checkForUpdateIfDue()
         openRefillFrom(intent)
         openMaintenanceFrom(intent)
@@ -619,15 +619,35 @@ class MainActivity : Activity() {
     // ---- actions ------------------------------------------------------------
 
     fun requestBlePermissions() {
-        val perms = ArrayList<String>()
-        if (Build.VERSION.SDK_INT >= 31) {
-            perms += Manifest.permission.BLUETOOTH_SCAN
-            perms += Manifest.permission.BLUETOOTH_CONNECT
-        } else {
-            perms += Manifest.permission.ACCESS_FINE_LOCATION
-        }
-        if (Build.VERSION.SDK_INT >= 33) perms += Manifest.permission.POST_NOTIFICATIONS
-        requestPermissions(perms.toTypedArray(), 1)
+        if (hasBlePermissions()) return
+        AlertDialog.Builder(this, dialogTheme)
+            .setTitle("Connect to your bike")
+            .setMessage(
+                "Nearby devices access lets Mayuresh Nav find and connect to your bike's dashboard over Bluetooth. " +
+                    if (Build.VERSION.SDK_INT < 31)
+                        "On this Android version, location permission is also required by Android to scan for nearby Bluetooth devices. "
+                    else
+                        "" +
+                    if (Build.VERSION.SDK_INT >= 33 && !hasNotificationPermission())
+                        "Notifications keep you informed while a bike connection is active. You can still use the app if you skip them."
+                    else
+                        "You can keep using the app without connecting a bike."
+            )
+            .setPositiveButton("Continue") { _, _ ->
+                val perms = ArrayList<String>()
+                if (Build.VERSION.SDK_INT >= 31) {
+                    perms += Manifest.permission.BLUETOOTH_SCAN
+                    perms += Manifest.permission.BLUETOOTH_CONNECT
+                } else {
+                    perms += Manifest.permission.ACCESS_FINE_LOCATION
+                }
+                if (Build.VERSION.SDK_INT >= 33 && !hasNotificationPermission()) {
+                    perms += Manifest.permission.POST_NOTIFICATIONS
+                }
+                requestPermissions(perms.toTypedArray(), REQ_BLE)
+            }
+            .setNegativeButton("Skip for now", null)
+            .show()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -642,7 +662,7 @@ class MainActivity : Activity() {
                 if (hasContactsPermission()) prefs.contactsDenials = 0
                 else if (grantResults.isNotEmpty()) prefs.contactsDenials = prefs.contactsDenials + 1
             }
-            REQ_MAP_LOCATION -> Unit
+            REQ_MAP_LOCATION -> Unit\n            REQ_BLE -> {\n                if (hasBlePermissions() && prefs.clusterAddress == null) showSetup()\n            }
         }
         current?.onShow()
     }
@@ -1015,7 +1035,7 @@ class MainActivity : Activity() {
         private const val REQ_BACKUP_OPEN = 6
         private const val REQ_WAKE = 7
         private const val REQ_PAPER = 8
-        private const val REQ_MAP_LOCATION = 11
+        private const val REQ_MAP_LOCATION = 11\n        private const val REQ_BLE = 12
     }
 }
 
