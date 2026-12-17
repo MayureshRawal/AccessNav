@@ -285,6 +285,15 @@ object NavText {
         return null
     }
 
+    /** The exit number in "take the 2nd exit" / "third exit" / "exit 3" instructions, or null. */
+    fun roundaboutExitNumber(instruction: String?): Int? {
+        val t = instruction?.lowercase()?.trim().orEmpty()
+        if (t.isEmpty()) return null
+        return ORDINAL_EXIT.find(t)?.groupValues?.get(1)?.toIntOrNull()
+            ?: EXIT_N.find(t)?.groupValues?.get(1)?.toIntOrNull()
+            ?: WORD_EXITS.firstOrNull { t.contains("${it.first} exit") }?.second
+    }
+
     /**
      * There is no angle in the text, only the exit number. On a typical
      * four-way roundabout exit 1 is a left (in India), 2 straight, 3 right,

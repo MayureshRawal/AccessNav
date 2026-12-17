@@ -18,66 +18,88 @@ class RouteNavigatorTest {
         assertEquals(ClusterIcon.U_TURN, RouteNavigator.mapManeuverToIcon("UTURN_LEFT", "Make a U-turn", leftHandTraffic = true))
         assertEquals(ClusterIcon.OFF_RAMP_LEFT, RouteNavigator.mapManeuverToIcon("RAMP_LEFT", "Take exit left"))
         assertEquals(ClusterIcon.KEEP_RIGHT, RouteNavigator.mapManeuverToIcon("FORK_RIGHT", "Keep right"))
-        // The Google maneuver enum plus "Nth exit" text does not define a
-        // geometric angle. Never fabricate a 90-degree bucket from an ordinal.
+        // Without geometry, the exit number gives a typical four-way roundabout.
         assertEquals(
-            ClusterIcon.ENTER_ROUNDABOUT,
+            ClusterIcon.RAB_CW_90,
             RouteNavigator.mapManeuverToIcon("ROUNDABOUT_LEFT", "At roundabout, take the 1st exit", leftHandTraffic = true),
         )
         assertEquals(
-            ClusterIcon.ENTER_ROUNDABOUT,
+            ClusterIcon.RAB_CW_270,
             RouteNavigator.mapManeuverToIcon("ROUNDABOUT_LEFT", "At roundabout, take the 3rd exit", leftHandTraffic = true),
         )
         assertEquals(
-            ClusterIcon.ENTER_ROUNDABOUT,
+            ClusterIcon.RAB_CCW_180,
             RouteNavigator.mapManeuverToIcon("ROUNDABOUT_RIGHT", "At roundabout, take the 2nd exit", leftHandTraffic = false),
+        )
+        assertEquals(
+            ClusterIcon.ENTER_ROUNDABOUT,
+            RouteNavigator.mapManeuverToIcon("ROUNDABOUT_LEFT", "Enter the roundabout", leftHandTraffic = true),
         )
                 assertEquals(ClusterIcon.FERRY, RouteNavigator.mapManeuverToIcon("FERRY", "Board ferry"))
     }
 
 
-    @Test fun derivesRoundaboutAngleFromIncomingAndOutgoingRoadGeometry() {
+    /**
+     * Rider heads north into a roundabout at [entry]; the road out leaves in
+     * the direction of [exitDir] (a lat/lng offset). Returns the icon shown.
+     */
+    private fun roundaboutIcon(
+        instruction: String,
+        exitDLat: Double,
+        exitDLng: Double,
+        leftHandTraffic: Boolean = true,
+        ordinal: Int? = null,
+    ): ClusterIcon {
         val a = p(19.2500, 72.9700)
         val entry = p(19.2540, 72.9700)
-        val exit = p(19.2540, 72.9720)
-        val end = p(19.2540, 72.9740)
+        val exit = p(19.2540 + exitDLat, 72.9700 + exitDLng)
+        val end = p(exit.latitude + exitDLat, exit.longitude + exitDLng)
         val steps = listOf(
             RouteNavigator.RouteStep("DEPART", "Head north", 430, 50, a, entry, listOf(a, entry)),
-            RouteNavigator.RouteStep("ROUNDABOUT_LEFT", "At roundabout, take the 3rd exit", 180, 25,
-                entry, exit, listOf(entry, exit)),
-            RouteNavigator.RouteStep("STRAIGHT", "Continue onto Service Road", 220, 25,
-                exit, end, listOf(exit, end)),
-        )
-        val state = RouteNavigator.evaluate(steps, 0, p(19.2532, 72.9700), end, "End")
-        assertEquals(ClusterIcon.RAB_CW_90, state.icon)
-    }
-
-    @Test fun roundaboutOrdinalDoesNotOverrideActualRoadGeometry() {
-        val a = p(19.2500, 72.9700)
-        val entry = p(19.2540, 72.9700)
-        val exit = p(19.2520, 72.9700) // outgoing road heads south: 180-degree clockwise delta
-        val end = p(19.2490, 72.9700)
-        val steps = listOf(
-            RouteNavigator.RouteStep("DEPART", "Head north", 430, 50, a, entry, listOf(a, entry)),
-            RouteNavigator.RouteStep("ROUNDABOUT_LEFT", "At roundabout, take the 1st exit", 180, 25,
-                entry, exit, listOf(entry, exit)),
+            RouteNavigator.RouteStep(
+                if (leftHandTraffic) "ROUNDABOUT_LEFT" else "ROUNDABOUT_RIGHT", instruction, 180, 25,
+                entry, exit, listOf(entry, exit), roundaboutExitOrdinal = ordinal,
+            ),
             RouteNavigator.RouteStep("STRAIGHT", "Continue", 220, 25, exit, end, listOf(exit, end)),
         )
-        val state = RouteNavigator.evaluate(steps, 0, p(19.2532, 72.9700), end, "End")
-        assertEquals(ClusterIcon.RAB_CW_180, state.icon)
+        return RouteNavigator.evaluate(
+            steps, 0, p(19.2532, 72.9700), end, "End", leftHandTraffic = leftHandTraffic,
+        ).icon
     }
 
-    @Test fun usesNeutralRoundaboutEntryWhenGeometryCannotDetermineExitAngle() {
-        val a = p(19.2500, 72.9700)
-        val entry = p(19.2540, 72.9700)
-        val exit = p(19.2540, 72.9720)
-        val steps = listOf(
-            RouteNavigator.RouteStep("DEPART", "Head north", 430, 50, a, entry, listOf(a, entry)),
-            RouteNavigator.RouteStep("ROUNDABOUT_LEFT", "At roundabout, take the 3rd exit", 180, 25,
-                entry, exit, listOf(entry, exit)),
-        )
-        val state = RouteNavigator.evaluate(steps, 0, p(19.2532, 72.9700), exit, "End")
-        assertEquals(ClusterIcon.ENTER_ROUNDABOUT, state.icon)
+    @Test fun roundaboutAngleFollowsTheRoadOutLeftHandTraffic() {
+        // Clockwise ring entered from the south: left exit is the short way round.
+        assertEquals(ClusterIcon.RAB_CW_90, roundaboutIcon("At the roundabout, take the 1st exit", 0.0, -0.0020))
+        assertEquals(ClusterIcon.RAB_CW_180, roundaboutIcon("At the roundabout, take the 2nd exit", 0.0040, 0.0))
+        assertEquals(ClusterIcon.RAB_CW_270, roundaboutIcon("At the roundabout, take the 3rd exit", 0.0, 0.0020))
+    }
+
+    @Test fun roundaboutAngleFollowsTheRoadOutRightHandTraffic() {
+        // Counter-clockwise ring: right exit is the short way round.
+        assertEquals(ClusterIcon.RAB_CCW_90, roundaboutIcon("At the roundabout, take the 1st exit", 0.0, 0.0020, leftHandTraffic = false))
+        assertEquals(ClusterIcon.RAB_CCW_270, roundaboutIcon("At the roundabout, take the 3rd exit", 0.0, -0.0020, leftHandTraffic = false))
+    }
+
+    @Test fun roundaboutRightExitIsNotDrawnAsLeft() {
+        // Regression: the exit direction was inverted, so a right exit showed as a left one.
+        val icon = roundaboutIcon("At the roundabout, take the 2nd exit onto Forest Ave", 0.0, 0.0020)
+        assertEquals(ClusterIcon.RAB_CW_270, icon)
+    }
+
+    @Test fun exitNumberReplacesImplausibleRoundaboutGeometry() {
+        // A "1st exit" cannot be a full U-turn round the ring: the geometry was misread.
+        val icon = roundaboutIcon("At roundabout, take the 1st exit", -0.0020, 0.0)
+        assertEquals(ClusterIcon.RAB_CW_90, icon)
+    }
+
+    @Test fun plausibleGeometryBeatsTheExitNumber() {
+        // "2nd exit" on a roundabout whose second exit is to the right: draw it to the right.
+        assertEquals(ClusterIcon.RAB_CW_270, roundaboutIcon("Take exit 2 at roundabout", 0.0, 0.0020, ordinal = 2))
+    }
+
+    @Test fun routingEngineExitNumberReplacesGeometryThatCannotBeRight() {
+        // A 4th exit cannot be a 90-degree left off the entry.
+        assertEquals(ClusterIcon.RAB_CW_315, roundaboutIcon("Take exit 4 at roundabout", 0.0, -0.0020, ordinal = 4))
     }
 
     @Test fun evaluatesUpcomingTurnAndCountdownAlongRoute() {

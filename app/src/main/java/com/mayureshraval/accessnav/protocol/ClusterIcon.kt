@@ -119,19 +119,11 @@ enum class ClusterIcon(val id: Int, val label: String) {
         }
 
         /**
-         * Roundabout exit by angle travelled, same buckets as Mappls'
-         * `getManeuverId()` / `e.h()`.
+         * Roundabout exit by angle travelled, to the nearest of the dash's
+         * 45-degree steps (45, 90, ... 270, and 315+ for anything beyond).
          */
         fun roundabout(degrees: Float, leftHandTraffic: Boolean): ClusterIcon {
-            val bucket = when {
-                degrees <= 45f -> 0
-                degrees <= 90f -> 1
-                degrees <= 135f -> 2
-                degrees <= 180f -> 3
-                degrees <= 225f -> 4
-                degrees <= 270f -> 5
-                else -> 6
-            }
+            val bucket = (Math.round(degrees / 45f) - 1).coerceIn(0, 6)
             return fromId((if (leftHandTraffic) 20 else 46) + bucket)!!
         }
     }
