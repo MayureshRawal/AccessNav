@@ -93,6 +93,6 @@ class BikeRestrictionsTest {
             "In 450 metres: an expressway or highway where bikes may not be allowed. Avoid taking it.",
             BikeRestrictions.warningText(BikeRestrictions.Hit(inferred, 440.0, inside = false)),
         )
-        assertEquals("Bikes not allowed · 0.8 km", BikeRestrictions.routeLabel(listOf(confirmed)))
+        assertEquals("Bikes not allowed · 800 m", BikeRestrictions.routeLabel(listOf(confirmed)))
     }
 }
