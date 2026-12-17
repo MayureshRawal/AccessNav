@@ -24,7 +24,7 @@ class SetupScreen(host: MainActivity) : Screen(host) {
     private val scanState = FrameLayout(host.ui.ctx)
     private val results = LinearLayout(host.ui.ctx).apply { orientation = LinearLayout.VERTICAL }
     private val scanButton: Button = ui.button("Scan For Bike", Ui.Btn.SECONDARY, 48) { if (scanning) stopScan() else startScan() }
-    private val finishButton: Button = ui.button("Finish Setup") { finish() }
+    private val finishButton: Button = ui.button("Finish Setup") { finish() }\n    private val skipButton: Button = ui.button("Skip for now", Ui.Btn.SECONDARY) { host.showTab(MainActivity.Tab.RIDE) }
 
     private lateinit var restoreCard: LinearLayout
     private lateinit var restoredNote: android.widget.TextView
@@ -97,7 +97,7 @@ class SetupScreen(host: MainActivity) : Screen(host) {
             ui.text("Works with Suzuki Ride Connect models sold in India.", 12f, Palette.MUTED),
         )
 
-        view = host.page(intro, restoredNote, restoreCard, checklist, nameCard, bikeCard, finishButton)
+        view = host.page(intro, restoredNote, restoreCard, checklist, nameCard, bikeCard, finishButton, skipButton)
     }
 
     override fun onShow() {
@@ -111,7 +111,7 @@ class SetupScreen(host: MainActivity) : Screen(host) {
         restoreCard.visibility = if (note == null && prefs.clusterAddress == null) View.VISIBLE else View.GONE
         renderChecklist()
         renderResults()
-        if (host.hasBlePermissions() && prefs.clusterAddress == null && !scanning) startScan()
+        // Scanning is user-initiated; opening this page never starts Bluetooth work by itself.
     }
 
     override fun onHide() {
