@@ -600,17 +600,17 @@ class Prefs(context: Context) {
 
     /**
      * Voice guidance mode during turn-by-turn navigation:
-     * [VOICE_MUTE] (0), [VOICE_ALERTS] (1) or [VOICE_ALL] (2).
+     * [VOICE_MUTE] (0), [VOICE_ALERTS] (1), [VOICE_ALL] (2) or [VOICE_CONCISE] (3).
      * Migrates cleanly from legacy [navVoice] boolean.
      */
     var voiceMode: Int
         get() = if (sp.contains(K_VOICE_MODE)) {
-            sp.getInt(K_VOICE_MODE, VOICE_ALL).coerceIn(VOICE_MUTE, VOICE_ALL)
+            sp.getInt(K_VOICE_MODE, VOICE_ALL).coerceIn(VOICE_MUTE, VOICE_CONCISE)
         } else {
             if (sp.getBoolean(K_NAV_VOICE, true)) VOICE_ALL else VOICE_MUTE
         }
         set(v) {
-            val clamped = v.coerceIn(VOICE_MUTE, VOICE_ALL)
+            val clamped = v.coerceIn(VOICE_MUTE, VOICE_CONCISE)
             sp.edit()
                 .putInt(K_VOICE_MODE, clamped)
                 .putBoolean(K_NAV_VOICE, clamped != VOICE_MUTE)
@@ -657,6 +657,11 @@ class Prefs(context: Context) {
     var activeNavJson: String
         get() = sp.getString(K_ACTIVE_NAV_JSON, "") ?: ""
         set(v) = sp.edit().putString(K_ACTIVE_NAV_JSON, v).apply()
+
+    /** Last time in-app navigation was known to be running; a saved session this old is not resumed. */
+    var navAliveAtMs: Long
+        get() = sp.getLong(K_NAV_ALIVE_AT, 0L)
+        set(v) = sp.edit().putLong(K_NAV_ALIVE_AT, v).apply()
 
     /** Clusters this phone has already said hello to (decides 'F' vs 'R'). */
     fun isFirstPairing(clusterName: String): Boolean =
@@ -771,10 +776,12 @@ class Prefs(context: Context) {
         const val VOICE_MUTE = 0
         const val VOICE_ALERTS = 1
         const val VOICE_ALL = 2
+        const val VOICE_CONCISE = 3
         private const val K_SHOW_MUSIC_BAR = "show_music_bar"
         private const val K_TRAVEL_MODE = "maps_travel_mode"
         private const val K_MAPS_VIEW_3D = "maps_view_3d"
         private const val K_ACTIVE_NAV_JSON = "maps_active_nav"
+        private const val K_NAV_ALIVE_AT = "maps_nav_alive_at"
         const val TRAVEL_BIKE = 0
         const val TRAVEL_CAR = 1
         const val TRAVEL_WALK = 2

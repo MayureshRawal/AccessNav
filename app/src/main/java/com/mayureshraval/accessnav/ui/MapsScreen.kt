@@ -20,6 +20,9 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.net.Uri
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
@@ -42,6 +45,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.RenderProcessGoneDetail
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -53,6 +57,7 @@ import com.mayureshraval.accessnav.fuel.FuelStationFinder
 import com.mayureshraval.accessnav.fuel.FuelStore
 import com.mayureshraval.accessnav.fuel.RouteFuelPredictor
 import com.mayureshraval.accessnav.media.MusicControl
+import com.mayureshraval.accessnav.nav.BikeRestrictions
 import com.mayureshraval.accessnav.nav.MapsNavListener
 import com.mayureshraval.accessnav.nav.NavRepository
 import com.mayureshraval.accessnav.nav.NavSnapshot
@@ -60,6 +65,7 @@ import com.mayureshraval.accessnav.nav.ExternalRerouteLogic
 import com.mayureshraval.accessnav.nav.NearbySearchLogic
 import com.mayureshraval.accessnav.nav.OrientationMath
 import com.mayureshraval.accessnav.nav.OsrmRouter
+import com.mayureshraval.accessnav.nav.RoadLevelOverlay
 import com.mayureshraval.accessnav.nav.RouteNavigator
 import com.mayureshraval.accessnav.nav.RouteTrafficLogic
 import com.mayureshraval.accessnav.nav.VoiceGuidance
@@ -131,6 +137,18 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private var webView: WebView? = null
     private var mapReady = false
+    private var roadLevelGen = 0
+
+    // Bike-restricted roads (expressways, sea links, no-motorcycle flyovers) along the route.
+    private val bikeSpanCache = HashMap<String, List<BikeRestrictions.Span>>()
+    private val bikeFetchInFlight = HashSet<String>()
+    private val bikeFetchFailed = HashSet<String>()
+    /** Routes Google built for two-wheelers: already legal for bikes, so no map-tag check. */
+    private val googleBikeKeys: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val bikeCardLines = HashMap<String, TextView>()
+    private val bikeWarnTracker = BikeRestrictions.Tracker()
+    private var bikeWarnRouteKey = ""
+    private var bikeNavPoints: Pair<String, List<BikeRestrictions.Point>>? = null
     private var apiUseCountedForWebView = false
 
     private var currentPos: GeoPoint? = null
@@ -140,6 +158,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var currentGpsBearing: Float? = null
     private var currentSpeedKmh = 0
     private var rerouteGen = 0
+    private var rerouteInFlight = false
     private var destPos: GeoPoint? = null
     private var destLabel: String? = null
     private var destPlaceId: String? = null
@@ -201,6 +220,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var currentStepIdx = 0
     private var lastGuidance: RouteNavigator.GuidanceState? = null
     private var lastRerouteAtMs = 0L
+    private var parkedNearDestSinceMs = 0L
+    private var lastNavHeartbeatMs = 0L
 
     private var followScooter = true
     private var is3dTilt = true
@@ -236,6 +257,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var calDialog: AlertDialog? = null
     private var calStatusView: TextView? = null
     private var calFigView: Figure8CalibrationView? = null
+    private var calibrationCompletionArmed = false
+    private var calibrationFeedbackSent = false
     private val suggestCache = object : LinkedHashMap<String, List<SearchSuggestion>>(40, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<SearchSuggestion>>?): Boolean = size > 36
     }
@@ -249,8 +272,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         speechLocale = prefs.navVoiceLocale
     }
 
+    /** Picks up voice and volume changed in Settings, so they apply to the next prompt without a restart. */
     private fun applyVoiceSettings() {
-        voice.mode = prefs.voiceMode
         voice.speechVolume = prefs.navVoiceVolume
         voice.speechLocale = prefs.navVoiceLocale
     }
@@ -417,6 +440,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val fasterAltText: TextView
     private val fasterAltSwitchBtn: TextView
     private val fuelRiskBanner: LinearLayout
+    private val bikeBanner: LinearLayout
+    private val bikeBannerText: TextView
     private val fuelRiskText: TextView
     private val fuelSummaryBox: LinearLayout
     private val fuelPlanText: TextView
@@ -593,6 +618,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val voiceModes = listOf(
             Prefs.VOICE_MUTE to "🔇 Mute",
             Prefs.VOICE_ALERTS to "🔔 Alerts",
+            Prefs.VOICE_CONCISE to "✂ Concise",
             Prefs.VOICE_ALL to "🔊 All",
         )
         minVoiceButtons = voiceModes.map { (vVal, label) ->
@@ -901,6 +927,26 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     fuelRiskBanner.visibility = View.GONE
                     updateRightControlsTopMargin(navActive || externalNavSnap != null)
                 }
+            })
+        }
+
+        bikeBannerText = ui.text("", 12.5f, Color.WHITE, Ui.Weight.BOLD)
+        bikeBanner = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = ui.rounded(0xF0B91C1C.toInt(), 14, 0xFFFECACA.toInt())
+            elevation = ui.dp(6).toFloat()
+            setPadding(ui.dp(12), ui.dp(8), ui.dp(10), ui.dp(8))
+            visibility = View.GONE
+            addView(ui.text("\uD83D\uDEAB\uD83C\uDFCD", 20f, Color.WHITE, Ui.Weight.BOLD).apply {
+                setPadding(0, 0, ui.dp(10), 0)
+            })
+            addView(bikeBannerText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(ui.text("✕", 12.5f, 0xFFFEE2E2.toInt(), Ui.Weight.BOLD).apply {
+                setPadding(ui.dp(8), ui.dp(4), ui.dp(4), ui.dp(4))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { hideBikeBanner() }
             })
         }
 
@@ -1566,6 +1612,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             addView(fuelRiskBanner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = ui.dp(6)
             })
+            addView(bikeBanner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ui.dp(6)
+            })
             addView(searchBar)
             addView(inspectTopCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = ui.dp(6)
@@ -1978,6 +2027,32 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     if (u.startsWith("https://localhost")) return false
                     return true
                 }
+
+                override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                    AppLog.d("Maps", "3D map renderer exited; crashed=${detail?.didCrash()}")
+                    host.runOnUiThread {
+                        if (webView === view) {
+                            api3dContainer.removeView(view)
+                            runCatching { view?.destroy() }
+                            webView = null
+                            mapReady = false
+                            if (screenVisible && mode == Mode.API_3D && hasApiKey) {
+                                routeStatusNote = "3D map restarting…"
+                                refresh3dHud()
+                                uiHandler.postDelayed({
+                                    if (screenVisible && mode == Mode.API_3D && webView == null) {
+                                        ensureWebMapCreated()
+                                        resume3dMap()
+                                    }
+                                }, 700L)
+                            } else {
+                                routeStatusNote = "3D map paused after renderer restart"
+                                refresh3dHud()
+                            }
+                        }
+                    }
+                    return true
+                }
             }
         }
         webView = wv
@@ -2216,6 +2291,166 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val fitFlag = if (fitCamera) "true" else "false"
         val fuelsArr = buildFuelMarkersJsonArray()
         jsEval("setRoute(${arr}, ${spansArr}, ${altsArr}, ${fuelsArr}, ${dest.latitude}, ${dest.longitude}, $escaped, $fitFlag, $lastProgressSegIdx, ${lastProgressPoint?.latitude ?: "null"}, ${lastProgressPoint?.longitude ?: "null"}, ${activeLabelObj});")
+        pushBikeRestrictions(points, alts)
+        // Enrich the chosen route off the UI thread. OSM metadata is optional:
+        // an unavailable/untagged road remains in the normal route style.
+        val levelGeneration = ++roadLevelGen
+        val levelPoints = points.map { RoadLevelOverlay.Point(it.latitude, it.longitude) }
+        Thread {
+            val levelSpans = RoadLevelOverlay.fetch(levelPoints)
+            val levelsJson = JSONArray()
+            levelSpans.forEach { span ->
+                levelsJson.put(JSONObject()
+                    .put("s", span.start)
+                    .put("e", span.end)
+                    .put("k", span.kind)
+                    .put("l", span.layer))
+            }
+            host.runOnUiThread {
+                if (levelGeneration == roadLevelGen && activeRoutePoints == points) {
+                    jsEval("setRoadLevels($levelsJson);")
+                }
+            }
+        }.start()
+    }
+
+    // ---- Bike-restricted roads: preview badge, map marker, and live warning ----
+
+    private fun bikeMode() = prefs.travelMode == Prefs.TRAVEL_BIKE
+
+    private fun bikeRouteKey(points: List<GeoPoint>): String {
+        if (points.isEmpty()) return ""
+        val a = points.first()
+        val b = points.last()
+        return String.format(Locale.US, "%d:%.5f,%.5f:%.5f,%.5f", points.size, a.latitude, a.longitude, b.latitude, b.longitude)
+    }
+
+    private fun bikeSpansFor(points: List<GeoPoint>): List<BikeRestrictions.Span>? =
+        bikeRouteKey(points).let { if (it in googleBikeKeys) emptyList() else bikeSpanCache[it] }
+
+    private fun bikeSpansJson(spans: List<BikeRestrictions.Span>): JSONArray {
+        val arr = JSONArray()
+        spans.forEach { sp ->
+            arr.put(
+                JSONObject()
+                    .put("s", sp.start)
+                    .put("e", sp.end)
+                    .put("k", sp.kind)
+                    .put("c", sp.confirmed)
+                    .put("n", sp.name),
+            )
+        }
+        return arr
+    }
+
+    /** Draws the cached restrictions for the active route and fetches any that are still missing. */
+    private fun pushBikeRestrictions(points: List<GeoPoint>, alts: List<ComputedRoute>) {
+        if (!bikeMode()) return
+        bikeSpansFor(points)?.let { jsEval("setBikeRestrictions(${bikeSpansJson(it)});") }
+        ensureBikeRestrictions(listOf(points) + alts.map { it.points })
+    }
+
+    /** Looks up restrictions for each route once, off the UI thread, active route first. */
+    private fun ensureBikeRestrictions(routes: List<List<GeoPoint>>) {
+        if (!bikeMode()) return
+        val todo = routes
+            .filter { it.size >= 2 }
+            .map { bikeRouteKey(it) to it }
+            .distinctBy { it.first }
+            .filter { (key, _) -> key !in googleBikeKeys && key !in bikeSpanCache && key !in bikeFetchInFlight }
+        if (todo.isEmpty()) return
+        todo.forEach { (key, pts) ->
+            bikeFetchInFlight += key
+            bikeFetchFailed -= key
+            // One thread per route, so a slow lookup doesn't hold up the others.
+            Thread {
+                val spans = BikeRestrictions.fetch(pts.map { BikeRestrictions.Point(it.latitude, it.longitude) })
+                host.runOnUiThread {
+                    bikeFetchInFlight.remove(key)
+                    if (spans != null) {
+                        if (bikeSpanCache.size >= 12) bikeSpanCache.clear()
+                        bikeSpanCache[key] = spans
+                        onBikeSpansReady(key, spans)
+                    } else {
+                        bikeFetchFailed += key
+                    }
+                    bikeCardLines[key]?.let { paintBikeLine(it, key, spans) }
+                }
+            }.start()
+        }
+    }
+
+    private fun paintBikeLine(view: TextView, key: String, spans: List<BikeRestrictions.Span>?) {
+        val (text, color) = when {
+            key in googleBikeKeys -> "✓ Google two-wheeler route" to 0xFF4ADE80.toInt()
+            spans == null && key in bikeFetchFailed -> "Bike rules unavailable · follow road signs" to Palette.MUTED
+            spans == null -> "Checking bike rules…" to Palette.MUTED
+            spans.isEmpty() -> "✓ No bike restrictions in map data" to 0xFF4ADE80.toInt()
+            else -> "\uD83D\uDEAB\uD83C\uDFCD ${BikeRestrictions.routeLabel(spans)}" to 0xFFF87171.toInt()
+        }
+        view.text = text
+        view.setTextColor(color)
+    }
+
+    private fun onBikeSpansReady(key: String, spans: List<BikeRestrictions.Span>) {
+        if (key != bikeRouteKey(activeRoutePoints)) return
+        jsEval("setBikeRestrictions(${bikeSpansJson(spans)});")
+        if (spans.isEmpty() || navActive || externalNavSnap != null) return
+        // Route preview: tell the rider before they start, and point to a clean alternative if there is one.
+        val label = BikeRestrictions.routeLabel(spans) ?: return
+        val cleanAlt = routeOptions.withIndex().any { (i, r) ->
+            i != selectedRouteIndex && bikeSpansFor(r.points)?.isEmpty() == true
+        }
+        val tail = if (cleanAlt) " Another route avoids it." else if (routeOptions.size > 1) " Check the other routes." else ""
+        showBikeBanner("$label.$tail", autoHideMs = 0L)
+    }
+
+    private fun showBikeBanner(text: String, autoHideMs: Long) {
+        bikeBannerText.text = text
+        bikeBanner.visibility = View.VISIBLE
+        updateRightControlsTopMargin(navActive || externalNavSnap != null)
+        bikeBanner.removeCallbacks(bikeBannerHide)
+        if (autoHideMs > 0L) bikeBanner.postDelayed(bikeBannerHide, autoHideMs)
+    }
+
+    private val bikeBannerHide = Runnable { hideBikeBanner() }
+
+    private fun hideBikeBanner() {
+        bikeBanner.removeCallbacks(bikeBannerHide)
+        if (bikeBanner.visibility != View.GONE) {
+            bikeBanner.visibility = View.GONE
+            updateRightControlsTopMargin(navActive || externalNavSnap != null)
+        }
+    }
+
+    /** Warns once per restricted stretch when it is within [BikeRestrictions.WARN_DISTANCE_M] ahead. */
+    private fun checkBikeRestrictionAhead() {
+        if (!(navActive || externalNavSnap != null) || !bikeMode()) return
+        val pts = activeRoutePoints
+        val seg = lastProgressSegIdx
+        val here = lastProgressPoint ?: return
+        if (pts.size < 2 || seg < 0) return
+        val key = bikeRouteKey(pts)
+        if (key != bikeWarnRouteKey) {
+            bikeWarnRouteKey = key
+            bikeWarnTracker.reset()
+        }
+        val spans = bikeSpansFor(pts)
+        if (spans == null) {
+            ensureBikeRestrictions(listOf(pts))
+            return
+        }
+        if (spans.isEmpty()) return
+        val navPts = bikeNavPoints?.takeIf { it.first == key }?.second
+            ?: pts.map { BikeRestrictions.Point(it.latitude, it.longitude) }.also { bikeNavPoints = key to it }
+        val hit = BikeRestrictions.nextAhead(
+            spans, navPts, seg, BikeRestrictions.Point(here.latitude, here.longitude),
+        ) ?: return
+        if (!bikeWarnTracker.shouldWarn(hit)) return
+        val text = BikeRestrictions.warningText(hit)
+        showBikeBanner(text, autoHideMs = 20_000L)
+        applyVoiceSettings()
+        voice.announce(text)
     }
 
     private fun List<GeoPoint>.sumDistanceMetersApprox(): Int {
@@ -2227,18 +2462,52 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         return total.toInt()
     }
 
+    /** The fuel plan for any offered route, from the same gauge reading as the chosen one. */
+    private fun fuelPlanFor(r: ComputedRoute): RouteFuelPredictor.RouteFuelPlan? {
+        if (prefs.travelMode == Prefs.TRAVEL_WALK) return null
+        val state = FuelStore.state(host)
+        val bike = DashService.liveBike
+        return RouteFuelPredictor.predict(
+            points = r.points.map { it.toNav() },
+            distanceMeters = r.distanceMeters,
+            durationSeconds = r.durationSeconds,
+            trafficIntervals = r.trafficIntervals,
+            fuelState = state,
+            spec = FuelStore.spec(host) ?: com.mayureshraval.accessnav.fuel.FuelSpec(5.3, 1.0, 50.0),
+            mileage = FuelStore.mileage(host),
+            odoKm = bike?.odoKm ?: state.lastOdoKm ?: 0,
+            maxBars = FuelStore.maxBars(host),
+            currentBarsOverride = bike?.fuelBars,
+        )
+    }
+
     private fun buildFuelMarkersJsonArray(): JSONArray {
         val fuelsArr = JSONArray()
-        val cps = activeFuelPlan?.checkpoints ?: return fuelsArr
-        for (cp in cps) {
+        val placed = ArrayList<RouteFuelPredictor.FuelBarCheckpoint>()
+        fun add(cp: RouteFuelPredictor.FuelBarCheckpoint, alt: Boolean) {
+            // Routes often share a road: one pin is enough where they drop together.
+            if (alt && placed.any {
+                    it.barsRemaining == cp.barsRemaining &&
+                        RouteNavigator.haversineMeters(it.point, cp.point) < 1500
+                }
+            ) return
+            placed += cp
             fuelsArr.put(
                 JSONObject()
                     .put("lat", cp.point.latitude)
                     .put("lng", cp.point.longitude)
                     .put("bars", cp.barsRemaining)
-                    .put("km", String.format(Locale.US, "%.0fkm", cp.atKmFromOrigin))
-                    .put("color", cp.colorHex),
+                    .put("km", String.format(Locale.US, "%.0f km", cp.atKmFromOrigin))
+                    .put("color", cp.colorHex)
+                    .put("alt", alt),
             )
+        }
+        val active = activeFuelPlan ?: return fuelsArr
+        active.checkpoints.forEach { add(it, false) }
+        if (!navActive) {
+            routeOptions.forEachIndexed { i, r ->
+                if (i != selectedRouteIndex) fuelPlanFor(r)?.checkpoints?.forEach { add(it, true) }
+            }
         }
         return fuelsArr
     }
@@ -2472,12 +2741,33 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val magStr = lastMagUt?.let { "${it.toInt()} µT" } ?: "-- µT"
         stView.text = "Accuracy: $accText\nOrientation: $mountMode\nField: $magStr · Offset: ${compassBiasDeg.toInt()}°"
         stView.setTextColor(if (compassAccuracy >= SensorManager.SENSOR_STATUS_ACCURACY_HIGH) 0xFF4ADE80.toInt() else Palette.WARN)
-        calFigView?.setCalibrated(compassAccuracy >= SensorManager.SENSOR_STATUS_ACCURACY_HIGH && !low)
+        val calibrated = compassAccuracy >= SensorManager.SENSOR_STATUS_ACCURACY_HIGH && !low
+        calFigView?.setCalibrated(calibrated)
+        if (calibrationCompletionArmed && !calibrationFeedbackSent && calibrated && calDialog?.isShowing == true) {
+            calibrationFeedbackSent = true
+            calibrationCompletionArmed = false
+            stView.text = "Compass calibrated ✓\nOrientation: $mountMode\nField: $magStr · Offset: ${compassBiasDeg.toInt()}°"
+            vibrateCalibrationComplete()
+        }
+    }
+
+    private fun vibrateCalibrationComplete() {
+        runCatching {
+            val vibrator = host.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createOneShot(120L, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(120L)
+            }
+        }.onFailure { AppLog.d("Maps", "Calibration haptic unavailable: ${it.message}") }
     }
 
     private fun showCompassCalibrationDialog() {
         if (calDialog?.isShowing == true) return
         val figView = Figure8CalibrationView(ui.ctx, ui::dp)
+        calibrationCompletionArmed = OrientationMath.needsFigure8Calibration(compassAccuracy, lastMagUt)
+        calibrationFeedbackSent = false
         val statusText = ui.text("", 12.5f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM).apply {
             gravity = Gravity.CENTER
         }
@@ -2511,6 +2801,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 calDialog = null
                 calStatusView = null
                 calFigView = null
+                calibrationCompletionArmed = false
             }
             .show()
         refreshCompassCalUi()
@@ -2533,13 +2824,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
         val gpsCourse = loc.bearing.takeIf { loc.hasBearing() && spd >= 8 }
         val routeNavPoints = activeRoutePoints.map { it.toNav() }
-        val snapped = if (routeNavPoints.size >= 2 && acc <= 18f) {
+        val snapped = if (routeNavPoints.size >= 2 && acc <= 25f) {
             // Keep matching near the last segment instead of globally jumping to
             // a crossing/parallel leg elsewhere on the route.
             RouteNavigator.snapToRoute(
                 pos = rawPt.toNav(),
                 points = routeNavPoints,
-                maxSnapMeters = 12.0,
+                maxSnapMeters = (acc.toDouble() * 1.1).coerceIn(16.0, 26.0),
                 previousSegmentIndex = lastProgressSegIdx.takeIf { it >= 0 },
                 travelBearingDeg = gpsCourse,
             )
@@ -2586,8 +2877,18 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
 
         if (navActive) {
-            updateInAppGuidance()
+            if (nowMs - lastNavHeartbeatMs >= 20_000L) {
+                lastNavHeartbeatMs = nowMs
+                prefs.navAliveAtMs = nowMs
+            }
+            // A bad fix (e.g. in a basement car park) must never take the app down.
+            try {
+                updateInAppGuidance()
+            } catch (e: Exception) {
+                AppLog.d("Maps", "Guidance update failed: ${e.javaClass.simpleName}: ${e.message}")
+            }
         }
+        checkBikeRestrictionAhead()
         if (mode == Mode.API_3D) {
             updateScooterOnMap(animate = followScooter)
             refresh3dHud()
@@ -2715,11 +3016,18 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun selectVoiceMode(modeVal: Int, closePopup: Boolean) {
-        val clamped = modeVal.coerceIn(Prefs.VOICE_MUTE, Prefs.VOICE_ALL)
+        val clamped = modeVal.coerceIn(Prefs.VOICE_MUTE, Prefs.VOICE_CONCISE)
         prefs.voiceMode = clamped
         val ext = if (!navActive) externalNavSnap else null
         if (ext != null) {
             voice.reset()
+            if (clamped == Prefs.VOICE_CONCISE) {
+                if (closePopup) voicePopupOpen = false
+                updateControlPills()
+                refreshMinimal()
+                host.toast("Concise voice is available in in-app navigation; Google Maps voice is unchanged")
+                return
+            }
             val sent = NavRepository.sendExternalVoiceAction(clamped)
             if (closePopup) voicePopupOpen = false
             updateControlPills()
@@ -3432,6 +3740,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         activeTrafficIntervals = emptyList()
         routeSteps = emptyList()
         lastAutoSyncedHint = null
+        hideBikeBanner()
         jsEval("clearRoute();")
     }
 
@@ -4086,6 +4395,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         voice.initIfNeeded()
         updateInAppGuidance()
         if (announce) {
+            applyVoiceSettings()
             voice.onNavigationStarted(destLabel ?: "Destination", lastGuidance)
         }
         saveActiveNavState()
@@ -4103,6 +4413,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             layerPopupCard.visibility = View.GONE
             fasterAltBanner.visibility = View.GONE
             fuelRiskBanner.visibility = View.GONE
+            bikeBanner.visibility = View.GONE
             permissionBanner.visibility = View.GONE
             listenerBanner.visibility = View.GONE
         } else {
@@ -4819,6 +5130,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         voice.initIfNeeded()
         jsEval("setNavCameraMode(true);")
         updateInAppGuidance()
+        applyVoiceSettings()
         voice.onNavigationStarted(destLabel ?: "Destination", lastGuidance)
         saveActiveNavState()
         updateScooterOnMap(animate = true)
@@ -4829,6 +5141,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun stopInAppNavigation(clearRouteToo: Boolean) {
+        rerouteGen++
+        rerouteInFlight = false
         navActive = false
         lastGuidance = null
         sheetExpanded = false
@@ -4874,6 +5188,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         lastGuidance = guidance
         routeDistanceM = guidance.remainingMeters.toInt()
         routeDurationSec = guidance.remainingSeconds
+        applyVoiceSettings()
         voice.onGuidanceUpdate(guidance, label)
 
         val etaTime = LocalTime.now().plusSeconds(guidance.remainingSeconds.toLong())
@@ -4892,7 +5207,25 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             ),
         )
 
-        if (guidance.arrived) {
+        val nowMs = System.currentTimeMillis()
+        // Car parks: the drop-off spot is often well over 30 m from the pin, and GPS drifts
+        // indoors, so the rider can sit "off route" next to the destination for ever. Treat a
+        // rider who has stopped near the destination (on the last leg, or off route) as arrived,
+        // instead of looping through reroutes.
+        var arrivedParked = false
+        if (dest != null && !guidance.arrived) {
+            val toDest = distanceMeters(rawPos, dest)
+            val onLastLeg = guidance.stepIndex >= routeSteps.lastIndex
+            val nearEnough = (onLastLeg && toDest <= 100.0) || (guidance.offRoute && toDest <= 150.0)
+            if (nearEnough && currentSpeedKmh <= 5) {
+                if (parkedNearDestSinceMs == 0L) parkedNearDestSinceMs = nowMs
+                arrivedParked = nowMs - parkedNearDestSinceMs >= 20_000L
+            } else {
+                parkedNearDestSinceMs = 0L
+            }
+        }
+        if (guidance.arrived || arrivedParked) {
+            parkedNearDestSinceMs = 0L
             routeStatusNote = "Arrived at $label"
             host.toast("Arrived at $label")
             navActive = false
@@ -4904,7 +5237,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             return
         }
 
-        val nowMs = System.currentTimeMillis()
         if (guidance.offRoute && dest != null) {
             // Instant 0-ms switch if the rider actually turned onto one of our already-loaded alternate routes!
             val rawNavPt = rawPos.toNav()
@@ -4921,7 +5253,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     }
                 }
             }
-            if (!switchedAlt && nowMs - lastRerouteAtMs >= 3_500L) {
+            if (!switchedAlt && nowMs - lastRerouteAtMs >= 15_000L) {
                 lastRerouteAtMs = nowMs
                 rerouteFromCurrentPosition(rawPos, dest, label)
             }
@@ -4933,9 +5265,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     /** Seamlessly fetches a fresh route from current off-route position without clearing the active HUD. */
     private fun rerouteFromCurrentPosition(origin: GeoPoint, target: GeoPoint, label: String) {
-        lastProgressSegIdx = -1
-        lastProgressPoint = null
-        lastJsProgressPoint = null
+        // GPS can report several consecutive off-route fixes while one network request is
+        // running. Keep exactly one reroute in flight; otherwise each fix invalidates the
+        // previous generation and the HUD can remain in REROUTING forever.
+        if (rerouteInFlight) return
+        rerouteInFlight = true
         val rGen = ++rerouteGen
         val travelMode = prefs.travelMode
         val preferApi3d = mode == Mode.API_3D && hasApiKey && !prefs.isMapsManualLimitReached()
@@ -4943,30 +5277,49 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         refresh3dHud()
         refreshMinimal()
         Thread {
-            val routes = if (preferApi3d) {
-                recordMapsApiUseWithRotation()
-                fetchRoutesApi(origin, target).ifEmpty {
+            val routes = runCatching {
+                if (preferApi3d) {
+                    recordMapsApiUseWithRotation()
+                    fetchRoutesApi(origin, target).ifEmpty {
+                        OsrmRouter.fetchRoutes(origin.latitude, origin.longitude, target.latitude, target.longitude, travelMode).map { r ->
+                            ComputedRoute(r.distanceMeters, r.durationSeconds, r.description, r.points.map { GeoPoint(it.latitude, it.longitude) }, emptyList(), r.steps)
+                        }
+                    }
+                } else {
                     OsrmRouter.fetchRoutes(origin.latitude, origin.longitude, target.latitude, target.longitude, travelMode).map { r ->
                         ComputedRoute(r.distanceMeters, r.durationSeconds, r.description, r.points.map { GeoPoint(it.latitude, it.longitude) }, emptyList(), r.steps)
+                    }.ifEmpty {
+                        if (hasApiKey && !prefs.isMapsManualLimitReached()) {
+                            recordMapsApiUseWithRotation()
+                            fetchRoutesApi(origin, target)
+                        } else {
+                            emptyList()
+                        }
                     }
                 }
-            } else {
-                OsrmRouter.fetchRoutes(origin.latitude, origin.longitude, target.latitude, target.longitude, travelMode).map { r ->
-                    ComputedRoute(r.distanceMeters, r.durationSeconds, r.description, r.points.map { GeoPoint(it.latitude, it.longitude) }, emptyList(), r.steps)
-                }.ifEmpty {
-                    if (hasApiKey && !prefs.isMapsManualLimitReached()) {
-                        recordMapsApiUseWithRotation()
-                        fetchRoutesApi(origin, target)
-                    } else {
-                        emptyList()
-                    }
-                }
+            }.getOrElse {
+                AppLog.d("Maps", "Reroute request failed: ${it.message}")
+                emptyList()
             }
-            val chosen = routes.firstOrNull() ?: return@Thread
+            val chosen = routes.firstOrNull { it.points.size >= 2 && it.steps.isNotEmpty() }
+                ?: routes.firstOrNull { it.points.size >= 2 }
             host.runOnUiThread {
-                if (rGen != rerouteGen || !navActive || destPos != target || chosen.points.size < 2) return@runOnUiThread
+                if (rGen != rerouteGen) return@runOnUiThread
+                rerouteInFlight = false
+                if (!navActive || destPos != target) return@runOnUiThread
+                if (chosen == null) {
+                    routeStatusNote = "Route refresh failed · keeping current route"
+                    refresh3dHud()
+                    refreshMinimal()
+                    AppLog.d("Maps", "Reroute returned no usable route; retaining current route")
+                    return@runOnUiThread
+                }
+                lastProgressSegIdx = -1
+                lastProgressPoint = null
+                lastSnappedPosition = null
+                lastJsProgressPoint = null
                 routeOptions = routes
-                selectedRouteIndex = 0
+                selectedRouteIndex = routes.indexOf(chosen).coerceAtLeast(0)
                 dismissedFasterAltKey = null
                 activeRoutePoints = chosen.points
                 activeTrafficIntervals = chosen.trafficIntervals
@@ -5067,6 +5420,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             host.toast("Only one route available")
             return
         }
+        bikeCardLines.clear()
+        ensureBikeRestrictions(routeOptions.map { it.points })
         val tiers = computeRouteTiers()
         val cards = ArrayList<View>(routeOptions.size + 1)
         cards += ui.vstack(
@@ -5107,6 +5462,17 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
+            val bikeSpans = if (bikeMode()) bikeSpansFor(r.points) else null
+            val bikeLine: TextView? = if (!bikeMode()) null else ui.text("", 11.5f, Palette.MUTED).also {
+                val key = bikeRouteKey(r.points)
+                bikeCardLines[key] = it
+                paintBikeLine(it, key, bikeSpans)
+            }
+            val endBars = fuelPlanFor(r)?.projectedEndBars
+            val fuelLine: TextView? = endBars?.let {
+                val left = if (it <= 0) "reserve" else "$it/5 bars"
+                ui.text("⛽ Ends at $left", 12.5f, RouteFuelPredictor.colorIntForBars(it), Ui.Weight.BOLD)
+            }
             val bar = View(ui.ctx).apply { background = ui.rounded(borderCol, 3) }
             val rowCard = LinearLayout(ui.ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -5115,8 +5481,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 setPadding(ui.dp(10), ui.dp(12), ui.dp(12), ui.dp(12))
                 isClickable = true
                 isFocusable = true
-                addView(bar, LinearLayout.LayoutParams(ui.dp(4), ui.dp(52)).apply { marginEnd = ui.dp(12) })
-                addView(ui.vstack(4, badgeRow, mainLine, roadLine), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(bar, LinearLayout.LayoutParams(ui.dp(4), ui.dp(52 + (if (bikeLine != null) 18 else 0) + (if (fuelLine != null) 18 else 0))).apply { marginEnd = ui.dp(12) })
+                addView(ui.vstack(4, *listOfNotNull(badgeRow, mainLine, roadLine, fuelLine, bikeLine).toTypedArray()), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 setOnClickListener {
                     dlg?.dismiss()
                     previewRouteOption(idx)
@@ -5642,8 +6008,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun clearRoute() {
+        hideBikeBanner()
         searchGen++
         rerouteGen++
+        rerouteInFlight = false
         searchEditingWhileLocked = false
         lastProgressSegIdx = -1
         lastProgressPoint = null
@@ -5707,6 +6075,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         } else {
             0
         }
+        val extraBike = if (bikeBanner.visibility == View.VISIBLE) {
+            (bikeBanner.height.takeIf { it > 0 } ?: ui.dp(48)) + ui.dp(6)
+        } else {
+            0
+        }
         val extraInspect = if (inspectTopCard.visibility == View.VISIBLE) {
             (inspectTopCard.height.takeIf { it > 0 } ?: ui.dp(58)) + ui.dp(6)
         } else {
@@ -5714,13 +6087,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         val targetMargin = if (isNav) {
             val bannerBottom = if (navTopWrap.visibility == View.VISIBLE && navTopWrap.height > 0) {
-                topStack.paddingTop + navTopWrap.height + extraAlt + extraFuel + ui.dp(10)
+                topStack.paddingTop + navTopWrap.height + extraAlt + extraFuel + extraBike + ui.dp(10)
             } else {
-                ui.dp(172) + extraAlt + extraFuel
+                ui.dp(172) + extraAlt + extraFuel + extraBike
             }
-            maxOf(ui.dp(172) + extraAlt + extraFuel, bannerBottom)
+            maxOf(ui.dp(172) + extraAlt + extraFuel + extraBike, bannerBottom)
         } else {
-            ui.dp(84) + extraFuel + extraInspect
+            ui.dp(84) + extraFuel + extraBike + extraInspect
         }
         if (lp.topMargin != targetMargin) {
             lp.topMargin = targetMargin
@@ -6011,6 +6384,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             }
             for (r in listToSave) {
                 val ptsArr = JSONArray()
+                val googleBike = bikeRouteKey(r.points) in googleBikeKeys
                 for (p in r.points) {
                     ptsArr.put(p.latitude).put(p.longitude)
                 }
@@ -6033,6 +6407,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 }
                 routesJson.put(
                     JSONObject()
+                        .put("gb", googleBike)
                         .put("dist", r.distanceMeters)
                         .put("dur", r.durationSeconds)
                         .put("desc", r.description)
@@ -6055,6 +6430,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 .put("locked", routeSelectionLocked)
                 .put("routes", routesJson)
             prefs.activeNavJson = root.toString()
+            if (navActive) prefs.navAliveAtMs = System.currentTimeMillis()
         } catch (_: Exception) {
         }
     }
@@ -6064,6 +6440,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (raw.isBlank()) return
         try {
             val root = JSONObject(raw)
+            // A navigation session the app was not running for a while (crash, phone restart,
+            // trip over) is not resumed: otherwise the old destination and turn-by-turn come
+            // back long after the ride ended.
+            if (root.optBoolean("nav", false) &&
+                System.currentTimeMillis() - prefs.navAliveAtMs > NAV_RESUME_WINDOW_MS
+            ) {
+                AppLog.d("Maps", "Dropping stale saved navigation session")
+                prefs.activeNavJson = ""
+                return
+            }
             val dLat = root.optDouble("dLat", Double.NaN)
             val dLng = root.optDouble("dLng", Double.NaN)
             if (dLat.isNaN() || dLng.isNaN()) return
@@ -6112,6 +6498,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                             )
                         }
                     }
+                    if (r.optBoolean("gb")) googleBikeKeys += bikeRouteKey(pts)
                     parsedRoutes += ComputedRoute(
                         distanceMeters = r.optInt("dist"),
                         durationSeconds = r.optInt("dur"),
@@ -6485,6 +6872,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                             )
                         }
                     }
+                    if (mode == "TWO_WHEELER") googleBikeKeys += bikeRouteKey(pts)
                     out += ComputedRoute(dist, durSec, desc, pts, intervals, parsedSteps)
                 }
                 return out.sortedBy { NearbySearchLogic.routeDirectnessScore(it.durationSeconds, it.distanceMeters) }
@@ -6554,6 +6942,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 let fuelMarkers = [];
                 let lastFuelsData = [];
                 let routeLabelMarkers = [];
+                let bikeMarkers = [];
+                let bikeLines = [];
+                let roadLevelLines = [];
+                let lastBikeSpans = [];
+                let lastRoadLevels = [];
                 let pressTimer = null;
                 let currentTravelMode = ${prefs.travelMode};
                 let lastRelDeg = 0;
@@ -6883,47 +7276,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
                 function fuelPinSvg(bars, kmText, colorHex) {
                   const barLabel = (bars <= 0 ? 'Res' : (bars + '/5'));
-                  const textStr = barLabel + ' · ' + kmText;
-                  let segs = '';
-                  for (let i = 0; i < 5; i++) {
-                    const lit = bars > i;
-                    const sx = 24 + i * 6;
-                    segs += '<rect x="' + sx + '" y="19" width="4.5" height="3" rx="1" fill="' + (lit ? colorHex : '#334155') + '"/>';
-                  }
                   const svg =
-                    '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="31" viewBox="0 0 96 31">' +
-                    '<rect x="1" y="1" width="94" height="24" rx="12" fill="#0F172A" fill-opacity="0.95" stroke="' + colorHex + '" stroke-width="1.8"/>' +
-                    '<path d="M9 17V7.5C9 6.67 9.67 6 10.5 6H15.5C16.33 6 17 6.67 17 7.5V17H9ZM11 8V11.5H15V8H11ZM17 9.5H18.2C18.75 9.5 19.2 9.95 19.2 10.5V14.5C19.2 15.05 19.65 15.5 20.2 15.5C20.75 15.5 21.2 15.05 21.2 14.5V9.8L19.4 8L20.1 7.3L22.2 9.4V14.5C22.2 15.6 21.3 16.5 20.2 16.5C19.1 16.5 18.2 15.6 18.2 14.5V11H17V9.5Z" fill="' + colorHex + '"/>' +
-                    '<text x="58" y="14.5" text-anchor="middle" font-family="sans-serif" font-size="10.2" font-weight="700" fill="#F8FAFC">' + escXml(textStr) + '</text>' +
-                    segs +
-                    '<polygon points="44,25 52,25 48,30" fill="' + colorHex + '"/>' +
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="104" height="54" viewBox="0 0 104 54">' +
+                    '<rect x="2" y="2" width="100" height="42" rx="21" fill="#0F172A" stroke="' + colorHex + '" stroke-width="3.5"/>' +
+                    '<circle cx="23" cy="23" r="17" fill="' + colorHex + '"/>' +
+                    '<path transform="translate(10 11.5) scale(1.7) translate(-1 -3.5)" d="M3 17V7.5C3 6.67 3.67 6 4.5 6H9.5C10.33 6 11 6.67 11 7.5V17H3ZM5 8V11.5H9V8H5ZM11 9.5H12.2C12.75 9.5 13.2 9.95 13.2 10.5V14.5C13.2 15.05 13.65 15.5 14.2 15.5C14.75 15.5 15.2 15.05 15.2 14.5V9.8L13.4 8L14.1 7.3L16.2 9.4V14.5C16.2 15.6 15.3 16.5 14.2 16.5C13.1 16.5 12.2 15.6 12.2 14.5V11H11V9.5Z" fill="#0F172A"/>' +
+                    '<text x="69" y="22" text-anchor="middle" font-family="sans-serif" font-size="18" font-weight="800" fill="#FFFFFF">' + escXml(barLabel) + '</text>' +
+                    '<text x="69" y="37" text-anchor="middle" font-family="sans-serif" font-size="12" font-weight="700" fill="#CBD5E1">' + escXml(kmText) + '</text>' +
+                    '<polygon points="44,44 60,44 52,53" fill="' + colorHex + '"/>' +
                     '</svg>';
                   return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg);
-                }
-
-                function fuelOverlapsRouteLabels(lat, lng) {
-                  if (!map) return false;
-                  const proj = map.getProjection && map.getProjection();
-                  const zoom = map.getZoom ? (map.getZoom() || 12) : 12;
-                  const scale = Math.pow(2, zoom);
-                  const blocked = [];
-                  routeLabelMarkers.forEach(m => { const p = m && m.getPosition && m.getPosition(); if (p) blocked.push({ p: p, hw: 96, hh: 36 }); });
-                  if (destMarker && destMarker.getPosition()) blocked.push({ p: destMarker.getPosition(), hw: 44, hh: 44 });
-                  if (scooterMarker && scooterMarker.getPosition()) blocked.push({ p: scooterMarker.getPosition(), hw: 48, hh: 48 });
-                  if (proj) {
-                    const fp = proj.fromLatLngToPoint(new google.maps.LatLng(lat, lng));
-                    if (fp) {
-                      const fx = fp.x * scale, fy = fp.y * scale;
-                      for (let i = 0; i < blocked.length; i++) {
-                        const bp = proj.fromLatLngToPoint(blocked[i].p);
-                        if (!bp) continue;
-                        if (Math.abs(fx - bp.x * scale) < (48 + blocked[i].hw) && Math.abs(fy - bp.y * scale) < (16 + blocked[i].hh)) {
-                          return true;
-                        }
-                      }
-                    }
-                  }
-                  return false;
                 }
 
                 function renderNonOverlappingFuelMarkers() {
@@ -6931,20 +7293,20 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   fuelMarkers = [];
                   if (!map || !lastFuelsData || lastFuelsData.length === 0) return;
                   lastFuelsData.forEach(f => {
-                    if (fuelOverlapsRouteLabels(f.lat, f.lng)) return;
-                    const m = new google.maps.Marker({
+                    const k = f.alt ? 0.8 : 1;
+                    fuelMarkers.push(new google.maps.Marker({
                       position: { lat: f.lat, lng: f.lng },
                       map: map,
                       title: 'Fuel ' + (f.bars <= 0 ? 'Reserve' : (f.bars + '/5 bars')) + ' at ' + f.km,
-                      zIndex: 30,
+                      zIndex: f.alt ? 30 : 35,
+                      opacity: f.alt ? 0.85 : 1,
                       clickable: false,
                       icon: {
                         url: fuelPinSvg(f.bars, f.km, f.color || '#16A34A'),
-                        scaledSize: new google.maps.Size(96, 31),
-                        anchor: new google.maps.Point(48, 30)
+                        scaledSize: new google.maps.Size(104 * k, 54 * k),
+                        anchor: new google.maps.Point(52 * k, 53 * k)
                       }
-                    });
-                    fuelMarkers.push(m);
+                    }));
                   });
                 }
 
@@ -6962,6 +7324,100 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   trafficLines = [];
                 }
 
+                // Explicit OSM bridge/tunnel tags distinguish elevated and lower road
+                // sections without guessing from a crossing or road curvature.
+                function drawRoadLevelOverlays(points, levels) {
+                  if (!map || !Array.isArray(points) || points.length < 2 || !Array.isArray(levels)) return;
+                  levels.forEach(sp => {
+                    const start = Math.max(0, Number(sp.s) || 0);
+                    const end = Math.min(points.length - 2, Number(sp.e) || 0);
+                    if (end < start) return;
+                    const path = points.slice(start, end + 2);
+                    if (path.length < 2) return;
+                    const bridge = sp.k === 'bridge';
+                    const casing = bridge ? '#263238' : '#CBD5E1';
+                    const core = bridge ? '#455A64' : '#E2E8F0';
+                    const z = bridge ? 16 : 14;
+                    roadLevelLines.push(new google.maps.Polyline({
+                      path: path, geodesic: true, strokeColor: casing,
+                      strokeOpacity: bridge ? 0.96 : 0.92, strokeWeight: 10, map: map, zIndex: z
+                    }));
+                    roadLevelLines.push(new google.maps.Polyline({
+                      path: path, geodesic: true, strokeColor: core,
+                      strokeOpacity: bridge ? 0.92 : 0.78, strokeWeight: 5.8, map: map, zIndex: z + 0.5
+                    }));
+                  });
+                }
+
+                window.setRoadLevels = function(levels) {
+                  lastRoadLevels = Array.isArray(levels) ? levels : [];
+                  if (map && lastRoute && lastRoute.length >= 2) {
+                    drawRouteLines(lastRoute, lastSpans, lastAlts, lastActiveLabel);
+                  }
+                };
+
+                // Stretches where bikes are not allowed (expressways, sea links, no-motorcycle
+                // flyovers): a red dashed overlay on the route plus a "bike not allowed" sign
+                // where each stretch begins.
+                function clearBikeRestrictions() {
+                  bikeMarkers.forEach(m => m.setMap(null));
+                  bikeMarkers = [];
+                  bikeLines.forEach(l => l.setMap(null));
+                  bikeLines = [];
+                }
+
+                function drawBikeRestrictions(points, spans) {
+                  clearBikeRestrictions();
+                  if (!map || !Array.isArray(points) || points.length < 2 || !Array.isArray(spans)) return;
+                  const svg =
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">' +
+                    '<circle cx="32" cy="32" r="29" fill="#FFFFFF" stroke="#D32F2F" stroke-width="6"/>' +
+                    '<g fill="none" stroke="#111827" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">' +
+                    '<circle cx="21" cy="39" r="6"/><circle cx="43" cy="39" r="6"/>' +
+                    '<path d="M21 39 L28 29 H36 L43 39 M30 29 L33 39 H21 M36 29 L40 23 H45"/></g>' +
+                    '<line x1="15" y1="49" x2="49" y2="15" stroke="#D32F2F" stroke-width="6" stroke-linecap="round"/>' +
+                    '</svg>';
+                  const iconUrl = 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg);
+                  spans.forEach((sp, idx) => {
+                    const start = Math.max(0, Number(sp.s) || 0);
+                    const end = Math.min(points.length - 2, Number(sp.e) || 0);
+                    if (end < start) return;
+                    const path = points.slice(start, end + 2);
+                    if (path.length < 2) return;
+                    bikeLines.push(new google.maps.Polyline({
+                      path: path, geodesic: true, strokeColor: '#D32F2F', strokeOpacity: 0.38,
+                      strokeWeight: 12, map: map, zIndex: 17, clickable: false
+                    }));
+                    bikeLines.push(new google.maps.Polyline({
+                      path: path, geodesic: true, strokeOpacity: 0, map: map, zIndex: 17.5, clickable: false,
+                      icons: [{
+                        icon: { path: 'M 0,-1 0,1', strokeOpacity: 1, strokeColor: '#B71C1C', strokeWeight: 4, scale: 3 },
+                        offset: '0', repeat: '14px'
+                      }]
+                    }));
+                    const what = sp.k === 'bridge' ? 'Flyover/bridge' : (sp.k === 'expressway' ? 'Expressway/highway' : 'Road');
+                    bikeMarkers.push(new google.maps.Marker({
+                      position: points[start],
+                      map: map,
+                      clickable: false,
+                      zIndex: 40 + idx,
+                      title: (sp.c ? 'Bikes not allowed: ' : 'Bikes may not be allowed: ') + what + (sp.n ? (' (' + sp.n + ')') : ''),
+                      icon: {
+                        url: iconUrl,
+                        scaledSize: new google.maps.Size(40, 40),
+                        anchor: new google.maps.Point(20, 20)
+                      }
+                    }));
+                  });
+                }
+
+                window.setBikeRestrictions = function(spans) {
+                  lastBikeSpans = Array.isArray(spans) ? spans : [];
+                  if (map && lastRoute && lastRoute.length >= 2) {
+                    drawBikeRestrictions(lastRoute, lastBikeSpans);
+                  }
+                };
+
                 function clearRouteLinesOnly() {
                   clearActiveLinesOnly();
                   altLines.forEach(l => l.setMap(null));
@@ -6971,6 +7427,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   lastFuelsData = [];
                   routeLabelMarkers.forEach(m => m.setMap(null));
                   routeLabelMarkers = [];
+                  clearBikeRestrictions();
+                  roadLevelLines.forEach(l => l.setMap(null));
+                  roadLevelLines = [];
                 }
 
                 function escXml(s) {
@@ -7124,6 +7583,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     });
                   }
                   drawActiveLinesOnly(points, spans);
+                  drawRoadLevelOverlays(points, lastRoadLevels);
+                  drawBikeRestrictions(points, lastBikeSpans);
                   if (activeLabel && activeLabel.l1 && activeLabel.lat != null && activeLabel.lng != null) {
                     addRouteBubble(activeLabel.lat, activeLabel.lng, activeLabel.l1, activeLabel.l2, true, -1, activeLabel.tier);
                   }
@@ -7259,6 +7720,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   lastSpans = spans || [];
                   lastAlts = alts || [];
                   lastActiveLabel = activeLabel || null;
+                  lastBikeSpans = [];
                   drawRouteLines(points, lastSpans, lastAlts, lastActiveLabel);
                   window.setFuelMarkers(fuels || []);
                   if (fitCamera !== false) {
@@ -7275,6 +7737,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   lastSpans = [];
                   lastAlts = [];
                   lastActiveLabel = null;
+                  lastBikeSpans = [];
+                  lastRoadLevels = [];
                   progressSegIdx = -1;
                   progressPt = null;
                   clearRouteLinesOnly();
@@ -7285,6 +7749,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   lastSpans = [];
                   lastAlts = [];
                   lastActiveLabel = null;
+                  lastBikeSpans = [];
+                  lastRoadLevels = [];
                   progressSegIdx = -1;
                   progressPt = null;
                   if (destMarker) { destMarker.setMap(null); destMarker = null; }
@@ -7590,6 +8056,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     companion object {
+        /** A saved navigation session older than this (since the app last ran it) is dropped, not resumed. */
+        private const val NAV_RESUME_WINDOW_MS = 15 * 60_000L
+
         internal fun formatDist(m: Double): String =
             if (m < 1000) "${(m / 10).toInt() * 10} m" else String.format(Locale.US, "%.1f km", m / 1000.0)
 
@@ -7619,6 +8088,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         internal fun voiceModeShortIcon(mode: Int): String = when (mode) {
             Prefs.VOICE_MUTE -> "🔇"
             Prefs.VOICE_ALERTS -> "🔔"
+            Prefs.VOICE_CONCISE -> "✂"
             else -> "🔊"
         }
 

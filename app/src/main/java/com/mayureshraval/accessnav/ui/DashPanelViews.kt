@@ -337,47 +337,87 @@ class TurnRingView(ctx: Context) : View(ctx) {
         canvas.restore()
     }
 
+    /**
+     * Roundabout drawn the way Google Maps does it: the whole ring faint, the
+     * road in along the bottom, the arc actually travelled round the ring in
+     * full colour, then a filled arrow leaving the ring at the exit.
+     *
+     * [TurnArt.Art.roundaboutExitDeg] is the angle travelled round the ring
+     * from the entry (6 o'clock), clockwise on left-hand-traffic roads.
+     * Without an exit angle the ring is drawn with just a direction-of-travel
+     * arrowhead, as Maps does when it has no exit to show.
+     */
     private fun drawRoundabout(canvas: Canvas, cx: Float, cy: Float, half: Float, a: TurnArt.Art) {
-        val ringR = half * 0.40f
-        val strokeW = maxOf(context.dpf(2.2f), half * 0.14f)
-        val basePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val u = half * 1.12f
+        val strokeW = maxOf(context.dpf(2.6f), u * 0.15f)
+        val faint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = strokeW
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
-            color = withAlpha(Palette.TEXT, 0.30f)
+            color = withAlpha(Palette.TEXT, 0.28f)
         }
-        val activePaint = Paint(basePaint).apply { color = Palette.TEXT }
-        if (a.roundaboutEnterOnly) {
-            // Access LCD Icon 45: circular 3-arrow clockwise roundabout ring.
-            val enterR = half * 0.62f
-            val box = RectF(cx - enterR, cy - enterR, cx + enterR, cy + enterR)
-            val headLen = half * 0.26f
-            for (startDeg in listOf(-80f, 40f, 160f)) {
-                canvas.drawArc(box, startDeg, 78f, false, activePaint)
-                val endRad = Math.toRadians((startDeg + 78f).toDouble())
-                val ax = cx + enterR * Math.cos(endRad).toFloat()
-                val ay = cy + enterR * Math.sin(endRad).toFloat()
-                drawArrowHead(canvas, ax, ay, endRad + Math.PI / 2.0, headLen, activePaint)
-            }
+        val bold = Paint(faint).apply { color = Palette.TEXT }
+        val solid = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL_AND_STROKE
+            strokeWidth = strokeW * 0.3f
+            strokeJoin = Paint.Join.ROUND
+            color = Palette.TEXT
+        }
+
+        val ringR = u * 0.44f
+        val rcx = cx
+        val rcy = cy - u * 0.18f
+        val ringBox = RectF(rcx - ringR, rcy - ringR, rcx + ringR, rcy + ringR)
+        val headLen = u * 0.36f
+        val headW = u * 0.40f
+
+        canvas.drawOval(ringBox, faint)
+        // Road in from the bottom, meeting the ring at 6 o'clock.
+        canvas.drawLine(cx, cy + u * 0.95f, cx, rcy + ringR, bold)
+
+        val exitDeg = a.roundaboutExitDeg
+        if (exitDeg == null) {
+            // Exit unknown: most of the ring plus an arrowhead showing which way traffic circulates.
+            val sweep = if (a.roundaboutClockwise) 225f else -225f
+            canvas.drawArc(ringBox, 90f, sweep, false, bold)
+            val phi = Math.toRadians((90f + sweep).toDouble())
+            val tangent = phi + if (a.roundaboutClockwise) Math.PI / 2 else -Math.PI / 2
+            val tx = rcx + ringR * Math.cos(phi).toFloat() + headLen * 0.55f * Math.cos(tangent).toFloat()
+            val ty = rcy + ringR * Math.sin(phi).toFloat() + headLen * 0.55f * Math.sin(tangent).toFloat()
+            fillArrowHead(canvas, tx, ty, tangent, headLen, headW, solid)
             return
         }
-        val circleBox = RectF(cx - ringR, cy - ringR, cx + ringR, cy + ringR)
-        canvas.drawOval(circleBox, basePaint)
-        // Entry stem from bottom (6 o'clock).
-        canvas.drawLine(cx, cy + half, cx, cy + ringR, activePaint)
-        val deg = a.roundaboutExitDeg ?: 180f
-        val sweep = if (a.roundaboutClockwise) deg else -deg
-        canvas.drawArc(circleBox, 90f, sweep, false, activePaint)
-        val exitRad = Math.toRadians((90f + sweep).toDouble())
-        val cos = Math.cos(exitRad).toFloat()
-        val sin = Math.sin(exitRad).toFloat()
-        val sx = cx + ringR * cos
-        val sy = cy + ringR * sin
-        val ex = cx + half * cos
-        val ey = cy + half * sin
-        canvas.drawLine(sx, sy, ex, ey, activePaint)
-        drawArrowHead(canvas, ex, ey, exitRad, half * 0.28f, activePaint)
+
+        // Keep the exit arrow clear of the entry road for U-turn style exits.
+        val mag = exitDeg.coerceIn(40f, 320f)
+        val sweep = if (a.roundaboutClockwise) mag else -mag
+        canvas.drawArc(ringBox, 90f, sweep, false, bold)
+        val phi = Math.toRadians((90f + sweep).toDouble())
+        val cosP = Math.cos(phi).toFloat()
+        val sinP = Math.sin(phi).toFloat()
+        val tipR = ringR + u * 0.50f
+        val baseR = tipR - headLen * 0.8f
+        canvas.drawLine(rcx + ringR * cosP, rcy + ringR * sinP, rcx + baseR * cosP, rcy + baseR * sinP, bold)
+        fillArrowHead(canvas, rcx + tipR * cosP, rcy + tipR * sinP, phi, headLen, headW, solid)
+    }
+
+    private val headPath = Path()
+
+    /** Filled triangle with its point at ([tipX], [tipY]) facing [angleRad]. */
+    private fun fillArrowHead(canvas: Canvas, tipX: Float, tipY: Float, angleRad: Double, len: Float, wid: Float, paint: Paint) {
+        val dx = Math.cos(angleRad).toFloat()
+        val dy = Math.sin(angleRad).toFloat()
+        val bx = tipX - len * dx
+        val by = tipY - len * dy
+        val px = -dy * wid / 2f
+        val py = dx * wid / 2f
+        headPath.reset()
+        headPath.moveTo(tipX, tipY)
+        headPath.lineTo(bx + px, by + py)
+        headPath.lineTo(bx - px, by - py)
+        headPath.close()
+        canvas.drawPath(headPath, paint)
     }
 }
 

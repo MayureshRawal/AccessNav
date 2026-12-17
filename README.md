@@ -22,6 +22,7 @@ Instead of forcing you to use Suzuki's Mappls app, **SuperAccess** connects dire
 | Feature | What it means for your ride |
 |---|---|
 | 🗺️ **Google Maps on Your Dash** | Use the normal Google Maps app you already know. Your scooter's LCD shows the next turn arrow, distance to the turn, total distance left, and ETA — with live traffic and automatic re-routing. |
+| 🚫 **Bike-Restricted Road Warnings** | Flags expressways, sea links and no-motorcycle flyovers on your route (from OpenStreetMap; routes from Google's two-wheeler mode are trusted and not re-checked). Route cards and the map show a "bike not allowed" sign, and navigation warns you by voice and banner 600 m before so you can avoid a fine. Map data can be incomplete, so always obey road signs. |
 | 🛡️ **SMS & OTP Hard-Blocked** | Bank SMS, OTP codes, and messaging apps (except WhatsApp) are **ignored in code before the notification text is even read**. Your OTPs never touch the app. |
 | 📞 **Calls & WhatsApp Alerts** | See who is calling or messaging on WhatsApp without pulling out your phone. Optionally auto-decline unknown callers or send a *"Riding, will call back"* WhatsApp reply. |
 | 📓 **Automatic Ride Diary** | Records every trip using your scooter's own Trip A / ODO meter, speeds, riding vs. stopped time, GPS route map, and **parked spot** (with walking directions back). Quick chai breaks don't split a ride in two. |
