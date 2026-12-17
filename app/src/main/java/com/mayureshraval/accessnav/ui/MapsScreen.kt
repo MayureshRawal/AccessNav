@@ -7322,7 +7322,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     // A route checkpoint is unique by remaining bars and route km.
                     // Keep its Marker instance alive; update it in place instead of
                     // clearing/recreating every pin on each sensor or camera update.
-                    const key = String(f.bars) + ':' + String(Math.round(Number(f.kmValue != null ? f.kmValue : parseFloat(f.km) || 0) * 10));
+                    const key = String(f.bars); // one checkpoint per fuel-bar transition
                     wanted.add(key);
                     const position = { lat: Number(f.lat), lng: Number(f.lng) };
                     const iconUrl = fuelPinSvg(f.bars, f.km, f.color || '#16A34A');
