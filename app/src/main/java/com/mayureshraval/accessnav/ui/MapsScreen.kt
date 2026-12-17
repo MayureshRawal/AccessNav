@@ -7127,8 +7127,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 function drawRoundaboutMarkers(roundabouts) {
                   roundaboutMarkers.forEach(m => m.setMap(null));
                   roundaboutMarkers = [];
-                  roadLevelLines.forEach(l => l.setMap(null));
-                  roadLevelLines = [];
                   if (!map || !Array.isArray(roundabouts)) return;
                   roundabouts.forEach((r, idx) => {
                     if (!r || !Number.isFinite(r.lat) || !Number.isFinite(r.lng)) return;
@@ -7166,6 +7164,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   routeLabelMarkers = [];
                   roundaboutMarkers.forEach(m => m.setMap(null));
                   roundaboutMarkers = [];
+                  roadLevelLines.forEach(l => l.setMap(null));
+                  roadLevelLines = [];
                 }
 
                 function escXml(s) {
