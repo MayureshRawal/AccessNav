@@ -582,7 +582,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                         }, fill = true) {
                             prefs.navVoiceLocale = when (it) { 1 -> "en-GB"; 2 -> "en-US"; else -> "en-IN" }
                         }),
-                    ui.switchRow("In-App Music Controls", "Show track info and play/pause/skip bar on Maps & Ride tabs", prefs.showMusicBar) {
+                    ui.switchRow("Natural Speech Voice", "Prefer the highest-quality voice installed by your phone; online voices may use data", prefs.navNaturalVoice) {\n                        prefs.navNaturalVoice = it\n                    },\n                    ui.switchRow("Hindi Place Names", "Speak Indian place names in Hindi when a Hindi voice is installed; turn instructions stay in English", prefs.navHindiPlaceNames) {\n                        prefs.navHindiPlaceNames = it\n                    },\n                    ui.switchRow("In-App Music Controls", "Show track info and play/pause/skip bar on Maps & Ride tabs", prefs.showMusicBar) {
                         prefs.showMusicBar = it
                     },
                     ui.switchRow("Ask Destination On Google Maps Nav", "When you start navigation in Google Maps, offer to pick the same destination here so the route line can be drawn", prefs.askDestinationOnGmapsNav) {
