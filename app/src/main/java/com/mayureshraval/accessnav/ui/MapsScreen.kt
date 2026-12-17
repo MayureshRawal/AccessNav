@@ -7764,42 +7764,61 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   return Math.hypot(dx, dy);
                 }
 
-                function drawDistinctRouteSegments(routePoints, otherRoutes, color, zIndex) {
-                  if (!routePoints || routePoints.length < 2 || !otherRoutes || !otherRoutes.length) return;
-                  let segment = [];
-                  const flush = () => {
-                    if (segment.length >= 2) {
-                      const line = new google.maps.Polyline({
-                        path: segment, geodesic: true, strokeColor: color,
-                        strokeOpacity: 1, strokeWeight: 6.4, map: map, zIndex: zIndex
-                      });
-                      altLines.push(line);
-                    }
-                    segment = [];
-                  };
-                  for (let i = 0; i < routePoints.length - 1; i++) {
-                    const a = routePoints[i], b = routePoints[i + 1];
-                    const mid = { lat: (a.lat + b.lat) / 2, lng: (a.lng + b.lng) / 2 };
-                    const distinct = otherRoutes.every(other =>
-                      !other || other.length < 2 ||
-                      other.reduce((best, p) => Math.min(best, routePointDistanceMeters(mid, p)), Infinity) > 65
-                    );
-                    if (distinct) {
-                      if (!segment.length) segment.push(a);
-                      segment.push(b);
-                    } else flush();
+                function nearestDistanceToRoute(point, route) {
+                  if (!route || route.length < 2) return Infinity;
+                  let best = Infinity;
+                  for (let i = 0; i < route.length; i++) {
+                    const d = routePointDistanceMeters(point, route[i]);
+                    if (d < best) best = d;
                   }
-                  flush();
+                  return best;
+                }
+
+                // Return the beginning of the first sustained fork, never a point
+                // that is still sitting on top of another candidate route.
+                function firstClearDivergence(routePoints, otherRoutes) {
+                  if (!routePoints || routePoints.length < 2 || !otherRoutes.length) return null;
+                  const thresholdM = 60;
+                  const sustainedM = 160;
+                  let firstIndex = -1, sustained = 0;
+                  for (let i = 0; i < routePoints.length; i++) {
+                    const p = routePoints[i];
+                    const clear = otherRoutes.every(other => nearestDistanceToRoute(p, other) > thresholdM);
+                    if (!clear) {
+                      firstIndex = -1;
+                      sustained = 0;
+                      continue;
+                    }
+                    if (firstIndex < 0) firstIndex = i;
+                    if (i > firstIndex) sustained += routePointDistanceMeters(routePoints[i - 1], p);
+                    if (sustained >= sustainedM) return routePoints[firstIndex];
+                  }
+                  return null;
+                }
+
+                function addRouteTapTarget(routePoints, routeIdx) {
+                  if (!map || !routePoints || routePoints.length < 2) return;
+                  const hitTarget = new google.maps.Polyline({
+                    path: routePoints, geodesic: true, strokeColor: '#FFFFFF',
+                    strokeOpacity: 0.01, strokeWeight: 26, map: map,
+                    zIndex: 32, clickable: true
+                  });
+                  hitTarget.addListener('click', () => AccessBridge.onSelectAltRoute(routeIdx));
+                  altLines.push(hitTarget);
                 }
 
                 function drawRouteLines(points, spans, alts, activeLabel) {
                   clearRouteLinesOnly();
                   if (!map || !points || points.length < 2) return;
-                  const all = [{ idx: activeLabel && activeLabel.number ? activeLabel.number - 1 : 0, pts: points }]
-                    .concat((alts || []).filter(a => a && a.pts && a.pts.length >= 2));
-                  const colorFor = idx => idx === 0 ? '#2563EB' : (idx === 1 ? '#16A34A' : '#EAB308');
                   const activeIndex = activeLabel && activeLabel.number ? activeLabel.number - 1 : 0;
-                  const alternatives = all.filter(r => r.pts !== points);
+                  const all = [{ idx: activeIndex, pts: points }]
+                    .concat((alts || []).filter(a => a && a.pts && a.pts.length >= 2)
+                      .map(a => ({ idx: a.idx, pts: a.pts })));
+
+                  // Keep the normal neutral route styling. Add a wide, transparent
+                  // hit target so the complete route—not just its fork marker—is tappable.
+                  all.forEach(route => addRouteTapTarget(route.pts, route.idx));
+
                   if (alts && alts.length > 0) {
                     alts.forEach(alt => {
                       if (!alt || !alt.pts || alt.pts.length < 2) return;
@@ -7813,13 +7832,19 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       altCasing.addListener('click', handler);
                       altCore.addListener('click', handler);
                       altLines.push(altCasing, altCore);
-                      drawDistinctRouteSegments(alt.pts, all.filter(r => r.pts !== alt.pts).map(r => r.pts), colorFor(alt.idx), 14 + alt.idx);
                     });
                   }
                   drawActiveLinesOnly(points, spans);
-                  if (alternatives.length) {
-                    drawDistinctRouteSegments(points, alternatives.map(r => r.pts), colorFor(activeIndex), 16 + activeIndex);
-                  }
+
+                  // One numbered marker per route, at its first sustained and
+                  // geographically clear divergence from every other candidate.
+                  all.forEach(route => {
+                    const others = all.filter(other => other.idx !== route.idx).map(other => other.pts);
+                    const fork = firstClearDivergence(route.pts, others);
+                    if (fork) addRouteBubble(fork.lat, fork.lng, route.idx + 1,
+                      route.idx === activeIndex, route.idx, null, route.pts);
+                  });
+
                   drawRoadLevelOverlays(points, lastRoadLevels);
                   drawBikeRestrictions(points, lastBikeSpans);
                 }
