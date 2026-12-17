@@ -131,10 +131,14 @@ object RouteFuelPredictor {
         fun kmPerScaledBar(b: Int): Double = FuelBook.kmForBar(effState, b, spec, barScaleKmpl, maxBars)
 
         val curBarFullKm = kmPerScaledBar(liveBars)
+        // If the start of the current bar was not observed, its consumed fraction is
+        // unknown. Assuming 50% used creates a false-precision checkpoint (e.g. ~21 km
+        // into a 43 km bar). Start from a full modelled bar and keep startBarsEstimated
+        // true until a clean live transition teaches the actual segment length.
         val curUsedKm = if (effState.segClean && effState.segBar == liveBars) {
             (odoKm - effState.segStartKm).coerceAtLeast(0).toDouble().coerceAtMost(curBarFullKm * 0.9)
         } else {
-            curBarFullKm * 0.5
+            0.0
         }
         val remInCurrentBarKm = (curBarFullKm - curUsedKm).coerceAtLeast(curBarFullKm * 0.1)
 
