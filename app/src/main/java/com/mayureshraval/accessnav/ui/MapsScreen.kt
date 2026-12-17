@@ -5196,6 +5196,21 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             host.toast("Allow Location to start live turn-by-turn navigation")
             return
         }
+        // Starting navigation commits the route currently being previewed and
+        // removes the alternatives from the live navigation map.
+        previewRouteIndex = null
+        routeSelectionLocked = true
+        if (activeRoutePoints.size >= 2) {
+            pushRouteToJs(
+                points = activeRoutePoints,
+                dest = destPos!!,
+                label = destLabel ?: "Destination",
+                fitCamera = false,
+                trafficIntervals = activeTrafficIntervals,
+                alts = emptyList(),
+                chosenIndex = selectedRouteIndex,
+            )
+        }
         hideSuggestions()
         hideKeyboard()
         exitPinDropMode()
@@ -5467,28 +5482,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun previewRouteOption(idx: Int) {
-        val chosen = routeOptions.getOrNull(idx) ?: return
-        val dest = destPos ?: return
-        if (idx == selectedRouteIndex) {
-            host.toast("This route is already selected")
-            return
-        }
+        if (idx !in routeOptions.indices) return
+        if (idx == selectedRouteIndex) return
+        // A map tap is a preview action: switch the highlighted/active candidate
+        // immediately and zoom to its complete bounds. The rider can still choose
+        // another route until Start Nav is pressed.
         previewRouteIndex = idx
-        pushRouteToJs(chosen.points, dest, destLabel ?: "Destination", fitCamera = false,
-            trafficIntervals = chosen.trafficIntervals, alts = routeOptions, chosenIndex = idx)
-        val road = chosen.description.ifBlank { "Route ${idx + 1}" }
-        AlertDialog.Builder(host, host.dialogTheme)
-            .setTitle("Route preview")
-            .setMessage("Previewing $road (${formatDist(chosen.distanceMeters.toDouble())}). Confirm to switch and lock this route.")
-            .setNegativeButton("Keep current route") { _, _ -> restoreActiveRoutePreview() }
-            .setPositiveButton("Confirm route") { _, _ ->
-                routeSelectionLocked = true
-                selectRouteOption(idx)
-                previewRouteIndex = null
-                host.toast("Route locked: $road")
-            }
-            .setOnCancelListener { restoreActiveRoutePreview() }
-            .show()
+        selectRouteOption(idx)
+        previewRouteIndex = idx
     }
 
     private fun computeRouteTiers(): List<RouteTrafficLogic.RouteTier> {
