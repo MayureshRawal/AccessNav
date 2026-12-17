@@ -439,6 +439,11 @@ class MainActivity : Activity() {
         current = next
         content.removeAllViews()
         content.addView(next.view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        if (prefs.theme == Prefs.THEME_MANGA) {
+            val effect = MangaTransitionView(this).apply { isClickable = false; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+            content.addView(effect, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            effect.start()
+        }
         if (resumed) next.onShow()
     }
 
