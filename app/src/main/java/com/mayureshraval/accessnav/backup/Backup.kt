@@ -19,8 +19,13 @@ import java.util.zip.ZipOutputStream
  * (trips, routes, fuel, maintenance, avatar) and its settings.
  *
  * manifest.json  what's inside and when it was made
- * prefs.json     settings, with their types
+ * prefs.json     settings, with their types (including Maps API keys)
+ * searches.json  recent destinations and favourites
  * files/...      the app's private files
+
+ * NOTE: API keys are intentionally included in plain text inside this ZIP at
+ * the owner's request. Treat the archive like a password: anyone with the
+ * file can read and use its Maps credentials.
  */
 object Backup {
 
@@ -35,8 +40,7 @@ object Backup {
     /** Settings that belong to this install only, so a restore leaves them alone. */
     private val LOCAL_KEYS = setOf(
         Prefs.K_BACKUP_URI, Prefs.K_BACKUP_FOLDER, Prefs.K_BACKUP_LAST, Prefs.K_BACKUP_LAST_SIZE, Prefs.K_BACKUP_AFTER_TRIP,
-        "active_trip", Prefs.K_CONTACTS_DENIALS, Prefs.K_MAPS_API_KEY,
-        Prefs.K_MAPS_API_KEYS, Prefs.K_MAPS_API_KEY_INDEX, Prefs.K_MAPS_KEY_EXHAUSTED,
+        "active_trip", Prefs.K_CONTACTS_DENIALS,
     )
 
     private val lock = Any()
