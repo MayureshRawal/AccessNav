@@ -20,6 +20,9 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.net.Uri
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
@@ -42,6 +45,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.RenderProcessGoneDetail
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -140,6 +144,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var currentGpsBearing: Float? = null
     private var currentSpeedKmh = 0
     private var rerouteGen = 0
+    private var rerouteInFlight = false
     private var destPos: GeoPoint? = null
     private var destLabel: String? = null
     private var destPlaceId: String? = null
@@ -236,6 +241,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var calDialog: AlertDialog? = null
     private var calStatusView: TextView? = null
     private var calFigView: Figure8CalibrationView? = null
+    private var calibrationCompletionArmed = false
+    private var calibrationFeedbackSent = false
     private val suggestCache = object : LinkedHashMap<String, List<SearchSuggestion>>(40, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<SearchSuggestion>>?): Boolean = size > 36
     }
@@ -1979,6 +1986,32 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     if (u.startsWith("https://localhost")) return false
                     return true
                 }
+
+                override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                    AppLog.d("Maps", "3D map renderer exited; crashed=${detail?.didCrash()}")
+                    host.runOnUiThread {
+                        if (webView === view) {
+                            api3dContainer.removeView(view)
+                            runCatching { view?.destroy() }
+                            webView = null
+                            mapReady = false
+                            if (screenVisible && mode == Mode.API_3D && hasApiKey) {
+                                routeStatusNote = "3D map restarting…"
+                                refresh3dHud()
+                                uiHandler.postDelayed({
+                                    if (screenVisible && mode == Mode.API_3D && webView == null) {
+                                        ensureWebMapCreated()
+                                        resume3dMap()
+                                    }
+                                }, 700L)
+                            } else {
+                                routeStatusNote = "3D map paused after renderer restart"
+                                refresh3dHud()
+                            }
+                        }
+                    }
+                    return true
+                }
             }
         }
         webView = wv
@@ -2473,12 +2506,33 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val magStr = lastMagUt?.let { "${it.toInt()} µT" } ?: "-- µT"
         stView.text = "Accuracy: $accText\nOrientation: $mountMode\nField: $magStr · Offset: ${compassBiasDeg.toInt()}°"
         stView.setTextColor(if (compassAccuracy >= SensorManager.SENSOR_STATUS_ACCURACY_HIGH) 0xFF4ADE80.toInt() else Palette.WARN)
-        calFigView?.setCalibrated(compassAccuracy >= SensorManager.SENSOR_STATUS_ACCURACY_HIGH && !low)
+        val calibrated = compassAccuracy >= SensorManager.SENSOR_STATUS_ACCURACY_HIGH && !low
+        calFigView?.setCalibrated(calibrated)
+        if (calibrationCompletionArmed && !calibrationFeedbackSent && calibrated && calDialog?.isShowing == true) {
+            calibrationFeedbackSent = true
+            calibrationCompletionArmed = false
+            stView.text = "Compass calibrated ✓\nOrientation: $mountMode\nField: $magStr · Offset: ${compassBiasDeg.toInt()}°"
+            vibrateCalibrationComplete()
+        }
+    }
+
+    private fun vibrateCalibrationComplete() {
+        runCatching {
+            val vibrator = host.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createOneShot(120L, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(120L)
+            }
+        }.onFailure { AppLog.d("Maps", "Calibration haptic unavailable: ${it.message}") }
     }
 
     private fun showCompassCalibrationDialog() {
         if (calDialog?.isShowing == true) return
         val figView = Figure8CalibrationView(ui.ctx, ui::dp)
+        calibrationCompletionArmed = OrientationMath.needsFigure8Calibration(compassAccuracy, lastMagUt)
+        calibrationFeedbackSent = false
         val statusText = ui.text("", 12.5f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM).apply {
             gravity = Gravity.CENTER
         }
@@ -2512,6 +2566,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 calDialog = null
                 calStatusView = null
                 calFigView = null
+                calibrationCompletionArmed = false
             }
             .show()
         refreshCompassCalUi()
