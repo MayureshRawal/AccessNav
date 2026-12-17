@@ -268,9 +268,21 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
         val km = TripFormat.distance(t.distanceKm)
         distance.text = km
         distance.post { paintDistance() }
-        placesRow.visibility = if (t.startPlace != null || t.endPlace != null) View.VISIBLE else View.GONE
-        from.text = t.startPlace ?: "Unknown"
-        to.text = t.endPlace ?: "Unknown"
+        val sp = t.startPlace
+        val ep = t.endPlace
+        when {
+            sp != null && ep != null && sp == ep -> {
+                placesRow.visibility = View.VISIBLE
+                from.text = sp
+                to.text = "Round trip"
+            }
+            sp != null || ep != null -> {
+                placesRow.visibility = View.VISIBLE
+                from.text = sp ?: "Unknown"
+                to.text = ep ?: "Unknown"
+            }
+            else -> placesRow.visibility = View.GONE
+        }
 
         grid.removeAllViews()
         val cells = listOf(

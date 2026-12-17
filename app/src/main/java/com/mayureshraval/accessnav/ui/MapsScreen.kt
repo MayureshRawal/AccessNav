@@ -144,6 +144,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val bikeFetchInFlight = HashSet<String>()
     private val bikeWarnTracker = BikeRestrictions.Tracker()
     private var bikeWarnRouteKey = ""
+    /** Open "Choose Route" sheet so bike-check results can refresh it live. */
+    private var routeOptionsDialog: android.app.Dialog? = null
     private var bikeNavPoints: Pair<String, List<BikeRestrictions.Point>>? = null
     private var apiUseCountedForWebView = false
 
@@ -2346,7 +2348,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         ensureBikeRestrictions(listOf(points) + alts.map { it.points })
     }
 
-    /** Looks up restrictions for each route once, off the UI thread, active route first. */
+    /** Looks up restrictions for each route once, off the UI thread, in parallel (active first). */
     private fun ensureBikeRestrictions(routes: List<List<GeoPoint>>) {
         if (!bikeMode()) return
         val todo = routes
@@ -2355,9 +2357,17 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             .distinctBy { it.first }
             .filter { (key, _) -> key !in bikeSpanCache && key !in bikeFetchInFlight }
         if (todo.isEmpty()) return
-        todo.forEach { bikeFetchInFlight += it.first }
-        Thread {
-            todo.forEach { (key, pts) ->
+        // Prefer the currently selected / active route so its card updates first.
+        val ordered = todo.sortedBy { (key, _) ->
+            when {
+                key == bikeRouteKey(activeRoutePoints) -> 0
+                else -> 1
+            }
+        }
+        ordered.forEach { bikeFetchInFlight += it.first }
+        // One thread per route so Overpass lookups run in parallel instead of blocking each other.
+        ordered.forEach { (key, pts) ->
+            Thread {
                 val spans = BikeRestrictions.fetch(pts.map { BikeRestrictions.Point(it.latitude, it.longitude) })
                 host.runOnUiThread {
                     bikeFetchInFlight.remove(key)
@@ -2367,18 +2377,25 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                         onBikeSpansReady(key, spans)
                     }
                 }
-            }
-        }.start()
+            }.start()
+        }
     }
 
     private fun onBikeSpansReady(key: String, spans: List<BikeRestrictions.Span>) {
+        // Refresh the open Choose Route sheet so every card leaves "Checking…" as soon as its result lands.
+        if (routeOptionsDialog?.isShowing == true) {
+            refreshRouteOptionsDialog()
+        }
         if (key != bikeRouteKey(activeRoutePoints)) return
         jsEval("setBikeRestrictions(${bikeSpansJson(spans)});")
         if (spans.isEmpty() || navActive || externalNavSnap != null) return
-        // Route preview: tell the rider before they start, and point to a clean alternative if there is one.
-        val label = BikeRestrictions.routeLabel(spans) ?: return
+        // On Google TWO_WHEELER routes, prefer confirmed OSM tags; inferred expressways are noisy.
+        val forBanner = if (bikeMode()) spans.filter { it.confirmed }.ifEmpty { spans } else spans
+        val label = BikeRestrictions.routeLabel(forBanner) ?: return
         val cleanAlt = routeOptions.withIndex().any { (i, r) ->
-            i != selectedRouteIndex && bikeSpansFor(r.points)?.isEmpty() == true
+            i != selectedRouteIndex && bikeSpansFor(r.points)?.let { s ->
+                s.none { it.confirmed } || s.isEmpty()
+            } == true
         }
         val tail = if (cleanAlt) " Another route avoids it." else if (routeOptions.size > 1) " Check the other routes." else ""
         showBikeBanner("$label.$tail", autoHideMs = 0L)
@@ -5366,6 +5383,22 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             return
         }
         ensureBikeRestrictions(routeOptions.map { it.points })
+        routeOptionsDialog?.dismiss()
+        routeOptionsDialog = buildRouteOptionsDialog()
+        routeOptionsDialog?.show()
+    }
+
+    /** Rebuilds the open sheet when a bike-restriction lookup finishes. */
+    private fun refreshRouteOptionsDialog() {
+        val open = routeOptionsDialog
+        if (open == null || !open.isShowing) return
+        val rebuilt = buildRouteOptionsDialog()
+        open.dismiss()
+        routeOptionsDialog = rebuilt
+        rebuilt.show()
+    }
+
+    private fun buildRouteOptionsDialog(): android.app.Dialog {
         val tiers = computeRouteTiers()
         val cards = ArrayList<View>(routeOptions.size + 1)
         cards += ui.vstack(
@@ -5407,14 +5440,26 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 ellipsize = TextUtils.TruncateAt.END
             }
             val bikeSpans = if (bikeMode()) bikeSpansFor(r.points) else null
+            // For TWO_WHEELER routes Google already avoids most bans; only strong (confirmed) OSM tags get the red warning.
             val bikeLine: TextView? = when {
                 !bikeMode() -> null
                 bikeSpans == null -> ui.text("Checking bike rules…", 11.5f, Palette.MUTED)
                 bikeSpans.isEmpty() -> ui.text("✓ No bike restrictions in map data", 11.5f, 0xFF4ADE80.toInt(), Ui.Weight.BOLD)
-                else -> ui.text(
-                    "\uD83D\uDEAB\uD83C\uDFCD ${BikeRestrictions.routeLabel(bikeSpans)}",
-                    11.5f, 0xFFF87171.toInt(), Ui.Weight.BOLD,
-                )
+                else -> {
+                    val confirmed = bikeSpans.filter { it.confirmed }
+                    if (confirmed.isNotEmpty()) {
+                        ui.text(
+                            "\uD83D\uDEAB\uD83C\uDFCD ${BikeRestrictions.routeLabel(confirmed)}",
+                            11.5f, 0xFFF87171.toInt(), Ui.Weight.BOLD,
+                        )
+                    } else {
+                        // Inferred only (expressway-class without explicit motorcycle=no) — soft hint.
+                        ui.text(
+                            "⚠ ${BikeRestrictions.routeLabel(bikeSpans)}",
+                            11.5f, 0xFFFBBF24.toInt(), Ui.Weight.BOLD,
+                        )
+                    }
+                }
             }
             val bar = View(ui.ctx).apply { background = ui.rounded(borderCol, 3) }
             val rowCard = LinearLayout(ui.ctx).apply {
@@ -5428,12 +5473,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 addView(ui.vstack(4, *listOfNotNull(badgeRow, mainLine, roadLine, bikeLine).toTypedArray()), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 setOnClickListener {
                     dlg?.dismiss()
+                    routeOptionsDialog = null
                     previewRouteOption(idx)
                 }
             }
             cards += rowCard
         }
         dlg = ui.sheet(*cards.toTypedArray())
+        return dlg!!
     }
 
     private fun coordPhotoKey(target: GeoPoint?, label: String?): String? {
@@ -7214,21 +7261,22 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 }
 
                 function fuelPinSvg(bars, kmText, colorHex) {
+                  // Larger, clearer petrol markers so remaining bars are readable along the route.
                   const barLabel = (bars <= 0 ? 'Res' : (bars + '/5'));
                   const textStr = barLabel + ' · ' + kmText;
                   let segs = '';
                   for (let i = 0; i < 5; i++) {
                     const lit = bars > i;
-                    const sx = 24 + i * 6;
-                    segs += '<rect x="' + sx + '" y="19" width="4.5" height="3" rx="1" fill="' + (lit ? colorHex : '#334155') + '"/>';
+                    const sx = 34 + i * 8;
+                    segs += '<rect x="' + sx + '" y="26" width="6.5" height="5" rx="1.5" fill="' + (lit ? colorHex : '#334155') + '"/>';
                   }
                   const svg =
-                    '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="31" viewBox="0 0 96 31">' +
-                    '<rect x="1" y="1" width="94" height="24" rx="12" fill="#0F172A" fill-opacity="0.95" stroke="' + colorHex + '" stroke-width="1.8"/>' +
-                    '<path d="M9 17V7.5C9 6.67 9.67 6 10.5 6H15.5C16.33 6 17 6.67 17 7.5V17H9ZM11 8V11.5H15V8H11ZM17 9.5H18.2C18.75 9.5 19.2 9.95 19.2 10.5V14.5C19.2 15.05 19.65 15.5 20.2 15.5C20.75 15.5 21.2 15.05 21.2 14.5V9.8L19.4 8L20.1 7.3L22.2 9.4V14.5C22.2 15.6 21.3 16.5 20.2 16.5C19.1 16.5 18.2 15.6 18.2 14.5V11H17V9.5Z" fill="' + colorHex + '"/>' +
-                    '<text x="58" y="14.5" text-anchor="middle" font-family="sans-serif" font-size="10.2" font-weight="700" fill="#F8FAFC">' + escXml(textStr) + '</text>' +
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="132" height="44" viewBox="0 0 132 44">' +
+                    '<rect x="1.5" y="1.5" width="129" height="33" rx="16" fill="#0F172A" fill-opacity="0.96" stroke="' + colorHex + '" stroke-width="2.4"/>' +
+                    '<path d="M12 24V10C12 8.9 12.9 8 14 8H21C22.1 8 23 8.9 23 10V24H12ZM15 11V16H20V11H15ZM23 13H24.8C25.6 13 26.2 13.6 26.2 14.4V20C26.2 20.8 26.8 21.4 27.6 21.4C28.4 21.4 29 20.8 29 20V13.4L26.4 10.8L27.4 9.8L30.4 12.8V20C30.4 21.5 29.1 22.8 27.6 22.8C26.1 22.8 24.8 21.5 24.8 20V15H23V13Z" fill="' + colorHex + '"/>' +
+                    '<text x="80" y="20" text-anchor="middle" font-family="sans-serif" font-size="13.5" font-weight="700" fill="#F8FAFC">' + escXml(textStr) + '</text>' +
                     segs +
-                    '<polygon points="44,25 52,25 48,30" fill="' + colorHex + '"/>' +
+                    '<polygon points="60,35 72,35 66,42" fill="' + colorHex + '"/>' +
                     '</svg>';
                   return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg);
                 }
@@ -7239,7 +7287,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   const zoom = map.getZoom ? (map.getZoom() || 12) : 12;
                   const scale = Math.pow(2, zoom);
                   const blocked = [];
-                  routeLabelMarkers.forEach(m => { const p = m && m.getPosition && m.getPosition(); if (p) blocked.push({ p: p, hw: 96, hh: 36 }); });
+                  routeLabelMarkers.forEach(m => { const p = m && m.getPosition && m.getPosition(); if (p) blocked.push({ p: p, hw: 120, hh: 44 }); });
                   if (destMarker && destMarker.getPosition()) blocked.push({ p: destMarker.getPosition(), hw: 44, hh: 44 });
                   if (scooterMarker && scooterMarker.getPosition()) blocked.push({ p: scooterMarker.getPosition(), hw: 48, hh: 48 });
                   if (proj) {
@@ -7249,7 +7297,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       for (let i = 0; i < blocked.length; i++) {
                         const bp = proj.fromLatLngToPoint(blocked[i].p);
                         if (!bp) continue;
-                        if (Math.abs(fx - bp.x * scale) < (48 + blocked[i].hw) && Math.abs(fy - bp.y * scale) < (16 + blocked[i].hh)) {
+                        if (Math.abs(fx - bp.x * scale) < (66 + blocked[i].hw) && Math.abs(fy - bp.y * scale) < (22 + blocked[i].hh)) {
                           return true;
                         }
                       }
@@ -7272,8 +7320,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       clickable: false,
                       icon: {
                         url: fuelPinSvg(f.bars, f.km, f.color || '#16A34A'),
-                        scaledSize: new google.maps.Size(96, 31),
-                        anchor: new google.maps.Point(48, 30)
+                        scaledSize: new google.maps.Size(132, 44),
+                        anchor: new google.maps.Point(66, 42)
                       }
                     });
                     fuelMarkers.push(m);

@@ -57,12 +57,21 @@ object Places {
         null
     }
 
-    /** A short place name such as "Koramangala". Blocking: call off the main thread. */
+    /** A short place name such as "Koramangala" or "MG Road, Indiranagar". Blocking: call off the main thread. */
     @Suppress("DEPRECATION") // The callback form needs Android 13.
     fun name(ctx: Context, lat: Double, lng: Double): String? = try {
         if (!Geocoder.isPresent()) null
         else Geocoder(ctx, Locale.getDefault()).getFromLocation(lat, lng, 1)?.firstOrNull()?.let { a ->
-            a.subLocality ?: a.locality ?: a.subAdminArea ?: a.thoroughfare
+            val street = a.thoroughfare?.takeIf { it.isNotBlank() }
+            val area = a.subLocality?.takeIf { it.isNotBlank() } ?: a.locality?.takeIf { it.isNotBlank() }
+            when {
+                street != null && area != null && !street.contains(area, ignoreCase = true) &&
+                    !area.contains(street, ignoreCase = true) -> "$street, $area"
+                street != null -> street
+                area != null -> area
+                else -> a.featureName?.takeIf { it.isNotBlank() && !it.matches(Regex("^\d+.*")) }
+                    ?: a.subAdminArea
+            }
         }
     } catch (e: Exception) {
         AppLog.d("Places", "No place name: $e")
