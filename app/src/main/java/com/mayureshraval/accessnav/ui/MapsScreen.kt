@@ -6933,7 +6933,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 let placesService = null;
                 let trafficLines = [];
                 let altLines = [];
-                let fuelMarkers = [];
+                let fuelMarkers = new Map();
                 let lastFuelsData = [];
                 let routeLabelMarkers = [];
                 let bikeMarkers = [];
@@ -7095,16 +7095,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     map.addListener('heading_changed', () => {
                       AccessBridge.onCameraHeading(map.getHeading() || 0);
                     });
-                    map.addListener('zoom_changed', () => {
-                      if (lastFuelsData && lastFuelsData.length > 0) renderNonOverlappingFuelMarkers();
-                    });
-                    // WebView/map mode changes can complete before the vector map is idle.
-                    // Keep the latest fuel data and redraw once the camera/tiles settle.
-                    const redrawFuelMarkers = () => {
-                      if (lastFuelsData && lastFuelsData.length > 0) renderNonOverlappingFuelMarkers();
-                    };
-                    map.addListener('idle', redrawFuelMarkers);
-                    map.addListener('tilesloaded', redrawFuelMarkers);
+                    // Google Maps markers remain attached while the camera zooms/pans.
+                    // Recreating them on every camera/tiles event caused visible blinking.
                     map.addListener('contextmenu', (e) => {
                       if (e && e.latLng) AccessBridge.onLongPress(e.latLng.lat(), e.latLng.lng());
                     });
@@ -7324,29 +7316,50 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 }
 
                 function renderNonOverlappingFuelMarkers() {
-                  fuelMarkers.forEach(m => m.setMap(null));
-                  fuelMarkers = [];
-                  if (!map || !lastFuelsData || lastFuelsData.length === 0) return;
-                  // Prefer every checkpoint; only drop when two pins would stack on the same pixel.
-                  const placed = [];
-                  lastFuelsData.forEach(f => {
-                    if (fuelOverlapsRouteLabels(f.lat, f.lng)) return;
-                    const m = new google.maps.Marker({
-                      position: { lat: f.lat, lng: f.lng },
-                      map: map,
-                      title: (f.bars <= 0 ? 'Refill here' : ('Fuel ' + f.bars + '/5 bars')) + ' · ' + f.km,
-                      zIndex: 55,
-                      clickable: false,
-                      optimized: false,
-                      icon: {
-                        url: fuelPinSvg(f.bars, f.km, f.color || '#16A34A'),
+                  if (!map) return;
+                  const wanted = new Set();
+                  (lastFuelsData || []).forEach(f => {
+                    // A route checkpoint is unique by remaining bars and route km.
+                    // Keep its Marker instance alive; update it in place instead of
+                    // clearing/recreating every pin on each sensor or camera update.
+                    const key = String(f.bars) + ':' + String(Math.round(Number(f.kmValue != null ? f.kmValue : parseFloat(f.km) || 0) * 10));
+                    wanted.add(key);
+                    const position = { lat: Number(f.lat), lng: Number(f.lng) };
+                    const iconUrl = fuelPinSvg(f.bars, f.km, f.color || '#16A34A');
+                    let marker = fuelMarkers.get(key);
+                    if (!marker) {
+                      marker = new google.maps.Marker({
+                        position: position,
+                        map: map,
+                        title: (f.bars <= 0 ? 'Refill here' : ('Fuel ' + f.bars + '/5 bars')) + ' · ' + f.km,
+                        zIndex: 55,
+                        clickable: false,
+                        optimized: false,
+                        icon: {
+                          url: iconUrl,
+                          scaledSize: new google.maps.Size(132, 44),
+                          anchor: new google.maps.Point(66, 42)
+                        }
+                      });
+                      fuelMarkers.set(key, marker);
+                    } else {
+                      marker.setPosition(position);
+                      marker.setTitle((f.bars <= 0 ? 'Refill here' : ('Fuel ' + f.bars + '/5 bars')) + ' · ' + f.km);
+                      marker.setIcon({
+                        url: iconUrl,
                         scaledSize: new google.maps.Size(132, 44),
                         anchor: new google.maps.Point(66, 42)
-                      }
-                    });
-                    fuelMarkers.push(m);
-                    placed.push(f);
+                      });
+                      if (marker.getMap() !== map) marker.setMap(map);
+                    }
                   });
+                  // Remove only checkpoints that no longer belong to the active route.
+                  for (const [key, marker] of fuelMarkers.entries()) {
+                    if (!wanted.has(key)) {
+                      marker.setMap(null);
+                      fuelMarkers.delete(key);
+                    }
+                  }
                 }
 
                 window.setFuelMarkers = function(fuels) {
@@ -7462,7 +7475,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   altLines.forEach(l => l.setMap(null));
                   altLines = [];
                   fuelMarkers.forEach(m => m.setMap(null));
-                  fuelMarkers = [];
+                  fuelMarkers.clear();
                   lastFuelsData = [];
                   routeLabelMarkers.forEach(m => m.setMap(null));
                   routeLabelMarkers = [];
@@ -7767,7 +7780,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     points.forEach(p => bounds.extend(p));
                     bounds.extend(dest);
                     map.fitBounds(bounds, { top: 90, bottom: 170, left: 40, right: 60 });
-                    setTimeout(renderNonOverlappingFuelMarkers, 140);
+                    // Markers are already retained and repositioned by setFuelMarkers.
                   }
                 };
 
