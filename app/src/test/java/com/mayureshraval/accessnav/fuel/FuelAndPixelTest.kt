@@ -46,7 +46,11 @@ class FuelAndPixelTest {
             odoKm = 5000,
         )
         assertTrue(noTraffic.checkpoints.size >= 3)
-        assertEquals(listOf(4, 3, 2, 1), noTraffic.checkpoints.take(4).map { it.barsRemaining })
+        // Periodic pins repeat the current bar count; the bar drops themselves must still come in order.
+        assertEquals(
+            listOf(4, 3, 2, 1),
+            noTraffic.checkpoints.map { it.barsRemaining }.filter { it < 5 }.distinct().take(4),
+        )
         for (i in 1 until noTraffic.checkpoints.size) {
             assertTrue(noTraffic.checkpoints[i].atKmFromOrigin > noTraffic.checkpoints[i - 1].atKmFromOrigin)
         }
