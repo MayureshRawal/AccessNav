@@ -3818,21 +3818,47 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
     }
 
-    private fun recentSearchSuggestions(): List<SearchSuggestion> {
+    private fun storedSearches(key: String): List<Pair<JSONObject, SearchSuggestion>> {
         return try {
-            val arr = JSONArray(recentSearchPrefs.getString("items", "[]"))
+            val arr = JSONArray(recentSearchPrefs.getString(key, "[]"))
             (0 until arr.length()).mapNotNull { i ->
                 val obj = arr.optJSONObject(i) ?: return@mapNotNull null
                 val lat = obj.optDouble("lat", Double.NaN)
                 val lng = obj.optDouble("lng", Double.NaN)
                 if (lat.isNaN() || lng.isNaN()) return@mapNotNull null
-                Triple(obj.optInt("count", 1), obj.optLong("updated", 0L),
-                    SearchSuggestion(obj.optString("title"), obj.optString("subtitle"),
-                        obj.optString("placeId").takeIf { it.isNotBlank() }, GeoPoint(lat, lng)))
-            }.sortedByDescending { it.second }
-                .take(3)
-                .map { it.third }
+                obj to SearchSuggestion(obj.optString("title"), obj.optString("subtitle"),
+                    obj.optString("placeId").takeIf { it.isNotBlank() }, GeoPoint(lat, lng))
+            }
         } catch (_: Exception) { emptyList() }
+    }
+
+    private fun recentSearchSuggestions(): List<SearchSuggestion> =
+        storedSearches("items").sortedByDescending { it.first.optLong("updated", 0L) }
+            .take(20).map { it.second }
+
+    private fun favoriteSearchSuggestions(): List<SearchSuggestion> =
+        storedSearches("favorites").map { it.second }
+
+    private fun frequentSearchSuggestions(): List<SearchSuggestion> =
+        storedSearches("items").filter { it.first.optInt("count", 1) > 1 }
+            .sortedWith(compareByDescending<Pair<JSONObject, SearchSuggestion>> { it.first.optInt("count", 1) }
+                .thenByDescending { it.first.optLong("updated", 0L) })
+            .take(3).map { it.second }
+
+    private fun isFavoriteSearch(item: SearchSuggestion): Boolean =
+        favoriteSearchSuggestions().any { it.title.equals(item.title, ignoreCase = true) }
+
+    private fun toggleFavoriteSearch(item: SearchSuggestion) {
+        val current = storedSearches("favorites").map { it.second }.toMutableList()
+        val exists = current.any { it.title.equals(item.title, ignoreCase = true) }
+        val next = if (exists) current.filterNot { it.title.equals(item.title, ignoreCase = true) } else current + item
+        val arr = JSONArray()
+        next.forEach { saved ->
+            arr.put(JSONObject().put("title", saved.title).put("subtitle", saved.subtitle)
+                .put("lat", saved.point?.latitude ?: return@forEach)
+                .put("lng", saved.point?.longitude ?: return@forEach).put("placeId", saved.placeId ?: ""))
+        }
+        recentSearchPrefs.edit().putString("favorites", arr.toString()).apply()
     }
 
     private fun recordRecentSearch(title: String, subtitle: String, point: GeoPoint, placeId: String?) {
@@ -3850,24 +3876,44 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             kept.put(JSONObject().put("title", title).put("subtitle", subtitle).put("lat", point.latitude)
                 .put("lng", point.longitude).put("placeId", placeId ?: "").put("count", count)
                 .put("updated", System.currentTimeMillis()))
+            while (kept.length() > 20) kept.remove(0)
             recentSearchPrefs.edit().putString("items", kept.toString()).apply()
         } catch (_: Exception) { AppLog.d("Maps", "Could not save recent search") }
     }
 
     private fun renderRecentSearchesInto(card: LinearLayout, minimal: Boolean): Boolean {
+        val favorites = favoriteSearchSuggestions()
+        val frequent = frequentSearchSuggestions()
         val recent = recentSearchSuggestions()
-        if (recent.isEmpty()) return false
+        if (favorites.isEmpty() && frequent.isEmpty() && recent.isEmpty()) return false
         val scroller = android.widget.ScrollView(ui.ctx).apply { isFillViewport = true; overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS }
         val content = LinearLayout(ui.ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8)) }
-        content.addView(ui.text("Recent searches", 11f, Palette.MUTED, Ui.Weight.BOLD))
-        (if (showAllRecentSearches) recent else recent.take(3)).forEach { item ->
-            val row = buildSuggestionRow(item = item, onTap = {
-                if (minimal) pickMinimalSuggestion(item, launchExternal = false) else pickSuggestion(item)
-            })
-            content.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        fun section(title: String, items: List<SearchSuggestion>, limit: Int) {
+            if (items.isEmpty()) return
+            content.addView(ui.text(title, 11f, Palette.MUTED, Ui.Weight.BOLD).apply { setPadding(ui.dp(4), ui.dp(8), 0, ui.dp(3)) })
+            items.take(limit).forEach { item ->
+                val wrap = LinearLayout(ui.ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                wrap.addView(buildSuggestionRow(item = item, onTap = {
+                    if (minimal) pickMinimalSuggestion(item, launchExternal = false) else pickSuggestion(item)
+                }), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                val star = ui.text(if (isFavoriteSearch(item)) "★" else "☆", 22f, Palette.ACCENT, Ui.Weight.BOLD).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8))
+                    setOnClickListener {
+                        toggleFavoriteSearch(item)
+                        card.removeAllViews()
+                        renderRecentSearchesInto(card, minimal)
+                    }
+                }
+                wrap.addView(star)
+                content.addView(wrap)
+            }
         }
+        section("★ Favourites", favorites, 20)
+        section("Frequently searched", frequent, 3)
+        section("Recent searches", recent, 3)
         scroller.addView(content)
-        card.addView(scroller, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(240)))
+        card.addView(scroller, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(260)))
         return true
     }
 
@@ -5016,6 +5062,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         lastProgressPoint = null
         lastJsProgressPoint = null
         destPos = target
+        if (!samePlace) recordRecentSearch(label, queryText.orEmpty(), target, placeId)
         destLabel = label
         destPlaceId = placeId
         destQueryText = queryText
@@ -7710,34 +7757,71 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   }
                 }
 
+                function routePointDistanceMeters(a, b) {
+                  const lat = (a.lat + b.lat) * 0.5 * Math.PI / 180;
+                  const dx = (a.lng - b.lng) * 111320 * Math.cos(lat);
+                  const dy = (a.lat - b.lat) * 110540;
+                  return Math.hypot(dx, dy);
+                }
+
+                function drawDistinctRouteSegments(routePoints, otherRoutes, color, zIndex) {
+                  if (!routePoints || routePoints.length < 2 || !otherRoutes || !otherRoutes.length) return;
+                  let segment = [];
+                  const flush = () => {
+                    if (segment.length >= 2) {
+                      const line = new google.maps.Polyline({
+                        path: segment, geodesic: true, strokeColor: color,
+                        strokeOpacity: 1, strokeWeight: 6.4, map: map, zIndex: zIndex
+                      });
+                      altLines.push(line);
+                    }
+                    segment = [];
+                  };
+                  for (let i = 0; i < routePoints.length - 1; i++) {
+                    const a = routePoints[i], b = routePoints[i + 1];
+                    const mid = { lat: (a.lat + b.lat) / 2, lng: (a.lng + b.lng) / 2 };
+                    const distinct = otherRoutes.every(other =>
+                      !other || other.length < 2 ||
+                      other.reduce((best, p) => Math.min(best, routePointDistanceMeters(mid, p)), Infinity) > 65
+                    );
+                    if (distinct) {
+                      if (!segment.length) segment.push(a);
+                      segment.push(b);
+                    } else flush();
+                  }
+                  flush();
+                }
+
                 function drawRouteLines(points, spans, alts, activeLabel) {
                   clearRouteLinesOnly();
                   if (!map || !points || points.length < 2) return;
-
+                  const all = [{ idx: activeLabel && activeLabel.number ? activeLabel.number - 1 : 0, pts: points }]
+                    .concat((alts || []).filter(a => a && a.pts && a.pts.length >= 2));
+                  const colorFor = idx => idx === 0 ? '#2563EB' : (idx === 1 ? '#16A34A' : '#EAB308');
+                  const activeIndex = activeLabel && activeLabel.number ? activeLabel.number - 1 : 0;
+                  const alternatives = all.filter(r => r.pts !== points);
                   if (alts && alts.length > 0) {
                     alts.forEach(alt => {
                       if (!alt || !alt.pts || alt.pts.length < 2) return;
                       const altCasing = new google.maps.Polyline({
-                        path: alt.pts, geodesic: true, strokeColor: '#1E293B', strokeOpacity: 0.72, strokeWeight: 9, map: map, zIndex: 5, clickable: true
+                        path: alt.pts, geodesic: true, strokeColor: '#1E293B', strokeOpacity: 0.58, strokeWeight: 9, map: map, zIndex: 5, clickable: true
                       });
                       const altCore = new google.maps.Polyline({
-                        path: alt.pts, geodesic: true, strokeColor: '#94A3B8', strokeOpacity: 0.88, strokeWeight: 5.5, map: map, zIndex: 6, clickable: true
+                        path: alt.pts, geodesic: true, strokeColor: '#94A3B8', strokeOpacity: 0.82, strokeWeight: 5.5, map: map, zIndex: 6, clickable: true
                       });
                       const handler = () => AccessBridge.onSelectAltRoute(alt.idx);
                       altCasing.addListener('click', handler);
                       altCore.addListener('click', handler);
                       altLines.push(altCasing, altCore);
-                      if (alt.l1 && alt.midLat != null && alt.midLng != null) {
-                        addRouteBubble(alt.midLat, alt.midLng, alt.number || (alt.idx + 1), false, alt.idx, alt.tier, alt.pts);
-                      }
+                      drawDistinctRouteSegments(alt.pts, all.filter(r => r.pts !== alt.pts).map(r => r.pts), colorFor(alt.idx), 14 + alt.idx);
                     });
                   }
                   drawActiveLinesOnly(points, spans);
+                  if (alternatives.length) {
+                    drawDistinctRouteSegments(points, alternatives.map(r => r.pts), colorFor(activeIndex), 16 + activeIndex);
+                  }
                   drawRoadLevelOverlays(points, lastRoadLevels);
                   drawBikeRestrictions(points, lastBikeSpans);
-                  if (activeLabel && activeLabel.l1 && activeLabel.lat != null && activeLabel.lng != null) {
-                    addRouteBubble(activeLabel.lat, activeLabel.lng, activeLabel.number || 1, true, -1, activeLabel.tier, points);
-                  }
                 }
 
                 window.setRouteProgress = function(segIdx, pLat, pLng) {
