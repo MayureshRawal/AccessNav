@@ -100,21 +100,41 @@ Review Android permissions and the current source code for the exact behaviour o
 
 ---
 
-## 🏍️ Supported Suzuki models
+## 🏍️ Suzuki Ride Connect model compatibility
 
-The primary development and testing target is the Indian **Suzuki Access 125 ABS with non-TFT Ride Connect console**.
+Compatibility is described in three separate levels so protocol research is not mistaken for working app support.
 
-The codebase also contains protocol support for additional Suzuki Ride Connect families, including:
+### Configured in AccessNav
 
-| Model family | BLE name prefixes / identifiers |
+The current app model registry (`ClusterModels`) contains these four non-TFT Access cluster identifiers:
+
+| BLE name prefix | App model label | Configured behaviour |
+|---|---|---|
+| `SBS4…` | Access 125 ABS | B-family checksum and status layout; Access-specific icon adjustments |
+| `SAS21…` | Access 125 | A-family checksum and status layout; Access-specific icon adjustments |
+| `SAS01…` | Access 125 | A-family checksum and status layout |
+| `SAS02…` | Access 125 | A-family checksum and status layout |
+
+The primary development and real-world testing target is the Indian **Suzuki Access 125 ABS with non-TFT Ride Connect console**. Being present in the model registry means the identifier and protocol settings are configured in code; it does not by itself prove that every variant has been physically tested.
+
+### Protocol-researched, not configured as supported app models
+
+The protocol notes document additional Suzuki Ride Connect identifiers and frame behaviour. These are research/documentation entries, not a claim that AccessNav currently detects, configures or fully supports these models:
+
+| Model family | Documented BLE identifiers |
 |---|---|
-| Access (non-TFT) | `SAS01`, `SAS02`, `SAS21`, `SBS4…` |
 | Access TFT / e-ACCESS | `CS0…`, `CE…` |
 | Burgman Street / EX / TFT | `AS11`, `AS12`, `BS11`, `BS12`, `BS31`, `BS32`, `BS51`, `CS1…` |
 | Avenis | `BS21`, `BS22` |
-| Gixxer / SF / 250 / V-Strom SX | `BM01`, `BM11`, `BM21`, `BM22` |
+| V-Strom SX | `BM01` |
+| Gixxer / Gixxer SF | `BM11` |
+| Gixxer 250 / SF 250 / FFV | `BM21`, `BM22` |
 
-Compatibility varies by instrument cluster, firmware and protocol. These entries indicate codebase support, not a guarantee that every model and feature has been verified on hardware.
+### Hardware verification
+
+The protocol research includes documented dashboard observations for the **Gixxer SF 250** cluster. That is not the same as AccessNav app integration being configured or tested on that motorcycle. The Access 125 ABS non-TFT cluster remains the primary app target.
+
+For implementation details and the research basis, see [Suzuki Ride Connect protocol notes](docs/PROTOCOL.md). Model compatibility can vary by cluster hardware and firmware; do not assume an unconfigured model will connect or display every feature.
 
 ---
 
