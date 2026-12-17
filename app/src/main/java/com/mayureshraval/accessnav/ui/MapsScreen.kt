@@ -2282,7 +2282,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     .put("l", span.layer))
             }
             host.runOnUiThread {
-                if (levelGeneration == roadLevelGen && activeRoutePoints.size == points.size) {
+                if (levelGeneration == roadLevelGen && activeRoutePoints == points) {
                     jsEval("setRoadLevels($levelsJson);")
                 }
             }
