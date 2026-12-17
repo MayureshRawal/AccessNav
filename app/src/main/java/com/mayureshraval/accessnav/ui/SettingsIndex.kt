@@ -35,6 +35,7 @@ object SettingsIndex {
         Entry("Rider Name", "Shown on the dash when it connects", "Settings › Rider", page(SettingsKeys.RIDER), "name profile me avatar photo picture"),
         Entry("Change Bike", "Pick a different bike or pair again", "Settings › Rider", page(SettingsKeys.RIDER), "model pair scan suzuki access"),
         // Dash & Maps
+        Entry("RoadSense", "Local road-surface recording and roughness test", "Settings › RoadSense", page("roadsense"), "road surface rough road condition vibration pothole bump test"),
         Entry("Speed Alert", "The dash warns above a speed", "Settings › Dash", page(SettingsKeys.DASH), "overspeed limit fast warning kmh"),
         Entry("Startup Animation", "Spins the arrow after Welcome", "Settings › Dash", page(SettingsKeys.DASH), "welcome spin intro boot"),
         Entry("Startup Greeting", "Your text on the dash at switch-on", "Settings › Dash", page(SettingsKeys.DASH), "welcome hello name caller message"),
