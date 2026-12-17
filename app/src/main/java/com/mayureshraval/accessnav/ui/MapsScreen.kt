@@ -2281,6 +2281,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             val midPt = points[(points.size * 0.44).toInt().coerceIn(0, points.lastIndex)]
             val (l1, l2) = formatRouteBubble(activeDistM)
             activeLabelObj
+                .put("number", chosenIndex + 1)
                 .put("lat", midPt.latitude)
                 .put("lng", midPt.longitude)
                 .put("l1", l1)
@@ -2301,6 +2302,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 altsArr.put(
                     JSONObject()
                         .put("idx", idx)
+                        .put("number", idx + 1)
                         .put("pts", rPts)
                         .put("midLat", altMid.latitude)
                         .put("midLng", altMid.longitude)
@@ -7520,56 +7522,84 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     .replace(/"/g, '&quot;');
                 }
 
-                function routeBubbleSvg(l1, l2, isSelected, tier, w) {
-                  let bg, stroke, dot, subColor;
-                  if (tier === 0) {
-                    bg = isSelected ? '#14532D' : '#0F2E1D';
-                    stroke = isSelected ? '#4ADE80' : '#22C55E';
-                    dot = '#4ADE80';
-                    subColor = '#DCFCE7';
-                  } else if (tier === 2) {
-                    bg = isSelected ? '#450A0A' : '#2A0A0A';
-                    stroke = isSelected ? '#F87171' : '#EF4444';
-                    dot = '#F87171';
-                    subColor = '#FECACA';
-                  } else {
-                    bg = isSelected ? '#422006' : '#291504';
-                    stroke = isSelected ? '#FACC15' : '#EAB308';
-                    dot = '#FACC15';
-                    subColor = '#FEF08A';
-                  }
-                  const sw = isSelected ? '2.2' : '1.4';
-                  const op = isSelected ? '0.98' : '0.90';
-                  const cx = w / 2 + 4;
+                function routeNumberPinSvg(number, selected, tier) {
+                  const fill = selected ? '#2563EB' : (tier === 2 ? '#DC2626' : (tier === 1 ? '#D97706' : '#16A34A'));
+                  const stroke = selected ? '#DBEAFE' : '#FFFFFF';
                   const svg =
-                    '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="42" viewBox="0 0 ' + w + ' 42">' +
-                    '<rect x="1" y="1" width="' + (w - 2) + '" height="34" rx="10" fill="' + bg + '" fill-opacity="' + op + '" stroke="' + stroke + '" stroke-width="' + sw + '"/>' +
-                    '<circle cx="11" cy="18" r="4" fill="' + dot + '"/>' +
-                    '<text x="' + cx + '" y="14.5" text-anchor="middle" font-family="sans-serif" font-size="10.5" font-weight="700" fill="#FFFFFF">' + escXml(l1) + '</text>' +
-                    '<text x="' + cx + '" y="27.5" text-anchor="middle" font-family="sans-serif" font-size="9.5" font-weight="600" fill="' + subColor + '">' + escXml(l2) + '</text>' +
-                    '<polygon points="' + ((w / 2) - 5) + ',35 ' + ((w / 2) + 5) + ',35 ' + (w / 2) + ',41" fill="' + stroke + '"/>' +
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="38" height="46" viewBox="0 0 38 46">' +
+                    '<path d="M19 2C9.6 2 2 9.4 2 18.5C2 30 19 44 19 44S36 30 36 18.5C36 9.4 28.4 2 19 2Z" fill="' + fill + '" stroke="' + stroke + '" stroke-width="2.2"/>' +
+                    '<circle cx="19" cy="18" r="11.5" fill="#FFFFFF" fill-opacity="0.16"/>' +
+                    '<text x="19" y="23" text-anchor="middle" font-family="sans-serif" font-size="15" font-weight="800" fill="#FFFFFF">' + escXml(number) + '</text>' +
                     '</svg>';
                   return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg);
                 }
 
-                function addRouteBubble(lat, lng, l1, l2, isSelected, altIdx, tier) {
-                  if (!map || lat == null || lng == null || !l1) return;
-                  const maxLen = Math.max((l1 || '').length, (l2 || '').length);
-                  const w = Math.max(126, Math.min(208, Math.round(maxLen * 6.5 + 30)));
+                function routeLabelPosition(preferred, routePoints) {
+                  if (!map || !preferred || !Array.isArray(routePoints) || routePoints.length < 2) return preferred;
+                  const proj = map.getProjection && map.getProjection();
+                  if (!proj) return preferred;
+                  const zoom = map.getZoom ? (map.getZoom() || 12) : 12;
+                  const scale = Math.pow(2, zoom);
+                  const pixel = p => {
+                    const q = proj.fromLatLngToPoint(new google.maps.LatLng(p.lat, p.lng));
+                    return q ? { x: q.x * scale, y: q.y * scale } : null;
+                  };
+                  const obstacles = [];
+                  fuelMarkers.forEach(m => {
+                    const p = m.getPosition();
+                    if (p) obstacles.push({ p: pixel({ lat: p.lat(), lng: p.lng() }), hw: 72, hh: 30 });
+                  });
+                  routeLabelMarkers.forEach(m => {
+                    const p = m.getPosition();
+                    if (p) obstacles.push({ p: pixel({ lat: p.lat(), lng: p.lng() }), hw: 28, hh: 34 });
+                  });
+                  const origin = pixel(preferred);
+                  if (!origin) return preferred;
+                  let base = 0, bestBase = Infinity;
+                  routePoints.forEach((p, i) => {
+                    const q = pixel(p);
+                    if (!q) return;
+                    const d = Math.hypot(q.x - origin.x, q.y - origin.y);
+                    if (d < bestBase) { bestBase = d; base = i; }
+                  });
+                  const candidates = [];
+                  for (let radius = 0; radius <= 8; radius++) {
+                    for (const sign of (radius === 0 ? [0] : [-1, 1])) {
+                      const i = Math.max(0, Math.min(routePoints.length - 1, base + radius * sign));
+                      if (!candidates.includes(i)) candidates.push(i);
+                    }
+                  }
+                  let best = preferred, bestScore = -Infinity;
+                  candidates.forEach(i => {
+                    const p = routePoints[i], q = pixel(p);
+                    if (!q) return;
+                    let score = 1000 - Math.hypot(q.x - origin.x, q.y - origin.y) * 0.35;
+                    obstacles.forEach(o => {
+                      if (!o.p) return;
+                      const dx = Math.abs(q.x - o.p.x), dy = Math.abs(q.y - o.p.y);
+                      if (dx < 86 && dy < 48) score -= (86 - dx) * (48 - dy) / 3;
+                    });
+                    if (score > bestScore) { bestScore = score; best = p; }
+                  });
+                  return best;
+                }
+
+                function addRouteBubble(lat, lng, number, isSelected, altIdx, tier, routePoints) {
+                  if (!map || lat == null || lng == null) return;
+                  const preferred = { lat: lat, lng: lng };
+                  const position = routeLabelPosition(preferred, routePoints);
                   const m = new google.maps.Marker({
-                    position: { lat: lat, lng: lng },
+                    position: position,
                     map: map,
-                    zIndex: isSelected ? 42 : 40,
+                    zIndex: 40 + routeLabelMarkers.length,
                     clickable: altIdx >= 0,
                     icon: {
-                      url: routeBubbleSvg(l1, l2 || '', isSelected, (typeof tier === 'number') ? tier : (isSelected ? 0 : 1), w),
-                      scaledSize: new google.maps.Size(w, 42),
-                      anchor: new google.maps.Point(w / 2, 41)
+                      url: routeNumberPinSvg(number || (altIdx + 1), isSelected, tier),
+                      scaledSize: new google.maps.Size(38, 46),
+                      anchor: new google.maps.Point(19, 44)
                     }
                   });
-                  if (altIdx >= 0) {
-                    m.addListener('click', () => AccessBridge.onSelectAltRoute(altIdx));
-                  }
+                  if (altIdx >= 0) m.addListener('click', () => AccessBridge.onSelectAltRoute(altIdx));
                   routeLabelMarkers.push(m);
                 }
 
@@ -7658,7 +7688,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       altCore.addListener('click', handler);
                       altLines.push(altCasing, altCore);
                       if (alt.l1 && alt.midLat != null && alt.midLng != null) {
-                        addRouteBubble(alt.midLat, alt.midLng, alt.l1, alt.l2, false, alt.idx, alt.tier);
+                        addRouteBubble(alt.midLat, alt.midLng, alt.number || (alt.idx + 1), false, alt.idx, alt.tier, alt.pts);
                       }
                     });
                   }
@@ -7666,7 +7696,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   drawRoadLevelOverlays(points, lastRoadLevels);
                   drawBikeRestrictions(points, lastBikeSpans);
                   if (activeLabel && activeLabel.l1 && activeLabel.lat != null && activeLabel.lng != null) {
-                    addRouteBubble(activeLabel.lat, activeLabel.lng, activeLabel.l1, activeLabel.l2, true, -1, activeLabel.tier);
+                    addRouteBubble(activeLabel.lat, activeLabel.lng, activeLabel.number || 1, true, -1, activeLabel.tier, points);
                   }
                 }
 
