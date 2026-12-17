@@ -135,6 +135,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private var webView: WebView? = null
     private var mapReady = false
+    private var roadLevelGen = 0
     private var apiUseCountedForWebView = false
 
     private var currentPos: GeoPoint? = null
@@ -2266,6 +2267,26 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             }
         }
         jsEval("setRoute(${arr}, ${spansArr}, ${altsArr}, ${fuelsArr}, ${dest.latitude}, ${dest.longitude}, $escaped, $fitFlag, $lastProgressSegIdx, ${lastProgressPoint?.latitude ?: "null"}, ${lastProgressPoint?.longitude ?: "null"}, ${activeLabelObj}, ${roundaboutsArr});")
+        // Enrich the chosen route off the UI thread. OSM metadata is optional:
+        // an unavailable/untagged road remains in the normal route style.
+        val levelGeneration = ++roadLevelGen
+        val levelPoints = points.map { RoadLevelOverlay.Point(it.latitude, it.longitude) }
+        Thread {
+            val levelSpans = RoadLevelOverlay.fetch(levelPoints)
+            val levelsJson = JSONArray()
+            levelSpans.forEach { span ->
+                levelsJson.put(JSONObject()
+                    .put("s", span.start)
+                    .put("e", span.end)
+                    .put("k", span.kind)
+                    .put("l", span.layer))
+            }
+            host.runOnUiThread {
+                if (levelGeneration == roadLevelGen && activeRoutePoints.size == points.size) {
+                    jsEval("setRoadLevels($levelsJson);")
+                }
+            }
+        }.start()
     }
 
     private fun List<GeoPoint>.sumDistanceMetersApprox(): Int {
@@ -6657,7 +6678,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 let fuelMarkers = [];
                 let lastFuelsData = [];
                 let routeLabelMarkers = [];\n                let roundaboutMarkers = [];
+                let roadLevelLines = [];
                 let lastRoundabouts = [];
+                let lastRoadLevels = [];
                 let pressTimer = null;
                 let currentTravelMode = ${prefs.travelMode};
                 let lastRelDeg = 0;
@@ -7069,9 +7092,43 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 // Render roundabout markers only when the routing engine explicitly
                 // identifies a roundabout maneuver. This avoids false positives on
                 // U-turns, curved ramps and ordinary bends.
+                // Explicit OSM bridge/tunnel tags distinguish elevated and lower road
+                // sections without guessing from a crossing or road curvature.
+                function drawRoadLevelOverlays(points, levels) {
+                  if (!map || !Array.isArray(points) || points.length < 2 || !Array.isArray(levels)) return;
+                  levels.forEach(sp => {
+                    const start = Math.max(0, Number(sp.s) || 0);
+                    const end = Math.min(points.length - 2, Number(sp.e) || 0);
+                    if (end < start) return;
+                    const path = points.slice(start, end + 2);
+                    if (path.length < 2) return;
+                    const bridge = sp.k === 'bridge';
+                    const casing = bridge ? '#263238' : '#CBD5E1';
+                    const core = bridge ? '#455A64' : '#E2E8F0';
+                    const z = bridge ? 16 : 14;
+                    roadLevelLines.push(new google.maps.Polyline({
+                      path: path, geodesic: true, strokeColor: casing,
+                      strokeOpacity: bridge ? 0.96 : 0.92, strokeWeight: 10, map: map, zIndex: z
+                    }));
+                    roadLevelLines.push(new google.maps.Polyline({
+                      path: path, geodesic: true, strokeColor: core,
+                      strokeOpacity: bridge ? 0.92 : 0.78, strokeWeight: 5.8, map: map, zIndex: z + 0.5
+                    }));
+                  });
+                }
+
+                window.setRoadLevels = function(levels) {
+                  lastRoadLevels = Array.isArray(levels) ? levels : [];
+                  if (map && lastRoute && lastRoute.length >= 2) {
+                    drawRouteLines(lastRoute, lastSpans, lastAlts, lastActiveLabel);
+                  }
+                };
+
                 function drawRoundaboutMarkers(roundabouts) {
                   roundaboutMarkers.forEach(m => m.setMap(null));
                   roundaboutMarkers = [];
+                  roadLevelLines.forEach(l => l.setMap(null));
+                  roadLevelLines = [];
                   if (!map || !Array.isArray(roundabouts)) return;
                   roundabouts.forEach((r, idx) => {
                     if (!r || !Number.isFinite(r.lat) || !Number.isFinite(r.lng)) return;
@@ -7262,6 +7319,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     });
                   }
                   drawActiveLinesOnly(points, spans);
+                  drawRoadLevelOverlays(points, lastRoadLevels);
                   drawRoundaboutMarkers(lastRoundabouts);
                   if (activeLabel && activeLabel.l1 && activeLabel.lat != null && activeLabel.lng != null) {
                     addRouteBubble(activeLabel.lat, activeLabel.lng, activeLabel.l1, activeLabel.l2, true, -1, activeLabel.tier);
@@ -7415,6 +7473,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   lastSpans = [];
                   lastAlts = [];
                   lastActiveLabel = null;
+                  lastRoundabouts = [];
+                  lastRoadLevels = [];
                   progressSegIdx = -1;
                   progressPt = null;
                   clearRouteLinesOnly();
@@ -7425,6 +7485,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   lastSpans = [];
                   lastAlts = [];
                   lastActiveLabel = null;
+                  lastRoundabouts = [];
+                  lastRoadLevels = [];
                   progressSegIdx = -1;
                   progressPt = null;
                   if (destMarker) { destMarker.setMap(null); destMarker = null; }
