@@ -160,7 +160,13 @@ object RouteNavigator {
                 nextDist <= TURN_DONE_SLOW_M && remHere <= TURN_DONE_SLOW_M
             }
             // Safety net for a stale GPS course: clearly off the old leg and right on the next one.
-            val clearlyOnNextLeg = nextDist <= TURN_DONE_SLOW_M && distanceToStepMeters(pos, steps[bestIdx]) > 25.0
+            // Do not let this geometric fallback override a course that points almost
+            // directly against the next leg; that is evidence the rider has not turned.
+            // A moderately stale course can still be recovered when the position is
+            // unambiguously on the next leg.
+            val clearlyOnNextLeg = nextDist <= TURN_DONE_SLOW_M &&
+                distanceToStepMeters(pos, steps[bestIdx]) > 25.0 &&
+                (!courseKnown || angularDifference(bearingDeg!!, nextBearing!!) < 120f)
             if (turnMade || clearlyOnNextLeg) {
                 bestIdx++
                 bestDist = nextDist
