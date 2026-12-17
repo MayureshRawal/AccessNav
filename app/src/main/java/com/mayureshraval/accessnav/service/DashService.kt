@@ -91,7 +91,7 @@ class DashService : Service(), ClusterLink.Listener {
     private var directTurn = true
     private var slowLogged = false
     private var deepLogged = false
-    private var lastConnectWasBackground = false
+    private var lastConnectWasBackground = false\n    /** Initial connection attempts must not leave a foreground search running indefinitely. */\n    private var connectedOnceThisService = false\n    private var initialSearchExpired = false\n    private val initialSearchTimeout = Runnable {\n        if (!connectedOnceThisService && link.state != ClusterLink.State.READY) {\n            initialSearchExpired = true\n            main.removeCallbacks(connectTimeout)\n            main.removeCallbacksAndMessages(null)\n            AppLog.d("Dash", "No bike connected within 60 seconds; stopping the initial search")\n            link.disconnect()\n            stopSelf()\n        }\n    }
     private var lastNavHex: String? = null
     private var statusLogged = false
     /** Status frames still to send with the "clear" flags set. */
@@ -345,7 +345,7 @@ class DashService : Service(), ClusterLink.Listener {
                     main.removeCallbacks(connectTimeout)
                     if (bluetoothOff) {
                         AppLog.d("Dash", "Waiting for Bluetooth")
-                    } else if (prefs.autoConnect && instance != null) {
+                    } else if (!initialSearchExpired && prefs.autoConnect && instance != null) {
                         // 2 s, 4 s, 8 s, then every 15 s while the bike is off;
                         // in battery-saving mode straight on to the next step.
                         // A dash lost while riding is a dropped connection, not the bike
@@ -1031,7 +1031,7 @@ class DashService : Service(), ClusterLink.Listener {
         private val HOT_COLOR = 0xFFFF5A6E.toInt()
         private const val REFILL_CHANNEL = "refills"
         const val REFILL_NOTIF_ID = 18
-        private const val CONNECT_TIMEOUT_MS = 20_000L
+        private const val CONNECT_TIMEOUT_MS = 20_000L\n        private const val INITIAL_SEARCH_TIMEOUT_MS = 60_000L
         /** The dash sends a reading every 5 s; none for this long while connected means it has stopped talking. */
         private const val SILENT_MS = 20_000L
         private const val SILENT_CHECK_MS = 5_000L
