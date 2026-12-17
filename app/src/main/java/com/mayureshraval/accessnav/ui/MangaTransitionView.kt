@@ -83,7 +83,7 @@ class MangaTransitionView(context: Context) : View(context) {
             canvas.drawPath(path, if (i % 2 == 0) ember else gold)
         }
         canvas.drawLine(0f, centerY - h * 0.18f * (1f - p), w, centerY + h * 0.1f * (1f - p), white)
-        alpha = (255f * (1f - p)).toInt().coerceIn(0, 255)
+        alpha = (1f - p).coerceIn(0f, 1f)
     }
 
     override fun onDetachedFromWindow() {
