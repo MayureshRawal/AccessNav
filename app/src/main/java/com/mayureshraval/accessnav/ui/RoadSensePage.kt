@@ -1,6 +1,7 @@
 package com.mayureshraval.accessnav.ui
 
 import android.view.View
+import android.widget.Button
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -14,14 +15,31 @@ object RoadSensePage {
         val result = ui.text("Waiting for movement", 18f, Palette.TEXT, Ui.Weight.BOLD)
         val confidence = ui.text("Confidence: Low", 12f, Palette.MUTED)
         val reportsCard = ui.listCard()
-        lateinit var refreshReports: () -> Unit
+        lateinit var recorder: RoadSenseRecorder
+        lateinit var startButton: Button
+        lateinit var stopButton: Button
+        var refreshReports: (() -> Unit)? = null
 
-        val recorder = RoadSenseRecorder(host) { state ->
+        startButton = ui.button("Start local recording") {
+            if (recorder.start()) {
+                startButton.isEnabled = false
+                stopButton.isEnabled = true
+            }
+        }
+        stopButton = ui.button("Stop recording", Ui.Btn.SECONDARY) {
+            recorder.stop()
+            startButton.isEnabled = true
+            stopButton.isEnabled = false
+        }.apply { isEnabled = false }
+
+        recorder = RoadSenseRecorder(host) { state ->
             status.text = state.status
             result.text = if (state.relativeIndex == null) state.lastLabel
                 else "${state.lastLabel} · relative index ${"%.2f".format(Locale.US, state.relativeIndex)}"
             confidence.text = "Confidence: ${state.confidence} · saved windows: ${state.savedWindows}"
-            if (::refreshReports.isInitialized) refreshReports()
+            startButton.isEnabled = !state.recording
+            stopButton.isEnabled = state.recording
+            refreshReports?.invoke()
         }
 
         refreshReports = {
@@ -43,18 +61,16 @@ object RoadSensePage {
             }
         }
 
-        val startButton = ui.button("Start local recording") { recorder.start() }
-        val stopButton = ui.button("Stop recording", Ui.Btn.SECONDARY) { recorder.stop() }.apply { isEnabled = false }
         val clearButton = ui.button("Clear local test data", Ui.Btn.DANGER) {
             android.app.AlertDialog.Builder(host, host.dialogTheme)
                 .setTitle("Clear RoadSense data?")
                 .setMessage("This permanently deletes the road samples saved on this phone.")
                 .setNegativeButton("Cancel", null)
-                .setPositiveButton("Clear") { _, _ -> recorder.clearSaved(); refreshReports() }
+                .setPositiveButton("Clear") { _, _ -> recorder.clearSaved(); refreshReports?.invoke() }
                 .show()
         }
 
-        refreshReports()
+        refreshReports?.invoke()
         return SettingsPage(
             host,
             "RoadSense · Local Test",
@@ -80,7 +96,7 @@ object RoadSensePage {
                     12f, Palette.MUTED,
                 ),
             ),
-            showHook = { refreshReports() },
+            showHook = { refreshReports?.invoke() },
             hideHook = { recorder.stop() },
         )
     }
