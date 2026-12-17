@@ -6678,7 +6678,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 let altLines = [];
                 let fuelMarkers = [];
                 let lastFuelsData = [];
-                let routeLabelMarkers = [];\n                let roundaboutMarkers = [];
+                let routeLabelMarkers = [];
+                let roundaboutMarkers = [];
                 let roadLevelLines = [];
                 let lastRoundabouts = [];
                 let lastRoadLevels = [];
