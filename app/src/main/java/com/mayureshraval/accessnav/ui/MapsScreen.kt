@@ -4892,6 +4892,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun stopInAppNavigation(clearRouteToo: Boolean) {
+        rerouteGen++
+        rerouteInFlight = false
         navActive = false
         lastGuidance = null
         sheetExpanded = false
@@ -4984,7 +4986,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     }
                 }
             }
-            if (!switchedAlt && nowMs - lastRerouteAtMs >= 3_500L) {
+            if (!switchedAlt && nowMs - lastRerouteAtMs >= 15_000L) {
                 lastRerouteAtMs = nowMs
                 rerouteFromCurrentPosition(rawPos, dest, label)
             }
@@ -4996,9 +4998,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     /** Seamlessly fetches a fresh route from current off-route position without clearing the active HUD. */
     private fun rerouteFromCurrentPosition(origin: GeoPoint, target: GeoPoint, label: String) {
-        lastProgressSegIdx = -1
-        lastProgressPoint = null
-        lastJsProgressPoint = null
+        // GPS can report several consecutive off-route fixes while one network request is
+        // running. Keep exactly one reroute in flight; otherwise each fix invalidates the
+        // previous generation and the HUD can remain in REROUTING forever.
+        if (rerouteInFlight) return
+        rerouteInFlight = true
         val rGen = ++rerouteGen
         val travelMode = prefs.travelMode
         val preferApi3d = mode == Mode.API_3D && hasApiKey && !prefs.isMapsManualLimitReached()
@@ -5006,30 +5010,49 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         refresh3dHud()
         refreshMinimal()
         Thread {
-            val routes = if (preferApi3d) {
-                recordMapsApiUseWithRotation()
-                fetchRoutesApi(origin, target).ifEmpty {
+            val routes = runCatching {
+                if (preferApi3d) {
+                    recordMapsApiUseWithRotation()
+                    fetchRoutesApi(origin, target).ifEmpty {
+                        OsrmRouter.fetchRoutes(origin.latitude, origin.longitude, target.latitude, target.longitude, travelMode).map { r ->
+                            ComputedRoute(r.distanceMeters, r.durationSeconds, r.description, r.points.map { GeoPoint(it.latitude, it.longitude) }, emptyList(), r.steps)
+                        }
+                    }
+                } else {
                     OsrmRouter.fetchRoutes(origin.latitude, origin.longitude, target.latitude, target.longitude, travelMode).map { r ->
                         ComputedRoute(r.distanceMeters, r.durationSeconds, r.description, r.points.map { GeoPoint(it.latitude, it.longitude) }, emptyList(), r.steps)
+                    }.ifEmpty {
+                        if (hasApiKey && !prefs.isMapsManualLimitReached()) {
+                            recordMapsApiUseWithRotation()
+                            fetchRoutesApi(origin, target)
+                        } else {
+                            emptyList()
+                        }
                     }
                 }
-            } else {
-                OsrmRouter.fetchRoutes(origin.latitude, origin.longitude, target.latitude, target.longitude, travelMode).map { r ->
-                    ComputedRoute(r.distanceMeters, r.durationSeconds, r.description, r.points.map { GeoPoint(it.latitude, it.longitude) }, emptyList(), r.steps)
-                }.ifEmpty {
-                    if (hasApiKey && !prefs.isMapsManualLimitReached()) {
-                        recordMapsApiUseWithRotation()
-                        fetchRoutesApi(origin, target)
-                    } else {
-                        emptyList()
-                    }
-                }
+            }.getOrElse {
+                AppLog.d("Maps", "Reroute request failed: ${it.message}")
+                emptyList()
             }
-            val chosen = routes.firstOrNull() ?: return@Thread
+            val chosen = routes.firstOrNull { it.points.size >= 2 && it.steps.isNotEmpty() }
+                ?: routes.firstOrNull { it.points.size >= 2 }
             host.runOnUiThread {
-                if (rGen != rerouteGen || !navActive || destPos != target || chosen.points.size < 2) return@runOnUiThread
+                if (rGen != rerouteGen) return@runOnUiThread
+                rerouteInFlight = false
+                if (!navActive || destPos != target) return@runOnUiThread
+                if (chosen == null) {
+                    routeStatusNote = "Route refresh failed · keeping current route"
+                    refresh3dHud()
+                    refreshMinimal()
+                    AppLog.d("Maps", "Reroute returned no usable route; retaining current route")
+                    return@runOnUiThread
+                }
+                lastProgressSegIdx = -1
+                lastProgressPoint = null
+                lastSnappedPosition = null
+                lastJsProgressPoint = null
                 routeOptions = routes
-                selectedRouteIndex = 0
+                selectedRouteIndex = routes.indexOf(chosen).coerceAtLeast(0)
                 dismissedFasterAltKey = null
                 activeRoutePoints = chosen.points
                 activeTrafficIntervals = chosen.trafficIntervals
@@ -5707,6 +5730,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun clearRoute() {
         searchGen++
         rerouteGen++
+        rerouteInFlight = false
         searchEditingWhileLocked = false
         lastProgressSegIdx = -1
         lastProgressPoint = null
