@@ -29,6 +29,10 @@ class VoiceGuidance(context: Context) {
     /** Locale last handed to the TTS engine, so a changed setting is applied once, live. */
     private var appliedLocale: String? = null
     var preferNaturalVoice: Boolean = true
+        set(value) {
+            field = value
+            if (ready) configureVoice(tts, localeFor(speechLocale))
+        }
     var hindiPlaceNames: Boolean = true
 
     private val planner = VoicePlanner()
@@ -163,7 +167,6 @@ class VoiceGuidance(context: Context) {
             return
         }
         if (!preferNaturalVoice) return
-        val tag = locale.toLanguageTag()
         val best = engine.voices.orEmpty()
             .filter { it.locale.language == locale.language && (it.locale.country == locale.country || it.locale.country.isBlank()) }
             .maxWithOrNull(compareBy<android.speech.tts.Voice> { it.quality }.thenBy { if (it.isNetworkConnectionRequired) 1 else 0 })
