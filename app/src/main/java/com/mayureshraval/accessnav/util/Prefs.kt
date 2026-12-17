@@ -658,6 +658,11 @@ class Prefs(context: Context) {
         get() = sp.getString(K_ACTIVE_NAV_JSON, "") ?: ""
         set(v) = sp.edit().putString(K_ACTIVE_NAV_JSON, v).apply()
 
+    /** Last time in-app navigation was known to be running; a saved session this old is not resumed. */
+    var navAliveAtMs: Long
+        get() = sp.getLong(K_NAV_ALIVE_AT, 0L)
+        set(v) = sp.edit().putLong(K_NAV_ALIVE_AT, v).apply()
+
     /** Clusters this phone has already said hello to (decides 'F' vs 'R'). */
     fun isFirstPairing(clusterName: String): Boolean =
         !(sp.getStringSet(K_SEEN, emptySet()) ?: emptySet()).contains(clusterName)
@@ -776,6 +781,7 @@ class Prefs(context: Context) {
         private const val K_TRAVEL_MODE = "maps_travel_mode"
         private const val K_MAPS_VIEW_3D = "maps_view_3d"
         private const val K_ACTIVE_NAV_JSON = "maps_active_nav"
+        private const val K_NAV_ALIVE_AT = "maps_nav_alive_at"
         const val TRAVEL_BIKE = 0
         const val TRAVEL_CAR = 1
         const val TRAVEL_WALK = 2

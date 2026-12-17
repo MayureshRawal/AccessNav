@@ -407,4 +407,39 @@ class RouteNavigatorTest {
         assertEquals(5, state.stepIndex)
         assertFalse(state.offRoute)
     }
+
+    // Right turn at b, then a left turn 55 m later (e.g. under a flyover).
+    private fun flyoverSteps(): Pair<List<RouteNavigator.RouteStep>, RouteNavigator.LatLngPoint> {
+        val a = p(19.2500, 72.9700)
+        val b = p(19.2545, 72.9700)
+        val c = p(19.2545, 72.9745)
+        val d = p(19.2550, 72.9745)
+        return listOf(
+            RouteNavigator.RouteStep("DEPART", "Head north", 500, 60, a, b, listOf(a, b)),
+            RouteNavigator.RouteStep("TURN_RIGHT", "Turn right", 470, 70, b, c, listOf(b, c)),
+            RouteNavigator.RouteStep("TURN_LEFT", "Turn left", 55, 20, c, d, listOf(c, d)),
+        ) to d
+    }
+
+    @Test fun turnIconStaysUntilTheTurnIsActuallyMade() {
+        val (steps, dest) = flyoverSteps()
+        for (metersBefore in listOf(60.0, 40.0, 25.0, 12.0, 5.0)) {
+            val pos = p(19.2545 - metersBefore / 111_320.0, 72.9700)
+            val g = RouteNavigator.evaluate(steps, 0, pos, dest, "End", bearingDeg = 0f, speedKmh = 22)
+            assertEquals(0, g.stepIndex)
+            assertEquals(ClusterIcon.TURN_RIGHT, g.icon)
+        }
+    }
+
+    @Test fun advancesOnlyAfterTurningOntoTheNextLeg() {
+        val (steps, dest) = flyoverSteps()
+        val pastCorner = p(19.2545, 72.9700 + 12 / 105_000.0)
+        // Still pointing north just past the corner: the turn is not confirmed yet.
+        assertEquals(0, RouteNavigator.evaluate(steps, 0, pastCorner, dest, "End", bearingDeg = 5f, speedKmh = 20).stepIndex)
+        // Heading east along the next leg: confirmed.
+        assertEquals(1, RouteNavigator.evaluate(steps, 0, pastCorner, dest, "End", bearingDeg = 90f, speedKmh = 20).stepIndex)
+        // A stale course but clearly on the next leg: still advances.
+        val wellPast = p(19.2545, 72.9700 + 30 / 105_000.0)
+        assertEquals(1, RouteNavigator.evaluate(steps, 0, wellPast, dest, "End", bearingDeg = 5f, speedKmh = 20).stepIndex)
+    }
 }

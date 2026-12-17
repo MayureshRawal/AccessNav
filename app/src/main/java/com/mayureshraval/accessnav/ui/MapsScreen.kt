@@ -216,6 +216,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var currentStepIdx = 0
     private var lastGuidance: RouteNavigator.GuidanceState? = null
     private var lastRerouteAtMs = 0L
+    private var parkedNearDestSinceMs = 0L
+    private var lastNavHeartbeatMs = 0L
 
     private var followScooter = true
     private var is3dTilt = true
@@ -2820,7 +2822,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
 
         if (navActive) {
-            updateInAppGuidance()
+            if (nowMs - lastNavHeartbeatMs >= 20_000L) {
+                lastNavHeartbeatMs = nowMs
+                prefs.navAliveAtMs = nowMs
+            }
+            // A bad fix (e.g. in a basement car park) must never take the app down.
+            try {
+                updateInAppGuidance()
+            } catch (e: Exception) {
+                AppLog.d("Maps", "Guidance update failed: ${e.javaClass.simpleName}: ${e.message}")
+            }
         }
         checkBikeRestrictionAhead()
         if (mode == Mode.API_3D) {
@@ -5141,7 +5152,25 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             ),
         )
 
-        if (guidance.arrived) {
+        val nowMs = System.currentTimeMillis()
+        // Car parks: the drop-off spot is often well over 30 m from the pin, and GPS drifts
+        // indoors, so the rider can sit "off route" next to the destination for ever. Treat a
+        // rider who has stopped near the destination (on the last leg, or off route) as arrived,
+        // instead of looping through reroutes.
+        var arrivedParked = false
+        if (dest != null && !guidance.arrived) {
+            val toDest = distanceMeters(rawPos, dest)
+            val onLastLeg = guidance.stepIndex >= routeSteps.lastIndex
+            val nearEnough = (onLastLeg && toDest <= 100.0) || (guidance.offRoute && toDest <= 150.0)
+            if (nearEnough && currentSpeedKmh <= 5) {
+                if (parkedNearDestSinceMs == 0L) parkedNearDestSinceMs = nowMs
+                arrivedParked = nowMs - parkedNearDestSinceMs >= 20_000L
+            } else {
+                parkedNearDestSinceMs = 0L
+            }
+        }
+        if (guidance.arrived || arrivedParked) {
+            parkedNearDestSinceMs = 0L
             routeStatusNote = "Arrived at $label"
             host.toast("Arrived at $label")
             navActive = false
@@ -5153,7 +5182,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             return
         }
 
-        val nowMs = System.currentTimeMillis()
         if (guidance.offRoute && dest != null) {
             // Instant 0-ms switch if the rider actually turned onto one of our already-loaded alternate routes!
             val rawNavPt = rawPos.toNav()
@@ -6343,6 +6371,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 .put("locked", routeSelectionLocked)
                 .put("routes", routesJson)
             prefs.activeNavJson = root.toString()
+            if (navActive) prefs.navAliveAtMs = System.currentTimeMillis()
         } catch (_: Exception) {
         }
     }
@@ -6352,6 +6381,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (raw.isBlank()) return
         try {
             val root = JSONObject(raw)
+            // A navigation session the app was not running for a while (crash, phone restart,
+            // trip over) is not resumed: otherwise the old destination and turn-by-turn come
+            // back long after the ride ended.
+            if (root.optBoolean("nav", false) &&
+                System.currentTimeMillis() - prefs.navAliveAtMs > NAV_RESUME_WINDOW_MS
+            ) {
+                AppLog.d("Maps", "Dropping stale saved navigation session")
+                prefs.activeNavJson = ""
+                return
+            }
             val dLat = root.optDouble("dLat", Double.NaN)
             val dLng = root.optDouble("dLng", Double.NaN)
             if (dLat.isNaN() || dLng.isNaN()) return
@@ -7987,6 +8026,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     companion object {
+        /** A saved navigation session older than this (since the app last ran it) is dropped, not resumed. */
+        private const val NAV_RESUME_WINDOW_MS = 15 * 60_000L
+
         internal fun formatDist(m: Double): String =
             if (m < 1000) "${(m / 10).toInt() * 10} m" else String.format(Locale.US, "%.1f km", m / 1000.0)
 

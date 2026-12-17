@@ -80,6 +80,27 @@ object AppLog {
         writer.post { prune(d) }
     }
 
+    /**
+     * Writes any crash's stack trace to the log file before the app dies, so the next
+     * Troubleshooting log shows what crashed. Safe to call more than once.
+     */
+    fun installCrashLogger() {
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        if (prev is CrashHandler) return
+        Thread.setDefaultUncaughtExceptionHandler(CrashHandler(prev))
+    }
+
+    private class CrashHandler(private val prev: Thread.UncaughtExceptionHandler?) : Thread.UncaughtExceptionHandler {
+        override fun uncaughtException(t: Thread, e: Throwable) {
+            try {
+                d("CRASH", "Uncaught exception on thread ${t.name}: " + Log.getStackTraceString(e))
+                flushNow()
+            } catch (_: Throwable) {
+            }
+            prev?.uncaughtException(t, e)
+        }
+    }
+
     fun snapshot(): List<String> = synchronized(lines) { lines.toList() }
 
     /**

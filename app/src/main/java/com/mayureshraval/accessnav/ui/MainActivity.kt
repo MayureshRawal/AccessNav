@@ -67,6 +67,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         AppLog.attach(this)
+        AppLog.installCrashLogger()
         prefs = Prefs(this)
         val mode = themeMode()
         val light = mode == Palette.Mode.LIGHT || mode == Palette.Mode.PAPER
