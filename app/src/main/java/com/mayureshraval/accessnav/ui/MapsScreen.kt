@@ -3199,9 +3199,20 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             inp.requestFocus()
             if (!clearFirst) inp.selectAll()
             if (inp === searchInput) {
-                renderSuggestions(quickLocationSuggestions())
+                suggestionsCard.removeAllViews()
+                if (renderRecentSearchesInto(suggestionsCard, minimal = false)) {
+                    suggestionsCard.visibility = View.VISIBLE
+                    syncBottomChrome()
+                } else {
+                    renderSuggestions(quickLocationSuggestions())
+                }
             } else {
-                renderMinimalSuggestions(quickLocationSuggestions())
+                minSuggestionsCard.removeAllViews()
+                if (renderRecentSearchesInto(minSuggestionsCard, minimal = true)) {
+                    minSuggestionsCard.visibility = View.VISIBLE
+                } else {
+                    renderMinimalSuggestions(quickLocationSuggestions())
+                }
             }
             syncBottomChrome()
             val imm = host.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
