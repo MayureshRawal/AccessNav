@@ -81,6 +81,24 @@ object FuelStore {
         return found
     }
 
+    /**
+     * Rejects a detected bar increase that was not a real refill (for example,
+     * a temporary gauge jump over a bump). Restore the previous bar level and
+     * restart learning from this ODO without treating the jump as fuel added.
+     */
+    fun rejectDetectedRefill(ctx: Context, refill: Refill) = change(ctx) { s ->
+        s.copy(
+            refills = s.refills.filterNot { it.id == refill.id },
+            gaugeBars = refill.barsBefore.takeIf { it >= 0 },
+            lastOdoKm = maxOf(s.lastOdoKm ?: refill.odoKm, refill.odoKm),
+            segBar = refill.barsBefore.takeIf { it >= 0 },
+            segStartKm = refill.odoKm,
+            segClean = false,
+            pendingBars = null,
+            pendingCount = 0,
+        )
+    }
+
     /** Saves what the rider typed for a refill (or a new refill added by hand). */
     fun save(ctx: Context, refill: Refill) = change(ctx) { s ->
         val list = s.refills.filter { it.id != refill.id } + refill

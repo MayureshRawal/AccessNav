@@ -444,6 +444,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val fuelRiskText: TextView
     private val fuelSummaryBox: LinearLayout
     private val fuelPlanText: TextView
+    private val fuelEstimateToggleBtn: TextView
+    private var fuelEstimateVisible: Boolean = true
     private val fuelGaugeView: RouteFuelGaugeView
     private val navTurnRing = TurnRingView(ui.ctx)
     private val navStatusBadge: TextView
@@ -970,7 +972,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             isClickable = true
             isFocusable = true
             background = ui.accentPressable(14)
-            setOnClickListener { navigateToInspectedPlace(autoStartNav = true) }
+            setOnClickListener { navigateToInspectedPlace(autoStartNav = false) }
         }
         inspectTopCard = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1538,13 +1540,32 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
 
         fuelPlanText = ui.text("", 11.5f, Palette.TEXT_SOFT, Ui.Weight.BOLD)
+        fuelEstimateToggleBtn = ui.text("Fuel estimate: ON", 10.5f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
+            gravity = Gravity.CENTER
+            isSingleLine = true
+            setPadding(ui.dp(9), ui.dp(5), ui.dp(9), ui.dp(5))
+            background = ui.rounded(Palette.SURFACE, 10, Palette.BORDER)
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Show or hide fuel estimate markers on map"
+            setOnClickListener {
+                fuelEstimateVisible = !fuelEstimateVisible
+                text = if (fuelEstimateVisible) "Fuel estimate: ON" else "Fuel estimate: OFF"
+                pushFuelMarkersToJs()
+            }
+        }
         fuelGaugeView = RouteFuelGaugeView(ui.ctx, ui::dp)
         fuelSummaryBox = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
             background = ui.rounded(Palette.INSET, 12, Palette.BORDER)
             setPadding(ui.dp(10), ui.dp(7), ui.dp(10), ui.dp(7))
             visibility = View.GONE
-            addView(fuelPlanText)
+            addView(LinearLayout(ui.ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(fuelPlanText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(fuelEstimateToggleBtn)
+            })
             addView(fuelGaugeView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = ui.dp(4)
             })
@@ -1642,7 +1663,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             addView(bottomSheet, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         api3dContainer.addView(pinOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        topStack.elevation = ui.dp(24).toFloat()
+        topStack.bringToFront()
         api3dContainer.addView(topStack, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+        rightControlsCol.elevation = ui.dp(4).toFloat()
         api3dContainer.addView(rightControlsCol, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.TOP).apply {
             topMargin = ui.dp(84)
             marginEnd = ui.dp(12)
@@ -2214,6 +2238,44 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         jsEval("setRouteProgress($seg, ${pt.latitude}, ${pt.longitude});")
     }
 
+    /**
+     * Finds where this route first becomes geographically distinct from every
+     * alternative. Requiring a short sustained separation avoids pinning at
+     * harmless polyline jitter while keeping the pin close to the real fork.
+     */
+    private fun firstRouteDivergencePoint(
+        route: List<GeoPoint>,
+        otherRoutes: List<List<GeoPoint>>,
+    ): GeoPoint {
+        if (route.size < 2 || otherRoutes.isEmpty()) {
+            return route.getOrElse((route.size * 0.2).toInt().coerceIn(0, route.lastIndex)) { route.first() }
+        }
+        val sampledOthers = otherRoutes.filter { it.size >= 2 }.map { other ->
+            val stride = (other.size / 180).coerceAtLeast(1)
+            other.filterIndexed { index, _ -> index % stride == 0 || index == other.lastIndex }
+        }
+        if (sampledOthers.isEmpty()) return route[(route.size * 0.2).toInt().coerceIn(0, route.lastIndex)]
+
+        var separatedRun = 0
+        var runStart = 0
+        for (i in 0 until route.lastIndex) {
+            val point = route[i]
+            val distinctFromEveryAlternative = sampledOthers.all { other ->
+                other.minOf { candidate -> distanceMeters(point, candidate) } >= 75.0
+            }
+            if (distinctFromEveryAlternative) {
+                if (separatedRun == 0) runStart = i
+                separatedRun++
+                if (separatedRun >= 3) return route[runStart]
+            } else {
+                separatedRun = 0
+            }
+        }
+        // Identical or nearly identical routes have no genuine fork; keep the
+        // marker away from the shared origin rather than stacking all pins there.
+        return route[(route.size * 0.2).toInt().coerceIn(0, route.lastIndex)]
+    }
+
     private fun pushRouteToJs(
         points: List<GeoPoint>,
         dest: GeoPoint,
@@ -2254,9 +2316,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val activeTier = tiers.getOrElse(chosenIndex) { RouteTrafficLogic.RouteTier.GREEN }
         val activeLabelObj = JSONObject()
         if (points.size >= 2 && activeDurS > 0) {
-            val midPt = points[(points.size * 0.44).toInt().coerceIn(0, points.lastIndex)]
+            val otherRoutePoints = alts.filterIndexed { idx, _ -> idx != chosenIndex }.map { it.points }
+            val midPt = firstRouteDivergencePoint(points, otherRoutePoints)
             val (l1, l2) = formatRouteBubble(activeDistM)
             activeLabelObj
+                .put("number", chosenIndex + 1)
                 .put("lat", midPt.latitude)
                 .put("lng", midPt.longitude)
                 .put("l1", l1)
@@ -2270,13 +2334,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 for (p in r.points) {
                     rPts.put(JSONObject().put("lat", p.latitude).put("lng", p.longitude))
                 }
-                val ratio = (0.58 + (idx % 3) * 0.11).coerceAtMost(0.78)
-                val altMid = r.points[(r.points.size * ratio).toInt().coerceIn(0, r.points.lastIndex)]
+                val otherRoutePoints = alts.filterIndexed { otherIdx, _ -> otherIdx != idx }.map { it.points }
+                val altMid = firstRouteDivergencePoint(r.points, otherRoutePoints)
                 val (a1, a2) = formatRouteBubble(r.distanceMeters)
                 val altTier = tiers.getOrElse(idx) { RouteTrafficLogic.RouteTier.YELLOW }
                 altsArr.put(
                     JSONObject()
                         .put("idx", idx)
+                        .put("number", idx + 1)
                         .put("pts", rPts)
                         .put("midLat", altMid.latitude)
                         .put("midLng", altMid.longitude)
@@ -2483,7 +2548,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun pushFuelMarkersToJs() {
-        jsEval("setFuelMarkers(${buildFuelMarkersJsonArray()});")
+        val markers = if (fuelEstimateVisible) buildFuelMarkersJsonArray() else JSONArray()
+        jsEval("setFuelMarkers($markers);")
     }
 
     private fun resume3dMap() {
@@ -2890,6 +2956,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             pinDropMode = true
             pinOverlay.visibility = View.VISIBLE
             pinBanner.visibility = View.VISIBLE
+            topStack.elevation = ui.dp(24).toFloat()
+            topStack.bringToFront()
             jsEval("setPinMode(true);")
             updateControlPills()
         }
@@ -3131,9 +3199,20 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             inp.requestFocus()
             if (!clearFirst) inp.selectAll()
             if (inp === searchInput) {
-                renderSuggestions(quickLocationSuggestions())
+                suggestionsCard.removeAllViews()
+                if (renderRecentSearchesInto(suggestionsCard, minimal = false)) {
+                    suggestionsCard.visibility = View.VISIBLE
+                    syncBottomChrome()
+                } else {
+                    renderSuggestions(quickLocationSuggestions())
+                }
             } else {
-                renderMinimalSuggestions(quickLocationSuggestions())
+                minSuggestionsCard.removeAllViews()
+                if (renderRecentSearchesInto(minSuggestionsCard, minimal = true)) {
+                    minSuggestionsCard.visibility = View.VISIBLE
+                } else {
+                    renderMinimalSuggestions(quickLocationSuggestions())
+                }
             }
             syncBottomChrome()
             val imm = host.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
@@ -3739,20 +3818,47 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
     }
 
-    private fun recentSearchSuggestions(): List<SearchSuggestion> {
+    private fun storedSearches(key: String): List<Pair<JSONObject, SearchSuggestion>> {
         return try {
-            val arr = JSONArray(recentSearchPrefs.getString("items", "[]"))
+            val arr = JSONArray(recentSearchPrefs.getString(key, "[]"))
             (0 until arr.length()).mapNotNull { i ->
                 val obj = arr.optJSONObject(i) ?: return@mapNotNull null
                 val lat = obj.optDouble("lat", Double.NaN)
                 val lng = obj.optDouble("lng", Double.NaN)
                 if (lat.isNaN() || lng.isNaN()) return@mapNotNull null
-                Triple(obj.optInt("count", 1), obj.optLong("updated", 0L),
-                    SearchSuggestion(obj.optString("title"), obj.optString("subtitle"),
-                        obj.optString("placeId").takeIf { it.isNotBlank() }, GeoPoint(lat, lng)))
-            }.sortedWith(compareByDescending<Triple<Int, Long, SearchSuggestion>> { it.first }.thenByDescending { it.second })
-                .map { it.third }
+                obj to SearchSuggestion(obj.optString("title"), obj.optString("subtitle"),
+                    obj.optString("placeId").takeIf { it.isNotBlank() }, GeoPoint(lat, lng))
+            }
         } catch (_: Exception) { emptyList() }
+    }
+
+    private fun recentSearchSuggestions(): List<SearchSuggestion> =
+        storedSearches("items").sortedByDescending { it.first.optLong("updated", 0L) }
+            .take(20).map { it.second }
+
+    private fun favoriteSearchSuggestions(): List<SearchSuggestion> =
+        storedSearches("favorites").map { it.second }
+
+    private fun frequentSearchSuggestions(): List<SearchSuggestion> =
+        storedSearches("items").filter { it.first.optInt("count", 1) > 1 }
+            .sortedWith(compareByDescending<Pair<JSONObject, SearchSuggestion>> { it.first.optInt("count", 1) }
+                .thenByDescending { it.first.optLong("updated", 0L) })
+            .take(3).map { it.second }
+
+    private fun isFavoriteSearch(item: SearchSuggestion): Boolean =
+        favoriteSearchSuggestions().any { it.title.equals(item.title, ignoreCase = true) }
+
+    private fun toggleFavoriteSearch(item: SearchSuggestion) {
+        val current = storedSearches("favorites").map { it.second }.toMutableList()
+        val exists = current.any { it.title.equals(item.title, ignoreCase = true) }
+        val next = if (exists) current.filterNot { it.title.equals(item.title, ignoreCase = true) } else current + item
+        val arr = JSONArray()
+        next.forEach { saved ->
+            arr.put(JSONObject().put("title", saved.title).put("subtitle", saved.subtitle)
+                .put("lat", saved.point?.latitude ?: return@forEach)
+                .put("lng", saved.point?.longitude ?: return@forEach).put("placeId", saved.placeId ?: ""))
+        }
+        recentSearchPrefs.edit().putString("favorites", arr.toString()).apply()
     }
 
     private fun recordRecentSearch(title: String, subtitle: String, point: GeoPoint, placeId: String?) {
@@ -3770,35 +3876,44 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             kept.put(JSONObject().put("title", title).put("subtitle", subtitle).put("lat", point.latitude)
                 .put("lng", point.longitude).put("placeId", placeId ?: "").put("count", count)
                 .put("updated", System.currentTimeMillis()))
+            while (kept.length() > 20) kept.remove(0)
             recentSearchPrefs.edit().putString("items", kept.toString()).apply()
         } catch (_: Exception) { AppLog.d("Maps", "Could not save recent search") }
     }
 
     private fun renderRecentSearchesInto(card: LinearLayout, minimal: Boolean): Boolean {
+        val favorites = favoriteSearchSuggestions()
+        val frequent = frequentSearchSuggestions()
         val recent = recentSearchSuggestions()
-        if (recent.isEmpty()) return false
+        if (favorites.isEmpty() && frequent.isEmpty() && recent.isEmpty()) return false
         val scroller = android.widget.ScrollView(ui.ctx).apply { isFillViewport = true; overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS }
         val content = LinearLayout(ui.ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8)) }
-        content.addView(ui.text("Recent searches", 11f, Palette.MUTED, Ui.Weight.BOLD))
-        (if (showAllRecentSearches) recent else recent.take(3)).forEach { item ->
-            val row = buildSuggestionRow(item = item, onTap = {
-                if (minimal) pickMinimalSuggestion(item, launchExternal = false) else pickSuggestion(item)
-            })
-            content.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        }
-        if (recent.size > 3) {
-            content.addView(ui.text(if (showAllRecentSearches) "Show less  ▴" else "View all (${recent.size})  ▾", 12f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
-                gravity = Gravity.CENTER
-                setPadding(ui.dp(8), ui.dp(10), ui.dp(8), ui.dp(8))
-                isClickable = true; isFocusable = true
-                setOnClickListener {
-                    showAllRecentSearches = !showAllRecentSearches
-                    if (minimal) renderMinimalSuggestions(emptyList()) else renderSuggestions(emptyList())
+        fun section(title: String, items: List<SearchSuggestion>, limit: Int) {
+            if (items.isEmpty()) return
+            content.addView(ui.text(title, 11f, Palette.MUTED, Ui.Weight.BOLD).apply { setPadding(ui.dp(4), ui.dp(8), 0, ui.dp(3)) })
+            items.take(limit).forEach { item ->
+                val wrap = LinearLayout(ui.ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                wrap.addView(buildSuggestionRow(item = item, onTap = {
+                    if (minimal) pickMinimalSuggestion(item, launchExternal = false) else pickSuggestion(item)
+                }), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                val star = ui.text(if (isFavoriteSearch(item)) "★" else "☆", 22f, Palette.ACCENT, Ui.Weight.BOLD).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8))
+                    setOnClickListener {
+                        toggleFavoriteSearch(item)
+                        card.removeAllViews()
+                        renderRecentSearchesInto(card, minimal)
+                    }
                 }
-            })
+                wrap.addView(star)
+                content.addView(wrap)
+            }
         }
+        section("★ Favourites", favorites, 20)
+        section("Frequently searched", frequent, 3)
+        section("Recent searches", recent, 3)
         scroller.addView(content)
-        card.addView(scroller, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(240)))
+        card.addView(scroller, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(260)))
         return true
     }
 
@@ -4947,6 +5062,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         lastProgressPoint = null
         lastJsProgressPoint = null
         destPos = target
+        if (!samePlace) recordRecentSearch(label, queryText.orEmpty(), target, placeId)
         destLabel = label
         destPlaceId = placeId
         destQueryText = queryText
@@ -5079,6 +5195,21 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             host.requestMapLocation()
             host.toast("Allow Location to start live turn-by-turn navigation")
             return
+        }
+        // Starting navigation commits the route currently being previewed and
+        // removes the alternatives from the live navigation map.
+        previewRouteIndex = null
+        routeSelectionLocked = true
+        if (activeRoutePoints.size >= 2) {
+            pushRouteToJs(
+                points = activeRoutePoints,
+                dest = destPos!!,
+                label = destLabel ?: "Destination",
+                fitCamera = false,
+                trafficIntervals = activeTrafficIntervals,
+                alts = emptyList(),
+                chosenIndex = selectedRouteIndex,
+            )
         }
         hideSuggestions()
         hideKeyboard()
@@ -5351,28 +5482,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun previewRouteOption(idx: Int) {
-        val chosen = routeOptions.getOrNull(idx) ?: return
-        val dest = destPos ?: return
-        if (idx == selectedRouteIndex) {
-            host.toast("This route is already selected")
-            return
-        }
+        if (idx !in routeOptions.indices) return
+        if (idx == selectedRouteIndex) return
+        // A map tap is a preview action: switch the highlighted/active candidate
+        // immediately and zoom to its complete bounds. The rider can still choose
+        // another route until Start Nav is pressed.
         previewRouteIndex = idx
-        pushRouteToJs(chosen.points, dest, destLabel ?: "Destination", fitCamera = false,
-            trafficIntervals = chosen.trafficIntervals, alts = routeOptions, chosenIndex = idx)
-        val road = chosen.description.ifBlank { "Route ${idx + 1}" }
-        AlertDialog.Builder(host, host.dialogTheme)
-            .setTitle("Route preview")
-            .setMessage("Previewing $road (${formatDist(chosen.distanceMeters.toDouble())}). Confirm to switch and lock this route.")
-            .setNegativeButton("Keep current route") { _, _ -> restoreActiveRoutePreview() }
-            .setPositiveButton("Confirm route") { _, _ ->
-                routeSelectionLocked = true
-                selectRouteOption(idx)
-                previewRouteIndex = null
-                host.toast("Route locked: $road")
-            }
-            .setOnCancelListener { restoreActiveRoutePreview() }
-            .show()
+        selectRouteOption(idx)
+        previewRouteIndex = idx
     }
 
     private fun computeRouteTiers(): List<RouteTrafficLogic.RouteTier> {
@@ -6634,6 +6751,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun refreshFuelUi() {
+        fuelEstimateToggleBtn.text = if (fuelEstimateVisible) "Fuel estimate: ON" else "Fuel estimate: OFF"
         val risk = activeFuelRiskNote
         if (!risk.isNullOrBlank()) {
             fuelRiskText.text = risk
@@ -6933,7 +7051,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 let placesService = null;
                 let trafficLines = [];
                 let altLines = [];
-                let fuelMarkers = [];
+                let fuelMarkers = new Map();
                 let lastFuelsData = [];
                 let routeLabelMarkers = [];
                 let bikeMarkers = [];
@@ -7095,12 +7213,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     map.addListener('heading_changed', () => {
                       AccessBridge.onCameraHeading(map.getHeading() || 0);
                     });
-                    map.addListener('zoom_changed', () => {
-                      if (lastFuelsData && lastFuelsData.length > 0) renderNonOverlappingFuelMarkers();
-                    });
-                    map.addListener('contextmenu', (e) => {
-                      if (e && e.latLng) AccessBridge.onLongPress(e.latLng.lat(), e.latLng.lng());
-                    });
+                    // Google Maps markers remain attached while the camera zooms/pans.
+                    // Recreating them on every camera/tiles event caused visible blinking.
+                    // Ignore the browser's early context-menu gesture; pin placement requires a deliberate 5-second hold.
                     map.addListener('click', (e) => {
                       if (pinModeActive && e && e.latLng) {
                         pinModeActive = false;
@@ -7128,8 +7243,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       clearTimeout(pressTimer);
                       pressTimer = setTimeout(() => {
                         if (lastLatLng) AccessBridge.onLongPress(lastLatLng.lat(), lastLatLng.lng());
-                      }, 550);
+                      }, 5000);
                     });
+                    map.addListener('mouseup', () => clearTimeout(pressTimer));
                     mapDiv.addEventListener('touchmove', (te) => {
                       if (te.touches && te.touches[0]) {
                         const dx = te.touches[0].clientX - downX;
@@ -7138,6 +7254,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       }
                     }, { passive: true });
                     mapDiv.addEventListener('touchend', () => clearTimeout(pressTimer), { passive: true });
+                    mapDiv.addEventListener('mouseup', () => clearTimeout(pressTimer), { passive: true });
                     mapDiv.addEventListener('touchcancel', () => clearTimeout(pressTimer), { passive: true });
 
                     window.setPinMode = function(on) {
@@ -7270,7 +7387,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
                 function fuelPinSvg(bars, kmText, colorHex) {
                   // Larger, clearer petrol markers so remaining bars are readable along the route.
-                  const barLabel = (bars <= 0 ? 'Res' : (bars + '/5'));
+                  const barLabel = (bars <= 0 ? 'Refill' : (bars + '/5'));
                   const textStr = barLabel + ' · ' + kmText;
                   let segs = '';
                   for (let i = 0; i < 5; i++) {
@@ -7317,29 +7434,50 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 }
 
                 function renderNonOverlappingFuelMarkers() {
-                  fuelMarkers.forEach(m => m.setMap(null));
-                  fuelMarkers = [];
-                  if (!map || !lastFuelsData || lastFuelsData.length === 0) return;
-                  // Prefer every checkpoint; only drop when two pins would stack on the same pixel.
-                  const placed = [];
-                  lastFuelsData.forEach(f => {
-                    if (fuelOverlapsRouteLabels(f.lat, f.lng)) return;
-                    const m = new google.maps.Marker({
-                      position: { lat: f.lat, lng: f.lng },
-                      map: map,
-                      title: 'Fuel ' + (f.bars <= 0 ? 'Reserve' : (f.bars + '/5 bars')) + ' at ' + f.km,
-                      zIndex: 55,
-                      clickable: false,
-                      optimized: false,
-                      icon: {
-                        url: fuelPinSvg(f.bars, f.km, f.color || '#16A34A'),
+                  if (!map) return;
+                  const wanted = new Set();
+                  (lastFuelsData || []).forEach(f => {
+                    // A route checkpoint is unique by remaining bars and route km.
+                    // Keep its Marker instance alive; update it in place instead of
+                    // clearing/recreating every pin on each sensor or camera update.
+                    const key = String(f.bars); // one checkpoint per fuel-bar transition
+                    wanted.add(key);
+                    const position = { lat: Number(f.lat), lng: Number(f.lng) };
+                    const iconUrl = fuelPinSvg(f.bars, f.km, f.color || '#16A34A');
+                    let marker = fuelMarkers.get(key);
+                    if (!marker) {
+                      marker = new google.maps.Marker({
+                        position: position,
+                        map: map,
+                        title: (f.bars <= 0 ? 'Refill here' : ('Fuel ' + f.bars + '/5 bars')) + ' · ' + f.km,
+                        zIndex: 55,
+                        clickable: false,
+                        optimized: false,
+                        icon: {
+                          url: iconUrl,
+                          scaledSize: new google.maps.Size(132, 44),
+                          anchor: new google.maps.Point(66, 42)
+                        }
+                      });
+                      fuelMarkers.set(key, marker);
+                    } else {
+                      marker.setPosition(position);
+                      marker.setTitle((f.bars <= 0 ? 'Refill here' : ('Fuel ' + f.bars + '/5 bars')) + ' · ' + f.km);
+                      marker.setIcon({
+                        url: iconUrl,
                         scaledSize: new google.maps.Size(132, 44),
                         anchor: new google.maps.Point(66, 42)
-                      }
-                    });
-                    fuelMarkers.push(m);
-                    placed.push(f);
+                      });
+                      if (marker.getMap() !== map) marker.setMap(map);
+                    }
                   });
+                  // Remove only checkpoints that no longer belong to the active route.
+                  for (const [key, marker] of fuelMarkers.entries()) {
+                    if (!wanted.has(key)) {
+                      marker.setMap(null);
+                      fuelMarkers.delete(key);
+                    }
+                  }
                 }
 
                 window.setFuelMarkers = function(fuels) {
@@ -7455,7 +7593,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   altLines.forEach(l => l.setMap(null));
                   altLines = [];
                   fuelMarkers.forEach(m => m.setMap(null));
-                  fuelMarkers = [];
+                  fuelMarkers.clear();
                   lastFuelsData = [];
                   routeLabelMarkers.forEach(m => m.setMap(null));
                   routeLabelMarkers = [];
@@ -7472,56 +7610,84 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     .replace(/"/g, '&quot;');
                 }
 
-                function routeBubbleSvg(l1, l2, isSelected, tier, w) {
-                  let bg, stroke, dot, subColor;
-                  if (tier === 0) {
-                    bg = isSelected ? '#14532D' : '#0F2E1D';
-                    stroke = isSelected ? '#4ADE80' : '#22C55E';
-                    dot = '#4ADE80';
-                    subColor = '#DCFCE7';
-                  } else if (tier === 2) {
-                    bg = isSelected ? '#450A0A' : '#2A0A0A';
-                    stroke = isSelected ? '#F87171' : '#EF4444';
-                    dot = '#F87171';
-                    subColor = '#FECACA';
-                  } else {
-                    bg = isSelected ? '#422006' : '#291504';
-                    stroke = isSelected ? '#FACC15' : '#EAB308';
-                    dot = '#FACC15';
-                    subColor = '#FEF08A';
-                  }
-                  const sw = isSelected ? '2.2' : '1.4';
-                  const op = isSelected ? '0.98' : '0.90';
-                  const cx = w / 2 + 4;
+                function routeNumberPinSvg(number, selected, tier) {
+                  const fill = selected ? '#2563EB' : (tier === 2 ? '#DC2626' : (tier === 1 ? '#D97706' : '#16A34A'));
+                  const stroke = selected ? '#DBEAFE' : '#FFFFFF';
                   const svg =
-                    '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="42" viewBox="0 0 ' + w + ' 42">' +
-                    '<rect x="1" y="1" width="' + (w - 2) + '" height="34" rx="10" fill="' + bg + '" fill-opacity="' + op + '" stroke="' + stroke + '" stroke-width="' + sw + '"/>' +
-                    '<circle cx="11" cy="18" r="4" fill="' + dot + '"/>' +
-                    '<text x="' + cx + '" y="14.5" text-anchor="middle" font-family="sans-serif" font-size="10.5" font-weight="700" fill="#FFFFFF">' + escXml(l1) + '</text>' +
-                    '<text x="' + cx + '" y="27.5" text-anchor="middle" font-family="sans-serif" font-size="9.5" font-weight="600" fill="' + subColor + '">' + escXml(l2) + '</text>' +
-                    '<polygon points="' + ((w / 2) - 5) + ',35 ' + ((w / 2) + 5) + ',35 ' + (w / 2) + ',41" fill="' + stroke + '"/>' +
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="38" height="46" viewBox="0 0 38 46">' +
+                    '<path d="M19 2C9.6 2 2 9.4 2 18.5C2 30 19 44 19 44S36 30 36 18.5C36 9.4 28.4 2 19 2Z" fill="' + fill + '" stroke="' + stroke + '" stroke-width="2.2"/>' +
+                    '<circle cx="19" cy="18" r="11.5" fill="#FFFFFF" fill-opacity="0.16"/>' +
+                    '<text x="19" y="23" text-anchor="middle" font-family="sans-serif" font-size="15" font-weight="800" fill="#FFFFFF">' + escXml(number) + '</text>' +
                     '</svg>';
                   return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg);
                 }
 
-                function addRouteBubble(lat, lng, l1, l2, isSelected, altIdx, tier) {
-                  if (!map || lat == null || lng == null || !l1) return;
-                  const maxLen = Math.max((l1 || '').length, (l2 || '').length);
-                  const w = Math.max(126, Math.min(208, Math.round(maxLen * 6.5 + 30)));
+                function routeLabelPosition(preferred, routePoints) {
+                  if (!map || !preferred || !Array.isArray(routePoints) || routePoints.length < 2) return preferred;
+                  const proj = map.getProjection && map.getProjection();
+                  if (!proj) return preferred;
+                  const zoom = map.getZoom ? (map.getZoom() || 12) : 12;
+                  const scale = Math.pow(2, zoom);
+                  const pixel = p => {
+                    const q = proj.fromLatLngToPoint(new google.maps.LatLng(p.lat, p.lng));
+                    return q ? { x: q.x * scale, y: q.y * scale } : null;
+                  };
+                  const obstacles = [];
+                  fuelMarkers.forEach(m => {
+                    const p = m.getPosition();
+                    if (p) obstacles.push({ p: pixel({ lat: p.lat(), lng: p.lng() }), hw: 72, hh: 30 });
+                  });
+                  routeLabelMarkers.forEach(m => {
+                    const p = m.getPosition();
+                    if (p) obstacles.push({ p: pixel({ lat: p.lat(), lng: p.lng() }), hw: 28, hh: 34 });
+                  });
+                  const origin = pixel(preferred);
+                  if (!origin) return preferred;
+                  let base = 0, bestBase = Infinity;
+                  routePoints.forEach((p, i) => {
+                    const q = pixel(p);
+                    if (!q) return;
+                    const d = Math.hypot(q.x - origin.x, q.y - origin.y);
+                    if (d < bestBase) { bestBase = d; base = i; }
+                  });
+                  const candidates = [];
+                  for (let radius = 0; radius <= 8; radius++) {
+                    for (const sign of (radius === 0 ? [0] : [-1, 1])) {
+                      const i = Math.max(0, Math.min(routePoints.length - 1, base + radius * sign));
+                      if (!candidates.includes(i)) candidates.push(i);
+                    }
+                  }
+                  let best = preferred, bestScore = -Infinity;
+                  candidates.forEach(i => {
+                    const p = routePoints[i], q = pixel(p);
+                    if (!q) return;
+                    let score = 1000 - Math.hypot(q.x - origin.x, q.y - origin.y) * 0.35;
+                    obstacles.forEach(o => {
+                      if (!o.p) return;
+                      const dx = Math.abs(q.x - o.p.x), dy = Math.abs(q.y - o.p.y);
+                      if (dx < 86 && dy < 48) score -= (86 - dx) * (48 - dy) / 3;
+                    });
+                    if (score > bestScore) { bestScore = score; best = p; }
+                  });
+                  return best;
+                }
+
+                function addRouteBubble(lat, lng, number, isSelected, altIdx, tier, routePoints) {
+                  if (!map || lat == null || lng == null) return;
+                  const preferred = { lat: lat, lng: lng };
+                  const position = routeLabelPosition(preferred, routePoints);
                   const m = new google.maps.Marker({
-                    position: { lat: lat, lng: lng },
+                    position: position,
                     map: map,
-                    zIndex: isSelected ? 42 : 40,
+                    zIndex: 40 + routeLabelMarkers.length,
                     clickable: altIdx >= 0,
                     icon: {
-                      url: routeBubbleSvg(l1, l2 || '', isSelected, (typeof tier === 'number') ? tier : (isSelected ? 0 : 1), w),
-                      scaledSize: new google.maps.Size(w, 42),
-                      anchor: new google.maps.Point(w / 2, 41)
+                      url: routeNumberPinSvg(number || (altIdx + 1), isSelected, tier),
+                      scaledSize: new google.maps.Size(38, 46),
+                      anchor: new google.maps.Point(19, 44)
                     }
                   });
-                  if (altIdx >= 0) {
-                    m.addListener('click', () => AccessBridge.onSelectAltRoute(altIdx));
-                  }
+                  if (altIdx >= 0) m.addListener('click', () => AccessBridge.onSelectAltRoute(altIdx));
                   routeLabelMarkers.push(m);
                 }
 
@@ -7592,34 +7758,104 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   }
                 }
 
+                function routePointDistanceMeters(a, b) {
+                  const lat = (a.lat + b.lat) * 0.5 * Math.PI / 180;
+                  const dx = (a.lng - b.lng) * 111320 * Math.cos(lat);
+                  const dy = (a.lat - b.lat) * 110540;
+                  return Math.hypot(dx, dy);
+                }
+
+                function nearestDistanceToRoute(point, route) {
+                  if (!route || route.length < 2) return Infinity;
+                  const latScale = 110540;
+                  const lngScale = 111320 * Math.cos(point.lat * Math.PI / 180);
+                  const px = point.lng * lngScale, py = point.lat * latScale;
+                  let best = Infinity;
+                  for (let i = 0; i < route.length - 1; i++) {
+                    const ax = route[i].lng * lngScale, ay = route[i].lat * latScale;
+                    const bx = route[i + 1].lng * lngScale, by = route[i + 1].lat * latScale;
+                    const dx = bx - ax, dy = by - ay;
+                    const len2 = dx * dx + dy * dy;
+                    const t = len2 > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2)) : 0;
+                    const d = Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+                    if (d < best) best = d;
+                  }
+                  return best;
+                }
+
+                // Return the beginning of the first sustained fork, never a point
+                // that is still sitting on top of another candidate route.
+                function firstClearDivergence(routePoints, otherRoutes) {
+                  if (!routePoints || routePoints.length < 2 || !otherRoutes.length) return null;
+                  const thresholdM = 60;
+                  const sustainedM = 160;
+                  let firstIndex = -1, sustained = 0;
+                  for (let i = 0; i < routePoints.length; i++) {
+                    const p = routePoints[i];
+                    const clear = otherRoutes.every(other => nearestDistanceToRoute(p, other) > thresholdM);
+                    if (!clear) {
+                      firstIndex = -1;
+                      sustained = 0;
+                      continue;
+                    }
+                    if (firstIndex < 0) firstIndex = i;
+                    if (i > firstIndex) sustained += routePointDistanceMeters(routePoints[i - 1], p);
+                    if (sustained >= sustainedM) return routePoints[firstIndex];
+                  }
+                  return null;
+                }
+
+                function addRouteTapTarget(routePoints, routeIdx) {
+                  if (!map || !routePoints || routePoints.length < 2) return;
+                  const hitTarget = new google.maps.Polyline({
+                    path: routePoints, geodesic: true, strokeColor: '#FFFFFF',
+                    strokeOpacity: 0.01, strokeWeight: 26, map: map,
+                    zIndex: 32, clickable: true
+                  });
+                  hitTarget.addListener('click', () => AccessBridge.onSelectAltRoute(routeIdx));
+                  altLines.push(hitTarget);
+                }
+
                 function drawRouteLines(points, spans, alts, activeLabel) {
                   clearRouteLinesOnly();
                   if (!map || !points || points.length < 2) return;
+                  const activeIndex = activeLabel && activeLabel.number ? activeLabel.number - 1 : 0;
+                  const all = [{ idx: activeIndex, pts: points }]
+                    .concat((alts || []).filter(a => a && a.pts && a.pts.length >= 2)
+                      .map(a => ({ idx: a.idx, pts: a.pts })));
+
+                  // Keep the normal neutral route styling. Add a wide, transparent
+                  // hit target so the complete route—not just its fork marker—is tappable.
+                  all.forEach(route => addRouteTapTarget(route.pts, route.idx));
 
                   if (alts && alts.length > 0) {
                     alts.forEach(alt => {
                       if (!alt || !alt.pts || alt.pts.length < 2) return;
                       const altCasing = new google.maps.Polyline({
-                        path: alt.pts, geodesic: true, strokeColor: '#1E293B', strokeOpacity: 0.72, strokeWeight: 9, map: map, zIndex: 5, clickable: true
+                        path: alt.pts, geodesic: true, strokeColor: '#1E293B', strokeOpacity: 0.58, strokeWeight: 9, map: map, zIndex: 5, clickable: true
                       });
                       const altCore = new google.maps.Polyline({
-                        path: alt.pts, geodesic: true, strokeColor: '#94A3B8', strokeOpacity: 0.88, strokeWeight: 5.5, map: map, zIndex: 6, clickable: true
+                        path: alt.pts, geodesic: true, strokeColor: '#94A3B8', strokeOpacity: 0.82, strokeWeight: 5.5, map: map, zIndex: 6, clickable: true
                       });
                       const handler = () => AccessBridge.onSelectAltRoute(alt.idx);
                       altCasing.addListener('click', handler);
                       altCore.addListener('click', handler);
                       altLines.push(altCasing, altCore);
-                      if (alt.l1 && alt.midLat != null && alt.midLng != null) {
-                        addRouteBubble(alt.midLat, alt.midLng, alt.l1, alt.l2, false, alt.idx, alt.tier);
-                      }
                     });
                   }
                   drawActiveLinesOnly(points, spans);
+
+                  // One numbered marker per route, at its first sustained and
+                  // geographically clear divergence from every other candidate.
+                  all.forEach(route => {
+                    const others = all.filter(other => other.idx !== route.idx).map(other => other.pts);
+                    const fork = firstClearDivergence(route.pts, others);
+                    if (fork) addRouteBubble(fork.lat, fork.lng, route.idx + 1,
+                      route.idx === activeIndex, route.idx, Math.min(2, Math.max(0, route.idx)), route.pts);
+                  });
+
                   drawRoadLevelOverlays(points, lastRoadLevels);
                   drawBikeRestrictions(points, lastBikeSpans);
-                  if (activeLabel && activeLabel.l1 && activeLabel.lat != null && activeLabel.lng != null) {
-                    addRouteBubble(activeLabel.lat, activeLabel.lng, activeLabel.l1, activeLabel.l2, true, -1, activeLabel.tier);
-                  }
                 }
 
                 window.setRouteProgress = function(segIdx, pLat, pLng) {
@@ -7760,7 +7996,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     points.forEach(p => bounds.extend(p));
                     bounds.extend(dest);
                     map.fitBounds(bounds, { top: 90, bottom: 170, left: 40, right: 60 });
-                    setTimeout(renderNonOverlappingFuelMarkers, 140);
+                    // Markers are already retained and repositioned by setFuelMarkers.
                   }
                 };
 

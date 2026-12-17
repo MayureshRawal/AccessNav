@@ -79,7 +79,7 @@ class MainActivity : Activity() {
         styleSystemBars(light)
         // After a theme change the app reopens on the tab it was on.
         val reopen = savedInstanceState?.getString(STATE_TAB)?.let { n -> Tab.entries.firstOrNull { it.name == n } }
-        if (setupComplete()) showTab(reopen ?: Tab.RIDE) else showSetup()
+        showTab(reopen ?: Tab.RIDE)
         checkForUpdateIfDue()
         openRefillFrom(intent)
         openMaintenanceFrom(intent)
@@ -574,7 +574,15 @@ class MainActivity : Activity() {
         Build.VERSION.SDK_INT < 33 || granted(Manifest.permission.POST_NOTIFICATIONS)
 
     fun requestNotificationPermission() {
-        if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFICATIONS)
+        if (Build.VERSION.SDK_INT < 33 || hasNotificationPermission()) return
+        AlertDialog.Builder(this, dialogTheme)
+            .setTitle("Allow notifications?")
+            .setMessage("Notifications show bike connection status and important ride alerts while Mayuresh Nav is in the background. You can still use the app if you decline.")
+            .setPositiveButton("Continue") { _, _ ->
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFICATIONS)
+            }
+            .setNegativeButton("Not now", null)
+            .show()
     }
 
     /** Contacts allowed, so callers show with their saved names. */
@@ -582,11 +590,19 @@ class MainActivity : Activity() {
 
     /** Android's Contacts prompt; once it has been turned down twice Android won't show it again, so App Info opens instead. */
     fun requestContactsPermission() {
+        if (hasContactsPermission()) return
         if (prefs.contactsDenials >= 2) {
             toast("Allow Contacts under Permissions")
             openAppInfo(packageName)
         } else {
-            requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), REQ_CONTACTS)
+            AlertDialog.Builder(this, dialogTheme)
+                .setTitle("Show caller names?")
+                .setMessage("Contacts access lets Mayuresh Nav match incoming phone numbers to names saved on your phone. Contacts are read on this device and are not needed for navigation.")
+                .setPositiveButton("Continue") { _, _ ->
+                    requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), REQ_CONTACTS)
+                }
+                .setNegativeButton("Not now", null)
+                .show()
         }
     }
 
@@ -619,15 +635,35 @@ class MainActivity : Activity() {
     // ---- actions ------------------------------------------------------------
 
     fun requestBlePermissions() {
-        val perms = ArrayList<String>()
-        if (Build.VERSION.SDK_INT >= 31) {
-            perms += Manifest.permission.BLUETOOTH_SCAN
-            perms += Manifest.permission.BLUETOOTH_CONNECT
-        } else {
-            perms += Manifest.permission.ACCESS_FINE_LOCATION
-        }
-        if (Build.VERSION.SDK_INT >= 33) perms += Manifest.permission.POST_NOTIFICATIONS
-        requestPermissions(perms.toTypedArray(), 1)
+        if (hasBlePermissions()) return
+        AlertDialog.Builder(this, dialogTheme)
+            .setTitle("Connect to your bike")
+            .setMessage(
+                "Nearby devices access lets Mayuresh Nav find and connect to your bike's dashboard over Bluetooth. " +
+                    (if (Build.VERSION.SDK_INT < 31)
+                        "On this Android version, Android also requires location permission to scan for nearby Bluetooth devices. "
+                    else
+                        "") +
+                    (if (Build.VERSION.SDK_INT >= 33 && !hasNotificationPermission())
+                        "Notifications keep you informed while a bike connection is active. You can still use the app if you skip them."
+                    else
+                        "You can keep using the app without connecting a bike.")
+            )
+            .setPositiveButton("Continue") { _, _ ->
+                val perms = ArrayList<String>()
+                if (Build.VERSION.SDK_INT >= 31) {
+                    perms += Manifest.permission.BLUETOOTH_SCAN
+                    perms += Manifest.permission.BLUETOOTH_CONNECT
+                } else {
+                    perms += Manifest.permission.ACCESS_FINE_LOCATION
+                }
+                if (Build.VERSION.SDK_INT >= 33 && !hasNotificationPermission()) {
+                    perms += Manifest.permission.POST_NOTIFICATIONS
+                }
+                requestPermissions(perms.toTypedArray(), REQ_BLE)
+            }
+            .setNegativeButton("Skip for now", null)
+            .show()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -643,16 +679,27 @@ class MainActivity : Activity() {
                 else if (grantResults.isNotEmpty()) prefs.contactsDenials = prefs.contactsDenials + 1
             }
             REQ_MAP_LOCATION -> Unit
+            REQ_BLE -> {
+                if (hasBlePermissions() && prefs.clusterAddress == null) showSetup()
+            }
         }
         current?.onShow()
     }
 
     /** Asks foreground location permission for the in-app native 3D map. */
     fun requestMapLocation() {
-        requestPermissions(
-            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
-            REQ_MAP_LOCATION,
-        )
+        if (Places.hasForeground(this)) return
+        AlertDialog.Builder(this, dialogTheme)
+            .setTitle("Show your location on the map?")
+            .setMessage("Location lets the map show your current position, recenter the view and follow your progress while navigating. You can search for places without granting it.")
+            .setPositiveButton("Continue") { _, _ ->
+                requestPermissions(
+                    arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+                    REQ_MAP_LOCATION,
+                )
+            }
+            .setNegativeButton("Not now", null)
+            .show()
     }
 
     // ---- location for trip places -----------------------------------------
@@ -671,10 +718,18 @@ class MainActivity : Activity() {
         if (Places.hasPermission(this)) { done(true); return }
         locationDone = done
         if (!Places.hasForeground(this)) {
-            requestPermissions(
-                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
-                REQ_LOCATION,
-            )
+            AlertDialog.Builder(this, dialogTheme)
+                .setTitle("Record ride start and end places?")
+                .setMessage("Location lets Mayuresh Nav automatically note where each ride begins and ends. Background location is requested separately only if you want the end place recorded after the ride finishes.")
+                .setPositiveButton("Continue") { _, _ ->
+                    requestPermissions(
+                        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+                        REQ_LOCATION,
+                    )
+                }
+                .setNegativeButton("Not now") { _, _ -> finishLocationRequest() }
+                .setOnCancelListener { finishLocationRequest() }
+                .show()
         } else {
             askBackgroundLocation()
         }
@@ -1016,6 +1071,7 @@ class MainActivity : Activity() {
         private const val REQ_WAKE = 7
         private const val REQ_PAPER = 8
         private const val REQ_MAP_LOCATION = 11
+        private const val REQ_BLE = 12
     }
 }
 

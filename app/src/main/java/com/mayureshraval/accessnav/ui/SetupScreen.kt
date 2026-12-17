@@ -25,6 +25,7 @@ class SetupScreen(host: MainActivity) : Screen(host) {
     private val results = LinearLayout(host.ui.ctx).apply { orientation = LinearLayout.VERTICAL }
     private val scanButton: Button = ui.button("Scan For Bike", Ui.Btn.SECONDARY, 48) { if (scanning) stopScan() else startScan() }
     private val finishButton: Button = ui.button("Finish Setup") { finish() }
+    private val skipButton: Button = ui.button("Skip for now", Ui.Btn.SECONDARY) { host.showTab(MainActivity.Tab.RIDE) }
 
     private lateinit var restoreCard: LinearLayout
     private lateinit var restoredNote: android.widget.TextView
@@ -97,7 +98,7 @@ class SetupScreen(host: MainActivity) : Screen(host) {
             ui.text("Works with Suzuki Ride Connect models sold in India.", 12f, Palette.MUTED),
         )
 
-        view = host.page(intro, restoredNote, restoreCard, checklist, nameCard, bikeCard, finishButton)
+        view = host.page(intro, restoredNote, restoreCard, checklist, nameCard, bikeCard, finishButton, skipButton)
     }
 
     override fun onShow() {
@@ -111,7 +112,7 @@ class SetupScreen(host: MainActivity) : Screen(host) {
         restoreCard.visibility = if (note == null && prefs.clusterAddress == null) View.VISIBLE else View.GONE
         renderChecklist()
         renderResults()
-        if (host.hasBlePermissions() && prefs.clusterAddress == null && !scanning) startScan()
+        // Scanning is user-initiated; opening this page never starts Bluetooth work by itself.
     }
 
     override fun onHide() {
@@ -172,9 +173,10 @@ class SetupScreen(host: MainActivity) : Screen(host) {
         checklist.addView(card)
 
         val done = host.setupComplete()
-        finishButton.isEnabled = done
-        finishButton.alpha = if (done) 1f else 0.5f
-        finishButton.text = if (done) "Finish Setup" else "Finish The Steps Above"
+        finishButton.isEnabled = true
+        finishButton.alpha = 1f
+        finishButton.text = if (done) "Finish Setup" else "Continue"
+        skipButton.visibility = if (done) View.GONE else View.VISIBLE
     }
 
     private fun smallButton(label: String, primary: Boolean = true, onClick: () -> Unit): Button =
@@ -233,7 +235,10 @@ class SetupScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun finish() {
-        if (!host.setupComplete()) return
+        if (!host.setupComplete()) {
+            host.showTab(MainActivity.Tab.RIDE)
+            return
+        }
         prefs.restoredNote = null
         if (DashService.instance == null) host.startLink()
         host.showTab(MainActivity.Tab.RIDE)

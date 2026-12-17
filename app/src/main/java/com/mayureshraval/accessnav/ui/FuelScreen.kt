@@ -329,8 +329,9 @@ class RefillSheet(private val host: MainActivity, private val refill: Refill?) {
         }
         val second = when {
             r == null -> ui.button("Cancel", Ui.Btn.SECONDARY, 48) { dialog.dismiss() }
-            !r.answered -> ui.button("Skip", Ui.Btn.SECONDARY, 48) {
-                FuelStore.save(host, r.copy(answered = true))
+            !r.answered -> ui.button("I didn't refuel", Ui.Btn.SECONDARY, 48) {
+                FuelStore.rejectDetectedRefill(host, r)
+                host.toast("False fuel-bar increase ignored")
                 dialog.dismiss()
             }
             else -> ui.button("Delete", Ui.Btn.SECONDARY, 48) {
@@ -340,7 +341,7 @@ class RefillSheet(private val host: MainActivity, private val refill: Refill?) {
         }
         views += ui.hstack(10, second, save, weighted = true)
         if (r != null && !r.answered) {
-            views += ui.text("Skip still keeps the refill; range keeps learning from km per bar.", 11f, Palette.MUTED)
+            views += ui.text("Use “I didn't refuel” if the gauge jumped because of a bump or temporary reading.", 11f, Palette.MUTED)
                 .apply { gravity = Gravity.CENTER }
         }
         dialog = ui.sheet(*views.toTypedArray())
