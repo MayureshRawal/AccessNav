@@ -91,7 +91,20 @@ class DashService : Service(), ClusterLink.Listener {
     private var directTurn = true
     private var slowLogged = false
     private var deepLogged = false
-    private var lastConnectWasBackground = false\n    /** Initial connection attempts must not leave a foreground search running indefinitely. */\n    private var connectedOnceThisService = false\n    private var initialSearchTimerStarted = false\n    private var initialSearchExpired = false\n    private val initialSearchTimeout = Runnable {\n        if (!connectedOnceThisService && link.state != ClusterLink.State.READY) {\n            initialSearchExpired = true\n            main.removeCallbacks(connectTimeout)\n            AppLog.d("Dash", "No bike connected within 60 seconds; stopping the initial search")\n            link.disconnect()\n            stopSelf()\n        }\n    }
+    private var lastConnectWasBackground = false
+    /** Initial connection attempts must not leave a foreground search running indefinitely. */
+    private var connectedOnceThisService = false
+    private var initialSearchTimerStarted = false
+    private var initialSearchExpired = false
+    private val initialSearchTimeout = Runnable {
+        if (!connectedOnceThisService && link.state != ClusterLink.State.READY) {
+            initialSearchExpired = true
+            main.removeCallbacks(connectTimeout)
+            AppLog.d("Dash", "No bike connected within 60 seconds; stopping the initial search")
+            link.disconnect()
+            stopSelf()
+        }
+    }
     private var lastNavHex: String? = null
     private var statusLogged = false
     /** Status frames still to send with the "clear" flags set. */
@@ -159,19 +172,22 @@ class DashService : Service(), ClusterLink.Listener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startInForeground()
-        when (intent?.action) {
-            ACTION_STOP -> {
-                stopSelf()
-                return START_NOT_STICKY
-            }
-            else -> connectIfNeeded()
+        if (intent?.action == ACTION_STOP) {
+            stopSelf()
+            return START_NOT_STICKY
         }
+        startInForeground()
+        if (!connectedOnceThisService && !initialSearchExpired && !initialSearchTimerStarted) {
+            initialSearchTimerStarted = true
+            main.postDelayed(initialSearchTimeout, INITIAL_SEARCH_TIMEOUT_MS)
+        }
+        connectIfNeeded()
         return START_STICKY
     }
 
     override fun onDestroy() {
         DropWatch.cancel()
+        main.removeCallbacks(initialSearchTimeout)
         SimHooks.onDashGone?.invoke()
         bikeOffForAlerts()
         if (bike != null) {
@@ -225,7 +241,7 @@ class DashService : Service(), ClusterLink.Listener {
     private var bondLogged = false
 
     private fun connectIfNeeded() {
-        if (link.state != ClusterLink.State.DISCONNECTED) return
+        if (initialSearchExpired || link.state != ClusterLink.State.DISCONNECTED) return
         if (bluetoothOff || setupHold) return
         // Mayuresh Sim pairs with the phone playing the dash on purpose (see SimChecks).
         if (isBikeBonded(this) && !bondLogged && !SimHooks.isSim) {
@@ -306,6 +322,8 @@ class DashService : Service(), ClusterLink.Listener {
             AppLog.d("Dash", "Link $state")
             when (state) {
                 ClusterLink.State.READY -> {
+                    connectedOnceThisService = true
+                    main.removeCallbacks(initialSearchTimeout)
                     main.removeCallbacks(connectTimeout)
                     onBike = true
                     // After the welcome and greeting have had their turn.
@@ -1031,7 +1049,8 @@ class DashService : Service(), ClusterLink.Listener {
         private val HOT_COLOR = 0xFFFF5A6E.toInt()
         private const val REFILL_CHANNEL = "refills"
         const val REFILL_NOTIF_ID = 18
-        private const val CONNECT_TIMEOUT_MS = 20_000L\n        private const val INITIAL_SEARCH_TIMEOUT_MS = 60_000L
+        private const val CONNECT_TIMEOUT_MS = 20_000L
+        private const val INITIAL_SEARCH_TIMEOUT_MS = 60_000L
         /** The dash sends a reading every 5 s; none for this long while connected means it has stopped talking. */
         private const val SILENT_MS = 20_000L
         private const val SILENT_CHECK_MS = 5_000L
