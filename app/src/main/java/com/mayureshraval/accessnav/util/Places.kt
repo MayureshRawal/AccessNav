@@ -77,4 +77,30 @@ object Places {
         AppLog.d("Places", "No place name: $e")
         null
     }
+    /**
+     * Names for the start and end of a recorded route. Uses the first and last GPS
+     * points; if those geocode to the same area (typical short round trip), samples
+     * a point a short way into the ride and near the return so the labels differ when
+     * the path actually left the neighbourhood.
+     */
+    fun routeEnds(ctx: Context, lats: List<Double>, lngs: List<Double>): Pair<String?, String?> {
+        if (lats.isEmpty() || lats.size != lngs.size) return null to null
+        val n = lats.size
+        var start = name(ctx, lats.first(), lngs.first())
+        var end = name(ctx, lats.last(), lngs.last())
+        if (start != null && end != null && start == end && n >= 6) {
+            val i1 = (n * 0.18).toInt().coerceIn(1, n - 2)
+            val i2 = (n * 0.82).toInt().coerceIn(i1 + 1, n - 2)
+            val midStart = name(ctx, lats[i1], lngs[i1])
+            val midEnd = name(ctx, lats[i2], lngs[i2])
+            if (midStart != null && midStart != start) start = midStart
+            if (midEnd != null && midEnd != end) end = midEnd
+            // Still identical: keep the shared area on start and leave end as the far sample if any.
+            if (start == end && midEnd != null) end = midEnd
+            if (start == end && midStart != null) start = midStart
+        }
+        return start to end
+    }
+
+
 }

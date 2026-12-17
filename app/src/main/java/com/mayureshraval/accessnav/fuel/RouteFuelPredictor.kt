@@ -192,6 +192,50 @@ object RouteFuelPredictor {
                 geomKm += segDistKm
                 fuelEquivKm += segFuelKm
             }
+
+            // Also drop visible pins every ~12 km so the route shows fuel state without zooming
+            // into a single bar-transition point (long rides often only drop 1–2 bars).
+            if (totalKm >= 8.0) {
+                val step = when {
+                    totalKm > 80 -> 18.0
+                    totalKm > 40 -> 14.0
+                    else -> 10.0
+                }
+                var nextMark = step
+                var gKm = 0.0
+                var fKm = 0.0
+                for (i in 0 until points.lastIndex) {
+                    val segDistKm = RouteNavigator.haversineMeters(points[i], points[i + 1]) / 1000.0
+                    val segFuelKm = segDistKm * segWeight[i]
+                    while (nextMark <= gKm + segDistKm + 1e-6 && nextMark < totalKm - 2.0) {
+                        val frac = if (segDistKm > 1e-6) ((nextMark - gKm) / segDistKm).coerceIn(0.0, 1.0) else 0.0
+                        val fuelAt = fKm + segFuelKm * frac
+                        // Remaining bars: how many drop milestones already passed.
+                        var bars = liveBars
+                        for ((targetBar, reqFuelKm) in dropMilestones) {
+                            if (fuelAt >= reqFuelKm) bars = targetBar else break
+                        }
+                        val pt = LatLngPoint(
+                            points[i].latitude + (points[i + 1].latitude - points[i].latitude) * frac,
+                            points[i].longitude + (points[i + 1].longitude - points[i].longitude) * frac,
+                        )
+                        // Skip if a transition checkpoint is already very close.
+                        val nearExisting = checkpoints.any { kotlin.math.abs(it.atKmFromOrigin - nextMark) < 3.0 }
+                        if (!nearExisting) {
+                            checkpoints += FuelBarCheckpoint(
+                                barsRemaining = bars,
+                                atKmFromOrigin = nextMark,
+                                point = pt,
+                                colorHex = colorHexForBars(bars),
+                            )
+                        }
+                        nextMark += step
+                    }
+                    gKm += segDistKm
+                    fKm += segFuelKm
+                }
+                checkpoints.sortBy { it.atKmFromOrigin }
+            }
         }
 
         val endBars = checkpoints.lastOrNull()?.barsRemaining ?: liveBars

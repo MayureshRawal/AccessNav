@@ -284,16 +284,22 @@ object TripLog {
         val app = ctx.applicationContext
         TripStore.add(app, trip)
         com.mayureshraval.accessnav.backup.Backup.afterTrip(app)
-        if (trip.startLat != null || trip.endLat != null) {
+        if (trip.startLat != null || trip.endLat != null || pts.isNotEmpty()) {
             Thread {
-                val withNames = trip.copy(
-                    startPlace = trip.startLat?.let { Places.name(app, it, trip.startLng ?: return@let null) },
-                    endPlace = trip.endLat?.let { Places.name(app, it, trip.endLng ?: return@let null) },
-                )
-                if (withNames.startPlace != null || withNames.endPlace != null) {
+                val (fromRoute0, fromRoute1) = if (pts.size >= 2) {
+                    Places.routeEnds(app, pts.map { it.lat }, pts.map { it.lng })
+                } else null to null
+                val startPlace = fromRoute0
+                    ?: trip.startLat?.let { Places.name(app, it, trip.startLng ?: return@let null) }
+                val endPlace = fromRoute1
+                    ?: trip.endLat?.let { Places.name(app, it, trip.endLng ?: return@let null) }
+                if (startPlace != null || endPlace != null) {
                     // Keep any rename or star made in the meantime.
                     val now = TripStore.all(app).firstOrNull { it.id == trip.id } ?: return@Thread
-                    TripStore.update(app, now.copy(startPlace = withNames.startPlace, endPlace = withNames.endPlace))
+                    TripStore.update(app, now.copy(
+                        startPlace = startPlace ?: now.startPlace,
+                        endPlace = endPlace ?: now.endPlace,
+                    ))
                 }
             }.start()
         }
@@ -312,16 +318,23 @@ object TripLog {
         lastPlaceRetry = now
         val app = ctx.applicationContext
         val missing = TripStore.all(app).filter {
-            (it.startLat != null && it.startPlace == null) || (it.endLat != null && it.endPlace == null)
+            (it.startLat != null && it.startPlace == null) || (it.endLat != null && it.endPlace == null) ||
+                (it.startPlace != null && it.startPlace == it.endPlace && it.distanceKm >= 1.0)
         }.take(3)
         if (missing.isEmpty()) return
         Thread {
             for (t in missing) {
-                val start = t.startPlace ?: t.startLat?.let { Places.name(app, it, t.startLng ?: return@let null) }
-                val end = t.endPlace ?: t.endLat?.let { Places.name(app, it, t.endLng ?: return@let null) }
+                val pts = RouteStore.points(app, t)
+                val (r0, r1) = if (pts.size >= 2) Places.routeEnds(app, pts.map { it.lat }, pts.map { it.lng }) else null to null
+                val start = t.startPlace ?: r0 ?: t.startLat?.let { Places.name(app, it, t.startLng ?: return@let null) }
+                val end = t.endPlace ?: r1 ?: t.endLat?.let { Places.name(app, it, t.endLng ?: return@let null) }
                 if (start == t.startPlace && end == t.endPlace) continue
                 val current = TripStore.all(app).firstOrNull { it.id == t.id } ?: continue
-                TripStore.update(app, current.copy(startPlace = current.startPlace ?: start, endPlace = current.endPlace ?: end))
+                val sameCoarse = current.startPlace != null && current.startPlace == current.endPlace
+                TripStore.update(app, current.copy(
+                    startPlace = if (sameCoarse || current.startPlace == null) start else current.startPlace,
+                    endPlace = if (sameCoarse || current.endPlace == null) end else current.endPlace,
+                ))
                 AppLog.d("Places", "Found the place names of an older ride")
             }
         }.start()

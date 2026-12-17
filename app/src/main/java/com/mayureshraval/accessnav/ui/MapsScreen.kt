@@ -146,6 +146,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var bikeWarnRouteKey = ""
     /** Open "Choose Route" sheet so bike-check results can refresh it live. */
     private var routeOptionsDialog: android.app.Dialog? = null
+    private val refreshRouteOptionsRunnable = Runnable { refreshRouteOptionsDialog() }
     private var bikeNavPoints: Pair<String, List<BikeRestrictions.Point>>? = null
     private var apiUseCountedForWebView = false
 
@@ -2365,17 +2366,22 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             }
         }
         ordered.forEach { bikeFetchInFlight += it.first }
-        // One thread per route so Overpass lookups run in parallel instead of blocking each other.
-        ordered.forEach { (key, pts) ->
+        // Parallel Overpass lookups with a small stagger so public mirrors are less likely
+        // to rate-limit all three at once. Always finish the card (empty list on failure).
+        ordered.forEachIndexed { index, pair ->
+            val key = pair.first
+            val pts = pair.second
             Thread {
+                if (index > 0) {
+                    try { Thread.sleep(350L * index) } catch (_: InterruptedException) {}
+                }
                 val spans = BikeRestrictions.fetch(pts.map { BikeRestrictions.Point(it.latitude, it.longitude) })
+                    ?: emptyList()
                 host.runOnUiThread {
                     bikeFetchInFlight.remove(key)
-                    if (spans != null) {
-                        if (bikeSpanCache.size >= 12) bikeSpanCache.clear()
-                        bikeSpanCache[key] = spans
-                        onBikeSpansReady(key, spans)
-                    }
+                    if (bikeSpanCache.size >= 12) bikeSpanCache.clear()
+                    bikeSpanCache[key] = spans
+                    onBikeSpansReady(key, spans)
                 }
             }.start()
         }
@@ -2384,7 +2390,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun onBikeSpansReady(key: String, spans: List<BikeRestrictions.Span>) {
         // Refresh the open Choose Route sheet so every card leaves "Checking…" as soon as its result lands.
         if (routeOptionsDialog?.isShowing == true) {
-            refreshRouteOptionsDialog()
+            // Coalesce rapid parallel completions into one rebuild on the next UI tick.
+            routeOptionsDialog?.window?.decorView?.removeCallbacks(refreshRouteOptionsRunnable)
+            routeOptionsDialog?.window?.decorView?.post(refreshRouteOptionsRunnable)
         }
         if (key != bikeRouteKey(activeRoutePoints)) return
         jsEval("setBikeRestrictions(${bikeSpansJson(spans)});")
@@ -7285,11 +7293,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   if (!map) return false;
                   const proj = map.getProjection && map.getProjection();
                   const zoom = map.getZoom ? (map.getZoom() || 12) : 12;
+                  // At overview zoom (whole route), never cull — pins must stay visible on long rides.
+                  if (zoom < 11) return false;
                   const scale = Math.pow(2, zoom);
                   const blocked = [];
-                  routeLabelMarkers.forEach(m => { const p = m && m.getPosition && m.getPosition(); if (p) blocked.push({ p: p, hw: 120, hh: 44 }); });
-                  if (destMarker && destMarker.getPosition()) blocked.push({ p: destMarker.getPosition(), hw: 44, hh: 44 });
-                  if (scooterMarker && scooterMarker.getPosition()) blocked.push({ p: scooterMarker.getPosition(), hw: 48, hh: 48 });
+                  // Only hide when stacked on the destination or the rider, not on route distance labels.
+                  if (destMarker && destMarker.getPosition()) blocked.push({ p: destMarker.getPosition(), hw: 36, hh: 36 });
+                  if (scooterMarker && scooterMarker.getPosition()) blocked.push({ p: scooterMarker.getPosition(), hw: 40, hh: 40 });
                   if (proj) {
                     const fp = proj.fromLatLngToPoint(new google.maps.LatLng(lat, lng));
                     if (fp) {
@@ -7297,7 +7307,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       for (let i = 0; i < blocked.length; i++) {
                         const bp = proj.fromLatLngToPoint(blocked[i].p);
                         if (!bp) continue;
-                        if (Math.abs(fx - bp.x * scale) < (66 + blocked[i].hw) && Math.abs(fy - bp.y * scale) < (22 + blocked[i].hh)) {
+                        if (Math.abs(fx - bp.x * scale) < (40 + blocked[i].hw) && Math.abs(fy - bp.y * scale) < (20 + blocked[i].hh)) {
                           return true;
                         }
                       }
@@ -7310,14 +7320,17 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   fuelMarkers.forEach(m => m.setMap(null));
                   fuelMarkers = [];
                   if (!map || !lastFuelsData || lastFuelsData.length === 0) return;
+                  // Prefer every checkpoint; only drop when two pins would stack on the same pixel.
+                  const placed = [];
                   lastFuelsData.forEach(f => {
                     if (fuelOverlapsRouteLabels(f.lat, f.lng)) return;
                     const m = new google.maps.Marker({
                       position: { lat: f.lat, lng: f.lng },
                       map: map,
                       title: 'Fuel ' + (f.bars <= 0 ? 'Reserve' : (f.bars + '/5 bars')) + ' at ' + f.km,
-                      zIndex: 30,
+                      zIndex: 55,
                       clickable: false,
+                      optimized: false,
                       icon: {
                         url: fuelPinSvg(f.bars, f.km, f.color || '#16A34A'),
                         scaledSize: new google.maps.Size(132, 44),
@@ -7325,6 +7338,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       }
                     });
                     fuelMarkers.push(m);
+                    placed.push(f);
                   });
                 }
 

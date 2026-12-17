@@ -16,6 +16,7 @@ import com.mayureshraval.accessnav.trips.Route
 import com.mayureshraval.accessnav.trips.RoutePoint
 import com.mayureshraval.accessnav.trips.RouteStore
 import com.mayureshraval.accessnav.trips.TripStore
+import com.mayureshraval.accessnav.util.Places
 import com.mayureshraval.accessnav.util.Prefs
 
 /** One trip: its numbers, and Rename, Star, Share and Delete. */
@@ -268,22 +269,6 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
         val km = TripFormat.distance(t.distanceKm)
         distance.text = km
         distance.post { paintDistance() }
-        val sp = t.startPlace
-        val ep = t.endPlace
-        when {
-            sp != null && ep != null && sp == ep -> {
-                placesRow.visibility = View.VISIBLE
-                from.text = sp
-                to.text = "Round trip"
-            }
-            sp != null || ep != null -> {
-                placesRow.visibility = View.VISIBLE
-                from.text = sp ?: "Unknown"
-                to.text = ep ?: "Unknown"
-            }
-            else -> placesRow.visibility = View.GONE
-        }
-
         grid.removeAllViews()
         val cells = listOf(
             "Moving Time" to TripFormat.duration(t.movingSeconds),
@@ -317,6 +302,28 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
         routeCard.visibility = if (has) View.VISIBLE else View.GONE
         mapsCard.visibility = if (has) View.VISIBLE else View.GONE
         showRoute()
+
+        // Prefer stored place names; if missing or identical (common on short round trips),
+        // resolve from the recorded GPS path so start and end show real neighbourhoods.
+        var sp = t.startPlace
+        var ep = t.endPlace
+        applyPlaces(sp, ep)
+        if ((sp == null || ep == null || sp == ep) && route.size >= 2) {
+            val pts = route
+            Thread {
+                val (a, b) = Places.routeEnds(host, pts.map { it.lat }, pts.map { it.lng })
+                host.runOnUiThread {
+                    applyPlaces(a ?: sp, b ?: ep)
+                    if ((a != null || b != null) && (a != t.startPlace || b != t.endPlace)) {
+                        val cur = trip() ?: return@runOnUiThread
+                        TripStore.update(host, cur.copy(
+                            startPlace = a ?: cur.startPlace,
+                            endPlace = b ?: cur.endPlace,
+                        ))
+                    }
+                }
+            }.start()
+        }
     }
 
     private fun showRoute() {
@@ -369,6 +376,18 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
     }
 
     /** The distance in the accent gradient, like the speed gauge. */
+
+    private fun applyPlaces(sp: String?, ep: String?) {
+        when {
+            sp != null || ep != null -> {
+                placesRow.visibility = View.VISIBLE
+                from.text = sp ?: "Unknown"
+                to.text = ep ?: "Unknown"
+            }
+            else -> placesRow.visibility = View.GONE
+        }
+    }
+
     private fun paintDistance() {
         val w = distance.paint.measureText(distance.text.toString())
         if (w <= 0f) return
