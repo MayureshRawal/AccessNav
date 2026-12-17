@@ -134,6 +134,7 @@ class MainActivity : Activity() {
         Prefs.THEME_GLASSMORPHIC -> Palette.Mode.GLASSMORPHIC
         Prefs.THEME_SKEUOMORPHIC -> Palette.Mode.SKEUOMORPHIC
         Prefs.THEME_POLYMORPHIC -> Palette.Mode.POLYMORPHIC
+        Prefs.THEME_MANGA -> Palette.Mode.MANGA
         else -> if ((resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES
         ) Palette.Mode.DARK else Palette.Mode.LIGHT
