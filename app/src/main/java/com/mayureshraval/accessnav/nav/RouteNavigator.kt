@@ -27,6 +27,8 @@ object RouteNavigator {
         val start: LatLngPoint,
         val end: LatLngPoint,
         val points: List<LatLngPoint>,
+        /** Exit ordinal reported by the routing engine for roundabout/rotary maneuvers. */
+        val roundaboutExitOrdinal: Int? = null,
     )
 
     data class GuidanceState(
