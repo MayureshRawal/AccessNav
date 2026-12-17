@@ -66,6 +66,17 @@ object Backup {
             zip.putNextEntry(ZipEntry("prefs.json"))
             zip.write(Prefs(app).exportAll(LOCAL_KEYS).toString().toByteArray())
             zip.closeEntry()
+            // Search history and favourites live in a dedicated SharedPreferences file,
+            // outside filesDir; include them explicitly so device migrations retain them.
+            val searchPrefs = app.getSharedPreferences("accessnav_recent_searches", Context.MODE_PRIVATE)
+            zip.putNextEntry(ZipEntry("searches.json"))
+            zip.write(
+                JSONObject()
+                    .put("recent", searchPrefs.getString("items", "[]") ?: "[]")
+                    .put("favorites", searchPrefs.getString("favorites", "[]") ?: "[]")
+                    .toString().toByteArray(),
+            )
+            zip.closeEntry()
             for (f in all) {
                 zip.putNextEntry(ZipEntry("files/" + f.relativeTo(files).invariantSeparatorsPath))
                 f.inputStream().use { it.copyTo(zip) }
@@ -100,6 +111,7 @@ object Backup {
         val app = ctx.applicationContext
         val staging = File(app.cacheDir, "restore").apply { deleteRecursively(); mkdirs() }
         var prefs: JSONObject? = null
+        var searches: JSONObject? = null
         var sawManifest = false
         ZipInputStream(input.buffered()).use { zip ->
             while (true) {
@@ -112,6 +124,7 @@ object Backup {
                         sawManifest = true
                     }
                     e.name == "prefs.json" -> prefs = JSONObject(zip.readBytes().toString(Charsets.UTF_8))
+                    e.name == "searches.json" -> searches = JSONObject(zip.readBytes().toString(Charsets.UTF_8))
                     e.name.startsWith("files/") && !e.isDirectory -> {
                         val rel = e.name.removePrefix("files/")
                         val target = File(staging, rel)
@@ -135,6 +148,12 @@ object Backup {
         }
         staging.deleteRecursively()
         prefs?.let { Prefs(app).importAll(it, LOCAL_KEYS) }
+        searches?.let { saved ->
+            app.getSharedPreferences("accessnav_recent_searches", Context.MODE_PRIVATE).edit()
+                .putString("items", saved.optString("recent", "[]"))
+                .putString("favorites", saved.optString("favorites", "[]"))
+                .commit()
+        }
         AppLog.d("Backup", "Restored a backup")
     }
 
