@@ -662,7 +662,10 @@ class MainActivity : Activity() {
                 if (hasContactsPermission()) prefs.contactsDenials = 0
                 else if (grantResults.isNotEmpty()) prefs.contactsDenials = prefs.contactsDenials + 1
             }
-            REQ_MAP_LOCATION -> Unit\n            REQ_BLE -> {\n                if (hasBlePermissions() && prefs.clusterAddress == null) showSetup()\n            }
+            REQ_MAP_LOCATION -> Unit
+            REQ_BLE -> {
+                if (hasBlePermissions() && prefs.clusterAddress == null) showSetup()
+            }
         }
         current?.onShow()
     }
@@ -1035,7 +1038,8 @@ class MainActivity : Activity() {
         private const val REQ_BACKUP_OPEN = 6
         private const val REQ_WAKE = 7
         private const val REQ_PAPER = 8
-        private const val REQ_MAP_LOCATION = 11\n        private const val REQ_BLE = 12
+        private const val REQ_MAP_LOCATION = 11
+        private const val REQ_BLE = 12
     }
 }
 
