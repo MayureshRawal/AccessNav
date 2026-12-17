@@ -108,6 +108,18 @@ class VoiceGuidanceTest {
         ))
     }
 
+    @Test fun conciseDropsRoadNamesAndSpeaksRoundaboutExitShort() {
+        assertEquals("Take the first exit", VoiceGuidance.conciseInstruction(
+            "At Hiranandani Cir, take the 1st exit onto Arcadia Cir Rd/Central Ave/Hiranandani Estate Rd",
+        ))
+        assertEquals("Take the second exit", VoiceGuidance.conciseInstruction("At the roundabout, take the 2nd exit onto Forest Ave"))
+        assertEquals("Take the third exit", VoiceGuidance.conciseInstruction("Take exit 3 at roundabout"))
+        assertEquals("Enter the roundabout", VoiceGuidance.conciseInstruction("Enter roundabout onto Ring Rd"))
+        assertEquals("Turn right", VoiceGuidance.conciseInstruction("Turn right onto Ghodbunder Road toward Thane"))
+        assertEquals("Head north", VoiceGuidance.conciseInstruction("Head north on Service Rd"))
+        assertEquals("Destination will be on the left", VoiceGuidance.conciseInstruction("Destination will be on the left"))
+    }
+
     @Test fun roundaboutPromptIncludesFollowingTurnAndGapDistance() {
         val p = VoiceGuidance.VoicePlanner(VoiceGuidance.MODE_ALL_TURNS)
         val roundabout = RouteNavigator.GuidanceState(

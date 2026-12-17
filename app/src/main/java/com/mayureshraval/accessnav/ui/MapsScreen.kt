@@ -258,8 +258,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         speechLocale = prefs.navVoiceLocale
     }
 
+    /** Picks up voice and volume changed in Settings, so they apply to the next prompt without a restart. */
     private fun applyVoiceSettings() {
-        voice.mode = prefs.voiceMode
         voice.speechVolume = prefs.navVoiceVolume
         voice.speechLocale = prefs.navVoiceLocale
     }
@@ -4187,6 +4187,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         voice.initIfNeeded()
         updateInAppGuidance()
         if (announce) {
+            applyVoiceSettings()
             voice.onNavigationStarted(destLabel ?: "Destination", lastGuidance)
         }
         saveActiveNavState()
@@ -4920,6 +4921,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         voice.initIfNeeded()
         jsEval("setNavCameraMode(true);")
         updateInAppGuidance()
+        applyVoiceSettings()
         voice.onNavigationStarted(destLabel ?: "Destination", lastGuidance)
         saveActiveNavState()
         updateScooterOnMap(animate = true)
@@ -4977,6 +4979,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         lastGuidance = guidance
         routeDistanceM = guidance.remainingMeters.toInt()
         routeDurationSec = guidance.remainingSeconds
+        applyVoiceSettings()
         voice.onGuidanceUpdate(guidance, label)
 
         val etaTime = LocalTime.now().plusSeconds(guidance.remainingSeconds.toLong())

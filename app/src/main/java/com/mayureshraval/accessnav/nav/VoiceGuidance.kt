@@ -22,6 +22,8 @@ class VoiceGuidance(context: Context) {
     private var ready = false
     private var pendingUtterance: String? = null
     private var focusReq: AudioFocusRequest? = null
+    /** Locale last handed to the TTS engine, so a changed setting is applied once, live. */
+    private var appliedLocale: String? = null
 
     private val planner = VoicePlanner()
 
@@ -29,8 +31,11 @@ class VoiceGuidance(context: Context) {
         set(value) { field = value.coerceIn(VOLUME_LOW, VOLUME_HIGH) }
     var speechLocale: String = VOICE_EN_IN
         set(value) {
-            field = value.takeIf { it in SUPPORTED_VOICES } ?: VOICE_EN_IN
+            val next = value.takeIf { it in SUPPORTED_VOICES } ?: VOICE_EN_IN
+            if (next == field && appliedLocale == next) return
+            field = next
             if (ready) {
+                appliedLocale = next
                 val result = tts?.setLanguage(localeFor(field))
                 if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
                     tts?.setLanguage(Locale.ENGLISH)
@@ -79,6 +84,7 @@ class VoiceGuidance(context: Context) {
             if (status == TextToSpeech.SUCCESS) {
                 val engine = tts ?: return@TextToSpeech
                 val inEnglish = localeFor(speechLocale)
+                appliedLocale = speechLocale
                 val res = engine.setLanguage(inEnglish)
                 if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
                     engine.setLanguage(Locale.ENGLISH)
@@ -315,18 +321,36 @@ class VoiceGuidance(context: Context) {
                 .replace(" St", " Street")
                 .trim()
 
+        private val SPOKEN_ORDINALS = listOf("first", "second", "third", "fourth", "fifth", "sixth")
+        // Maps often names the circle instead ("At Hiranandani Cir, take the 1st exit").
+        private val ROUNDABOUT_WORD = Regex(
+            """(?i)\b(roundabout|rotary|circle|cir)\b|\b(?:\d+(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth)\s+exit\b""",
+        )
+        private val CONCISE_MANEUVER = Regex(
+            """(?i)\b(turn (?:sharp |slight )?(?:left|right)|keep (?:left|right)|make a u-turn|u-turn|merge|continue straight)""",
+        )
+        private val ROAD_TAIL = Regex("""(?i:\s+(?:onto|into|toward|towards|via|pass by)\b.*)|\s+on\s+(?=[A-Z0-9]).*""")
+
+        /**
+         * The shortest spoken form of an instruction: the maneuver only, with no
+         * road names, place names or "pass by" clutter. Roundabouts become
+         * "Take the second exit".
+         */
         internal fun conciseInstruction(raw: String): String {
-            val clean = raw.substringBefore(Regex("""\bpass by\b""").find(raw)?.value ?: "\u0000")
-                .replace(Regex("""\([^)]*\)"""), " ")
-                .replace(Regex("""\brestricted usage road\b""", RegexOption.IGNORE_CASE), " ")
+            val clean = raw.replace(Regex("""\([^)]*\)"""), " ")
+                .replace(Regex("""(?i)\brestricted usage road\b"""), " ")
                 .replace(Regex("""\s+"""), " ").trim()
-            val maneuver = Regex("""(?i)\b(turn (?:sharp |slight )?(?:left|right)|keep (?:left|right)|make a u-turn|u-turn|take (?:the )?exit|merge|continue straight|at (?:the )?roundabout[^,.;]*)""")
-                .find(clean)?.value?.trim()
-            if (maneuver != null) {
-                val road = Regex("""(?i)\bonto\s+([^,.;]+)""").find(clean)?.groupValues?.get(1)?.trim()
-                return if (!road.isNullOrBlank()) "$maneuver onto $road" else maneuver
+            if (ROUNDABOUT_WORD.containsMatchIn(clean)) {
+                val n = NavText.roundaboutExitNumber(clean)
+                return when {
+                    n == null -> "Enter the roundabout"
+                    n in 1..SPOKEN_ORDINALS.size -> "Take the ${SPOKEN_ORDINALS[n - 1]} exit"
+                    else -> "Take exit $n"
+                }
             }
-            return clean
+            CONCISE_MANEUVER.find(clean)?.value?.trim()?.let { return it }
+            val short = clean.replace(ROAD_TAIL, "").trim().ifBlank { clean }
+            return short.split(' ').take(6).joinToString(" ")
         }
     }
 }
