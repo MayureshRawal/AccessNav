@@ -67,7 +67,7 @@ object Palette {
 
     enum class Mode {
         DARK, AMOLED, LIGHT, NORDIC, CRIMSON, FOREST, PAPER,
-        NEUMORPHIC, GLASSMORPHIC, SKEUOMORPHIC, POLYMORPHIC,
+        NEUMORPHIC, GLASSMORPHIC, SKEUOMORPHIC, POLYMORPHIC, MANGA,
     }
 
     private data class ThemeSpec(
@@ -185,6 +185,15 @@ object Palette {
             tile = 0x24FFFFFF, divider = 0x24FFFFFF, glass = 0x29FFFFFF, glassBorder = 0x4CFFFFFF, track = 0x26FFFFFF,
             glow1Alpha = 0x6E, glow2Alpha = 0x4A,
             style = SurfaceStyle.POLYMORPHISM,
+        ),
+        // Original manga-inspired ink-and-flame palette; all effects are drawn at runtime.
+        Mode.MANGA to ThemeSpec(
+            light = false, amoled = false,
+            bg = 0xFF100B0A, surface = 0xFF211411, border = 0xFF5A2A18, inset = 0xFF170E0B,
+            inputBorder = 0xFF71371F, sheet = 0xFF1B100D, navBg = 0xFF160D0A,
+            text = 0xFFFFF4E8, textSoft = 0xFFFFD6B0, muted = 0xFFC28B69,
+            tile = 0xFF2C1912, divider = 0xFF492519, glass = 0xCC21130D, glassBorder = 0xFF7A3A1E, track = 0xFF301A12,
+            glow1Alpha = 0x70, glow2Alpha = 0x50,
         ),
     )
 
