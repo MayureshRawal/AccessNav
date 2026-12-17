@@ -972,7 +972,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             isClickable = true
             isFocusable = true
             background = ui.accentPressable(14)
-            setOnClickListener { navigateToInspectedPlace(autoStartNav = true) }
+            setOnClickListener { navigateToInspectedPlace(autoStartNav = false) }
         }
         inspectTopCard = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -6661,6 +6661,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun refreshFuelUi() {
+        fuelEstimateToggleBtn.text = if (fuelEstimateVisible) "Fuel estimate: ON" else "Fuel estimate: OFF"
         val risk = activeFuelRiskNote
         if (!risk.isNullOrBlank()) {
             fuelRiskText.text = risk
@@ -7154,6 +7155,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                         if (lastLatLng) AccessBridge.onLongPress(lastLatLng.lat(), lastLatLng.lng());
                       }, 5000);
                     });
+                    map.addListener('mouseup', () => clearTimeout(pressTimer));
                     mapDiv.addEventListener('touchmove', (te) => {
                       if (te.touches && te.touches[0]) {
                         const dx = te.touches[0].clientX - downX;
@@ -7162,6 +7164,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       }
                     }, { passive: true });
                     mapDiv.addEventListener('touchend', () => clearTimeout(pressTimer), { passive: true });
+                    mapDiv.addEventListener('mouseup', () => clearTimeout(pressTimer), { passive: true });
                     mapDiv.addEventListener('touchcancel', () => clearTimeout(pressTimer), { passive: true });
 
                     window.setPinMode = function(on) {
