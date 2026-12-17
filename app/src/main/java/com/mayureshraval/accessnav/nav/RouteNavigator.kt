@@ -53,8 +53,10 @@ object RouteNavigator {
     )
 
     private const val EARTH_RADIUS_M = 6_371_000.0
-    private const val STEP_ADVANCE_M = 28.0
     private const val OFF_ROUTE_M = 38.0
+    private const val TURN_DONE_NEXT_LEG_M = 18.0
+    private const val TURN_DONE_REMAINING_M = 14.0
+    private const val TURN_DONE_SLOW_M = 8.0
     private const val ARRIVAL_M = 30.0
     private const val TURN_PREVIEW_METERS = 150.0
     private const val RING_EXIT_SEGMENT_M = 18.0
@@ -138,21 +140,34 @@ object RouteNavigator {
             }
         }
 
-        // Advance promptly once near corner end or already onto the next step polyline.
+        // Advance to the next leg only once the turn has actually been made: the rider is
+        // at/past the end of this leg AND on the next leg's line AND (when the GPS course is
+        // trustworthy) travelling along it. Being merely near the corner is not enough, so the
+        // turn icon stays up until the turn is done, instead of flipping to the following
+        // instruction while the rider is still approaching the corner (e.g. under a flyover
+        // where GPS wanders).
         while (bestIdx < steps.lastIndex) {
-            val nearEnd = haversineMeters(pos, steps[bestIdx].end) <= STEP_ADVANCE_M
             val nextStep = steps[bestIdx + 1]
             val nextDist = distanceToStepMeters(pos, nextStep)
             val remHere = remainingInStepMeters(pos, steps[bestIdx], bearingDeg.takeIf { speedKmh >= 8 })
-            // The proximity shortcut is useful after a GPS jump, but overlapping
-            // step polylines can make a future leg look reached while the rider is
-            // still travelling the opposite way on the current carriageway. Keep
-            // the explicit corner-end transition, and require course agreement
-            // before using geometry overlap alone to advance the step.
             val nextBearing = nearestSegmentBearing(pos, nextStep)
-            val shortcutHeadingMatches = speedKmh < 8 || bearingDeg == null || nextBearing == null ||
-                angularDifference(bearingDeg, nextBearing) <= 55f
-            if (nearEnd || (nextDist <= 18.0 && remHere <= 32.0 && shortcutHeadingMatches)) {
+            val courseKnown = speedKmh >= 8 && bearingDeg != null && nextBearing != null
+            val turnMade = if (courseKnown) {
+                nextDist <= TURN_DONE_NEXT_LEG_M && remHere <= TURN_DONE_REMAINING_M &&
+                    angularDifference(bearingDeg!!, nextBearing!!) <= 55f
+            } else {
+                // No reliable course (stopped / slow): require being right on the corner.
+                nextDist <= TURN_DONE_SLOW_M && remHere <= TURN_DONE_SLOW_M
+            }
+            // Safety net for a stale GPS course: clearly off the old leg and right on the next one.
+            // Do not let this geometric fallback override a course that points almost
+            // directly against the next leg; that is evidence the rider has not turned.
+            // A moderately stale course can still be recovered when the position is
+            // unambiguously on the next leg.
+            val clearlyOnNextLeg = nextDist <= TURN_DONE_SLOW_M &&
+                distanceToStepMeters(pos, steps[bestIdx]) > 25.0 &&
+                (!courseKnown || angularDifference(bearingDeg!!, nextBearing!!) < 120f)
+            if (turnMade || clearlyOnNextLeg) {
                 bestIdx++
                 bestDist = nextDist
             } else {

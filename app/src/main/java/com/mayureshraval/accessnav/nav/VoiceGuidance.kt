@@ -121,6 +121,9 @@ class VoiceGuidance(context: Context) {
         planner.onGuidanceUpdate(state, destLabel, System.currentTimeMillis())?.let { speak(it) }
     }
 
+    /** Speaks a one-off warning (e.g. bikes not allowed ahead). Silent in mute mode, like all prompts. */
+    fun announce(text: String) = speak(text)
+
     fun shutdown() {
         stopSpeaking()
         tts?.shutdown()
