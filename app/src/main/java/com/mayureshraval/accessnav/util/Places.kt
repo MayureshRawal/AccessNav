@@ -69,7 +69,7 @@ object Places {
                     !area.contains(street, ignoreCase = true) -> "$street, $area"
                 street != null -> street
                 area != null -> area
-                else -> a.featureName?.takeIf { it.isNotBlank() && !it.matches(Regex("^\d+.*")) }
+                else -> a.featureName?.takeIf { it.isNotBlank() && !it.matches(Regex("^[0-9]+.*")) }
                     ?: a.subAdminArea
             }
         }
