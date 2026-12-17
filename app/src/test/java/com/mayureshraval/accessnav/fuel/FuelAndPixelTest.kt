@@ -45,11 +45,15 @@ class FuelAndPixelTest {
             mileage = Mileage(average = 45.0, last = 45.0, perTank = listOf(45.0), costPerKm = null),
             odoKm = 5000,
         )
-        assertTrue(noTraffic.checkpoints.size >= 3)
-        // Periodic pins repeat the current bar count; the bar drops themselves must still come in order.
+        // At most one marker per bar transition (5→4→3→2→1→reserve), never periodic duplicates.
+        assertTrue(noTraffic.checkpoints.size <= 5)
+        assertEquals(
+            noTraffic.checkpoints.size,
+            noTraffic.checkpoints.map { it.barsRemaining }.distinct().size,
+        )
         assertEquals(
             listOf(4, 3, 2, 1),
-            noTraffic.checkpoints.map { it.barsRemaining }.filter { it < 5 }.distinct().take(4),
+            noTraffic.checkpoints.map { it.barsRemaining }.filter { it > 0 },
         )
         for (i in 1 until noTraffic.checkpoints.size) {
             assertTrue(noTraffic.checkpoints[i].atKmFromOrigin > noTraffic.checkpoints[i - 1].atKmFromOrigin)
