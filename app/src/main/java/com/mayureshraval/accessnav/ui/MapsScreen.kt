@@ -20,6 +20,9 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.net.Uri
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
@@ -42,6 +45,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.RenderProcessGoneDetail
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -140,6 +144,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var currentGpsBearing: Float? = null
     private var currentSpeedKmh = 0
     private var rerouteGen = 0
+    private var rerouteInFlight = false
     private var destPos: GeoPoint? = null
     private var destLabel: String? = null
     private var destPlaceId: String? = null
@@ -236,6 +241,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var calDialog: AlertDialog? = null
     private var calStatusView: TextView? = null
     private var calFigView: Figure8CalibrationView? = null
+    private var calibrationCompletionArmed = false
+    private var calibrationFeedbackSent = false
     private val suggestCache = object : LinkedHashMap<String, List<SearchSuggestion>>(40, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<SearchSuggestion>>?): Boolean = size > 36
     }
@@ -1979,6 +1986,32 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     if (u.startsWith("https://localhost")) return false
                     return true
                 }
+
+                override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                    AppLog.d("Maps", "3D map renderer exited; crashed=${detail?.didCrash()}")
+                    host.runOnUiThread {
+                        if (webView === view) {
+                            api3dContainer.removeView(view)
+                            runCatching { view?.destroy() }
+                            webView = null
+                            mapReady = false
+                            if (screenVisible && mode == Mode.API_3D && hasApiKey) {
+                                routeStatusNote = "3D map restarting…"
+                                refresh3dHud()
+                                uiHandler.postDelayed({
+                                    if (screenVisible && mode == Mode.API_3D && webView == null) {
+                                        ensureWebMapCreated()
+                                        resume3dMap()
+                                    }
+                                }, 700L)
+                            } else {
+                                routeStatusNote = "3D map paused after renderer restart"
+                                refresh3dHud()
+                            }
+                        }
+                    }
+                    return true
+                }
             }
         }
         webView = wv
@@ -2473,12 +2506,33 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val magStr = lastMagUt?.let { "${it.toInt()} µT" } ?: "-- µT"
         stView.text = "Accuracy: $accText\nOrientation: $mountMode\nField: $magStr · Offset: ${compassBiasDeg.toInt()}°"
         stView.setTextColor(if (compassAccuracy >= SensorManager.SENSOR_STATUS_ACCURACY_HIGH) 0xFF4ADE80.toInt() else Palette.WARN)
-        calFigView?.setCalibrated(compassAccuracy >= SensorManager.SENSOR_STATUS_ACCURACY_HIGH && !low)
+        val calibrated = compassAccuracy >= SensorManager.SENSOR_STATUS_ACCURACY_HIGH && !low
+        calFigView?.setCalibrated(calibrated)
+        if (calibrationCompletionArmed && !calibrationFeedbackSent && calibrated && calDialog?.isShowing == true) {
+            calibrationFeedbackSent = true
+            calibrationCompletionArmed = false
+            stView.text = "Compass calibrated ✓\nOrientation: $mountMode\nField: $magStr · Offset: ${compassBiasDeg.toInt()}°"
+            vibrateCalibrationComplete()
+        }
+    }
+
+    private fun vibrateCalibrationComplete() {
+        runCatching {
+            val vibrator = host.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createOneShot(120L, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(120L)
+            }
+        }.onFailure { AppLog.d("Maps", "Calibration haptic unavailable: ${it.message}") }
     }
 
     private fun showCompassCalibrationDialog() {
         if (calDialog?.isShowing == true) return
         val figView = Figure8CalibrationView(ui.ctx, ui::dp)
+        calibrationCompletionArmed = OrientationMath.needsFigure8Calibration(compassAccuracy, lastMagUt)
+        calibrationFeedbackSent = false
         val statusText = ui.text("", 12.5f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM).apply {
             gravity = Gravity.CENTER
         }
@@ -2512,6 +2566,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 calDialog = null
                 calStatusView = null
                 calFigView = null
+                calibrationCompletionArmed = false
             }
             .show()
         refreshCompassCalUi()
@@ -4837,6 +4892,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun stopInAppNavigation(clearRouteToo: Boolean) {
+        rerouteGen++
+        rerouteInFlight = false
         navActive = false
         lastGuidance = null
         sheetExpanded = false
@@ -4929,7 +4986,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     }
                 }
             }
-            if (!switchedAlt && nowMs - lastRerouteAtMs >= 3_500L) {
+            if (!switchedAlt && nowMs - lastRerouteAtMs >= 15_000L) {
                 lastRerouteAtMs = nowMs
                 rerouteFromCurrentPosition(rawPos, dest, label)
             }
@@ -4941,9 +4998,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     /** Seamlessly fetches a fresh route from current off-route position without clearing the active HUD. */
     private fun rerouteFromCurrentPosition(origin: GeoPoint, target: GeoPoint, label: String) {
-        lastProgressSegIdx = -1
-        lastProgressPoint = null
-        lastJsProgressPoint = null
+        // GPS can report several consecutive off-route fixes while one network request is
+        // running. Keep exactly one reroute in flight; otherwise each fix invalidates the
+        // previous generation and the HUD can remain in REROUTING forever.
+        if (rerouteInFlight) return
+        rerouteInFlight = true
         val rGen = ++rerouteGen
         val travelMode = prefs.travelMode
         val preferApi3d = mode == Mode.API_3D && hasApiKey && !prefs.isMapsManualLimitReached()
@@ -4951,30 +5010,49 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         refresh3dHud()
         refreshMinimal()
         Thread {
-            val routes = if (preferApi3d) {
-                recordMapsApiUseWithRotation()
-                fetchRoutesApi(origin, target).ifEmpty {
+            val routes = runCatching {
+                if (preferApi3d) {
+                    recordMapsApiUseWithRotation()
+                    fetchRoutesApi(origin, target).ifEmpty {
+                        OsrmRouter.fetchRoutes(origin.latitude, origin.longitude, target.latitude, target.longitude, travelMode).map { r ->
+                            ComputedRoute(r.distanceMeters, r.durationSeconds, r.description, r.points.map { GeoPoint(it.latitude, it.longitude) }, emptyList(), r.steps)
+                        }
+                    }
+                } else {
                     OsrmRouter.fetchRoutes(origin.latitude, origin.longitude, target.latitude, target.longitude, travelMode).map { r ->
                         ComputedRoute(r.distanceMeters, r.durationSeconds, r.description, r.points.map { GeoPoint(it.latitude, it.longitude) }, emptyList(), r.steps)
+                    }.ifEmpty {
+                        if (hasApiKey && !prefs.isMapsManualLimitReached()) {
+                            recordMapsApiUseWithRotation()
+                            fetchRoutesApi(origin, target)
+                        } else {
+                            emptyList()
+                        }
                     }
                 }
-            } else {
-                OsrmRouter.fetchRoutes(origin.latitude, origin.longitude, target.latitude, target.longitude, travelMode).map { r ->
-                    ComputedRoute(r.distanceMeters, r.durationSeconds, r.description, r.points.map { GeoPoint(it.latitude, it.longitude) }, emptyList(), r.steps)
-                }.ifEmpty {
-                    if (hasApiKey && !prefs.isMapsManualLimitReached()) {
-                        recordMapsApiUseWithRotation()
-                        fetchRoutesApi(origin, target)
-                    } else {
-                        emptyList()
-                    }
-                }
+            }.getOrElse {
+                AppLog.d("Maps", "Reroute request failed: ${it.message}")
+                emptyList()
             }
-            val chosen = routes.firstOrNull() ?: return@Thread
+            val chosen = routes.firstOrNull { it.points.size >= 2 && it.steps.isNotEmpty() }
+                ?: routes.firstOrNull { it.points.size >= 2 }
             host.runOnUiThread {
-                if (rGen != rerouteGen || !navActive || destPos != target || chosen.points.size < 2) return@runOnUiThread
+                if (rGen != rerouteGen) return@runOnUiThread
+                rerouteInFlight = false
+                if (!navActive || destPos != target) return@runOnUiThread
+                if (chosen == null) {
+                    routeStatusNote = "Route refresh failed · keeping current route"
+                    refresh3dHud()
+                    refreshMinimal()
+                    AppLog.d("Maps", "Reroute returned no usable route; retaining current route")
+                    return@runOnUiThread
+                }
+                lastProgressSegIdx = -1
+                lastProgressPoint = null
+                lastSnappedPosition = null
+                lastJsProgressPoint = null
                 routeOptions = routes
-                selectedRouteIndex = 0
+                selectedRouteIndex = routes.indexOf(chosen).coerceAtLeast(0)
                 dismissedFasterAltKey = null
                 activeRoutePoints = chosen.points
                 activeTrafficIntervals = chosen.trafficIntervals
@@ -5652,6 +5730,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun clearRoute() {
         searchGen++
         rerouteGen++
+        rerouteInFlight = false
         searchEditingWhileLocked = false
         lastProgressSegIdx = -1
         lastProgressPoint = null
