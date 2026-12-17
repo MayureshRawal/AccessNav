@@ -105,6 +105,7 @@ object OsrmRouter {
                         start = startPt,
                         end = endPt,
                         points = if (sPts.size >= 2) sPts else listOf(startPt, endPt),
+                        roundaboutExitOrdinal = exit.takeIf { it > 0 && type.lowercase(Locale.US) in setOf("roundabout", "rotary", "roundabout turn") },
                     )
                 }
             }
