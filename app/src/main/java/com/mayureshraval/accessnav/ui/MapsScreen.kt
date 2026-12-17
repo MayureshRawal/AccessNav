@@ -7766,9 +7766,17 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
                 function nearestDistanceToRoute(point, route) {
                   if (!route || route.length < 2) return Infinity;
+                  const latScale = 110540;
+                  const lngScale = 111320 * Math.cos(point.lat * Math.PI / 180);
+                  const px = point.lng * lngScale, py = point.lat * latScale;
                   let best = Infinity;
-                  for (let i = 0; i < route.length; i++) {
-                    const d = routePointDistanceMeters(point, route[i]);
+                  for (let i = 0; i < route.length - 1; i++) {
+                    const ax = route[i].lng * lngScale, ay = route[i].lat * latScale;
+                    const bx = route[i + 1].lng * lngScale, by = route[i + 1].lat * latScale;
+                    const dx = bx - ax, dy = by - ay;
+                    const len2 = dx * dx + dy * dy;
+                    const t = len2 > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2)) : 0;
+                    const d = Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
                     if (d < best) best = d;
                   }
                   return best;
@@ -7842,7 +7850,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     const others = all.filter(other => other.idx !== route.idx).map(other => other.pts);
                     const fork = firstClearDivergence(route.pts, others);
                     if (fork) addRouteBubble(fork.lat, fork.lng, route.idx + 1,
-                      route.idx === activeIndex, route.idx, null, route.pts);
+                      route.idx === activeIndex, route.idx, Math.min(2, Math.max(0, route.idx)), route.pts);
                   });
 
                   drawRoadLevelOverlays(points, lastRoadLevels);
