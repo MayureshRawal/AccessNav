@@ -7098,6 +7098,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     map.addListener('zoom_changed', () => {
                       if (lastFuelsData && lastFuelsData.length > 0) renderNonOverlappingFuelMarkers();
                     });
+                    // WebView/map mode changes can complete before the vector map is idle.
+                    // Keep the latest fuel data and redraw once the camera/tiles settle.
+                    const redrawFuelMarkers = () => {
+                      if (lastFuelsData && lastFuelsData.length > 0) renderNonOverlappingFuelMarkers();
+                    };
+                    map.addListener('idle', redrawFuelMarkers);
+                    map.addListener('tilesloaded', redrawFuelMarkers);
                     map.addListener('contextmenu', (e) => {
                       if (e && e.latLng) AccessBridge.onLongPress(e.latLng.lat(), e.latLng.lng());
                     });
@@ -7270,7 +7277,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
                 function fuelPinSvg(bars, kmText, colorHex) {
                   // Larger, clearer petrol markers so remaining bars are readable along the route.
-                  const barLabel = (bars <= 0 ? 'Res' : (bars + '/5'));
+                  const barLabel = (bars <= 0 ? 'Refill' : (bars + '/5'));
                   const textStr = barLabel + ' · ' + kmText;
                   let segs = '';
                   for (let i = 0; i < 5; i++) {
@@ -7327,7 +7334,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     const m = new google.maps.Marker({
                       position: { lat: f.lat, lng: f.lng },
                       map: map,
-                      title: 'Fuel ' + (f.bars <= 0 ? 'Reserve' : (f.bars + '/5 bars')) + ' at ' + f.km,
+                      title: (f.bars <= 0 ? 'Refill here' : ('Fuel ' + f.bars + '/5 bars')) + ' · ' + f.km,
                       zIndex: 55,
                       clickable: false,
                       optimized: false,
