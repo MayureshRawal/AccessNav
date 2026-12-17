@@ -78,7 +78,7 @@ object RoadLevelOverlay {
             for (i in 0..kinds.size) {
                 val next = kinds.getOrNull(i)
                 if (next != kind || (next != null && layers[i] != layer)) {
-                    if (kind != null && start >= 0) spans += Span(start, i, kind, layer)
+                    if (kind != null && start >= 0) spans += Span(start, i - 1, kind, layer)
                     start = if (next == null) -1 else i
                     kind = next
                     layer = if (next == null) 0 else layers[i]
@@ -92,7 +92,6 @@ object RoadLevelOverlay {
 
     private fun sampleIndices(points: List<Point>, spacingM: Double, maxSamples: Int): List<Int> {
         val out = ArrayList<Int>()
-        var last = -spacingM
         for (i in points.indices) {
             if (i == 0 || i == points.lastIndex || distance(points[out.lastOrNull() ?: 0], points[i]) >= spacingM) {
                 out += i
