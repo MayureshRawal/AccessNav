@@ -1,59 +1,50 @@
 package com.mayureshraval.accessnav.ui
 
 import android.view.View
-import android.widget.LinearLayout
-import com.mayureshraval.accessnav.roadsense.RoadSenseRecorder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.mayureshraval.accessnav.roadsense.RoadSenseRecorder
 
 /** Local-only RoadSense test page. Recording stops when this page is left. */
 object RoadSensePage {
     fun create(host: MainActivity): SettingsPage {
         val ui = host.ui
+        val status = ui.text("Ready · this prototype stores data only on this phone", 13f, Palette.MUTED)
+        val result = ui.text("Waiting for movement", 18f, Palette.TEXT, Ui.Weight.BOLD)
+        val confidence = ui.text("Confidence: Low", 12f, Palette.MUTED)
+        val reportsCard = ui.listCard()
+        lateinit var refreshReports: () -> Unit
+
         val recorder = RoadSenseRecorder(host) { state ->
             status.text = state.status
-            result.text = if (state.relativeIndex == null) {
-                state.lastLabel
-            } else {
-                "${state.lastLabel} · relative index ${"%.2f".format(Locale.US, state.relativeIndex)}"
-            }
+            result.text = if (state.relativeIndex == null) state.lastLabel
+                else "${state.lastLabel} · relative index ${"%.2f".format(Locale.US, state.relativeIndex)}"
             confidence.text = "Confidence: ${state.confidence} · saved windows: ${state.savedWindows}"
-            startButton.isEnabled = !state.recording
-            stopButton.isEnabled = state.recording
-            refreshReports()
-        }
-        status.text = "Ready · this prototype stores data only on this phone"
-        result.text = "Waiting for movement"
-        confidence.text = "Confidence: Low · saved windows: ${recorder.loadReports().size}"
-
-        val startButton = ui.button("Start local recording") {
-            recorder.start()
-        }
-        val stopButton = ui.button("Stop recording", Ui.Btn.SECONDARY) {
-            recorder.stop()
-        }.apply { isEnabled = false }
-
-        fun reportViews(): List<View> = recorder.loadReports().takeLast(12).asReversed().map { report ->
-            val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(report.at))
-            ui.row(
-                "${report.label} · ${"%.2f".format(Locale.US, report.relativeIndex)}",
-                "$time · ${"%.0f".format(Locale.US, report.speedKmh)} km/h · ${report.confidence}",
-                trailing = ui.caption("%.5f, %.5f".format(Locale.US, report.latitude, report.longitude), 10f),
-            )
+            if (::refreshReports.isInitialized) refreshReports()
         }
 
-        val reportsCard = ui.listCard()
-        fun refreshReports() {
+        refreshReports = {
             reportsCard.removeAllViews()
-            val reports = reportViews()
+            val reports = recorder.loadReports().takeLast(12).asReversed()
             if (reports.isEmpty()) {
                 reportsCard.addView(ui.text("No road samples saved yet.", 13f, Palette.MUTED))
             } else {
-                reports.forEach { reportsCard.addView(it) }
+                reports.forEach { report ->
+                    val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(report.at))
+                    reportsCard.addView(
+                        ui.row(
+                            "${report.label} · ${"%.2f".format(Locale.US, report.relativeIndex)}",
+                            "$time · ${"%.0f".format(Locale.US, report.speedKmh)} km/h · ${report.confidence}",
+                            trailing = ui.caption("%.5f, %.5f".format(Locale.US, report.latitude, report.longitude), 10f),
+                        ),
+                    )
+                }
             }
         }
 
+        val startButton = ui.button("Start local recording") { recorder.start() }
+        val stopButton = ui.button("Stop recording", Ui.Btn.SECONDARY) { recorder.stop() }.apply { isEnabled = false }
         val clearButton = ui.button("Clear local test data", Ui.Btn.DANGER) {
             android.app.AlertDialog.Builder(host, host.dialogTheme)
                 .setTitle("Clear RoadSense data?")
@@ -63,30 +54,23 @@ object RoadSensePage {
                 .show()
         }
 
-        val intro = ui.card(
-            ui.text("Experimental road-surface recorder", 17f, Palette.TEXT, Ui.Weight.BOLD),
-            ui.text(
-                "Measures vibration patterns and compares them with this ride's own baseline. It does not identify potholes or judge how comfortable a particular bike is.",
-                13f, Palette.MUTED,
-            ),
-            ui.text(
-                "For a fair test, mount the phone firmly in the same position and orientation. Do not hold or handle it while moving. Keep this page open during the recording.",
-                13f, Palette.TEXT,
-            ),
-        )
-        val liveCard = ui.card(
-            ui.text("Current reading", 14f, Palette.MUTED, Ui.Weight.MEDIUM),
-            result,
-            confidence,
-            status,
-        )
         refreshReports()
         return SettingsPage(
             host,
             "RoadSense · Local Test",
             listOf(
-                intro,
-                liveCard,
+                ui.card(
+                    ui.text("Experimental road-surface recorder", 17f, Palette.TEXT, Ui.Weight.BOLD),
+                    ui.text(
+                        "Measures vibration patterns and compares them with this ride's own baseline. It does not identify potholes or judge how comfortable a particular bike is.",
+                        13f, Palette.MUTED,
+                    ),
+                    ui.text(
+                        "For a fair test, mount the phone firmly in the same position and orientation. Do not hold or handle it while moving. Keep this page open during recording.",
+                        13f, Palette.TEXT,
+                    ),
+                ),
+                ui.card(ui.text("Current reading", 14f, Palette.MUTED, Ui.Weight.MEDIUM), result, confidence, status),
                 ui.hstack(8, startButton, stopButton, weighted = true),
                 ui.text("Recent road samples", 16f, Palette.TEXT, Ui.Weight.BOLD),
                 reportsCard,
@@ -100,11 +84,4 @@ object RoadSensePage {
             hideHook = { recorder.stop() },
         )
     }
-
-    private val status = DummyText()
-    private val result = DummyText()
-    private val confidence = DummyText()
-
-    /** Replaced per page instance by [create]'s local views. */
-    private class DummyText : android.widget.TextViewHolder()
 }
