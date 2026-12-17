@@ -699,9 +699,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                         "With Contacts allowed, SuperAccess checks the caller's number against your saved contacts. Without it, " +
                             "it goes by your phone app's incoming-call notification: a saved contact shows a name, " +
                             "anyone else a number, Unknown or Private number. It then presses the notification's own " +
-                            "Decline button, so it doesn't replace your caller ID app.
-
-It needs a phone app with a Decline " +
+                            "Decline button, so it doesn't replace your caller ID app.\n\nIt needs a phone app with a Decline " +
                             "button on that notification, as on most phones with Android 12 or newer. WhatsApp calls aren't " +
                             "affected. Without Contacts, if the network or a caller ID app shows a name for a number you haven't saved, " +
                             "that call rings through.",
@@ -779,9 +777,7 @@ It needs a phone app with a Decline " +
                         "Auto-Reply",
                         "When a WhatsApp message arrives while the bike is connected, SuperAccess presses the Reply button on " +
                             "WhatsApp's own notification and sends your reply, the same as replying from the notification " +
-                            "yourself. Each chat gets one reply per window, however many messages it sends.
-
-" +
+                            "yourself. Each chat gets one reply per window, however many messages it sends.\n\n" +
                             "SMS isn't answered: that would need the Send SMS permission. WhatsApp calls aren't answered either. " +
                             "If WhatsApp's notifications are turned off or hidden, there is no Reply button to press.",
                     )
