@@ -184,7 +184,7 @@ class VoiceGuidance(context: Context) {
         for (match in pattern.findAll(raw).toList().asReversed()) {
             val original = match.groupValues[2].trim()
             val hindi = hindiPlaceName(original) ?: runCatching { transliterator?.transliterate(original) }.getOrNull()
-            if (!hindi.isNullOrBlank() && hindi.any { it in '\\u0900'..'\\u097F' }) {
+            if (!hindi.isNullOrBlank() && hindi.any { it.code in 0x0900..0x097F }) {
                 val start = match.groups[2]!!.range.first
                 val end = match.groups[2]!!.range.last + 1
                 result.replace(start, end, hindi)
