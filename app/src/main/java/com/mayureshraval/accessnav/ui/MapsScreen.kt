@@ -269,12 +269,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         mode = prefs.voiceMode
         speechVolume = prefs.navVoiceVolume
         speechLocale = prefs.navVoiceLocale
+        preferNaturalVoice = prefs.navNaturalVoice
+        hindiPlaceNames = prefs.navHindiPlaceNames
     }
 
     /** Picks up voice and volume changed in Settings, so they apply to the next prompt without a restart. */
     private fun applyVoiceSettings() {
         voice.speechVolume = prefs.navVoiceVolume
         voice.speechLocale = prefs.navVoiceLocale
+        voice.preferNaturalVoice = prefs.navNaturalVoice
+        voice.hindiPlaceNames = prefs.navHindiPlaceNames
     }
     private val rotMatrix = FloatArray(9)
     private val compassListener = object : SensorEventListener {
