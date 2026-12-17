@@ -444,6 +444,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val fuelRiskText: TextView
     private val fuelSummaryBox: LinearLayout
     private val fuelPlanText: TextView
+    private val fuelEstimateToggleBtn: TextView
+    private var fuelEstimateVisible: Boolean = true
     private val fuelGaugeView: RouteFuelGaugeView
     private val navTurnRing = TurnRingView(ui.ctx)
     private val navStatusBadge: TextView
@@ -1538,13 +1540,32 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
 
         fuelPlanText = ui.text("", 11.5f, Palette.TEXT_SOFT, Ui.Weight.BOLD)
+        fuelEstimateToggleBtn = ui.text("Fuel estimate: ON", 10.5f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
+            gravity = Gravity.CENTER
+            isSingleLine = true
+            setPadding(ui.dp(9), ui.dp(5), ui.dp(9), ui.dp(5))
+            background = ui.rounded(Palette.SURFACE, 10, Palette.BORDER)
+            isClickable = true
+            isFocusable = true
+            contentDescription = "Show or hide fuel estimate markers on map"
+            setOnClickListener {
+                fuelEstimateVisible = !fuelEstimateVisible
+                text = if (fuelEstimateVisible) "Fuel estimate: ON" else "Fuel estimate: OFF"
+                pushFuelMarkersToJs()
+            }
+        }
         fuelGaugeView = RouteFuelGaugeView(ui.ctx, ui::dp)
         fuelSummaryBox = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
             background = ui.rounded(Palette.INSET, 12, Palette.BORDER)
             setPadding(ui.dp(10), ui.dp(7), ui.dp(10), ui.dp(7))
             visibility = View.GONE
-            addView(fuelPlanText)
+            addView(LinearLayout(ui.ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(fuelPlanText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(fuelEstimateToggleBtn)
+            })
             addView(fuelGaugeView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = ui.dp(4)
             })
@@ -1642,7 +1663,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             addView(bottomSheet, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         api3dContainer.addView(pinOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        topStack.elevation = ui.dp(24).toFloat()
+        topStack.bringToFront()
         api3dContainer.addView(topStack, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+        rightControlsCol.elevation = ui.dp(4).toFloat()
         api3dContainer.addView(rightControlsCol, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.END or Gravity.TOP).apply {
             topMargin = ui.dp(84)
             marginEnd = ui.dp(12)
@@ -2483,7 +2507,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun pushFuelMarkersToJs() {
-        jsEval("setFuelMarkers(${buildFuelMarkersJsonArray()});")
+        val markers = if (fuelEstimateVisible) buildFuelMarkersJsonArray() else JSONArray()
+        jsEval("setFuelMarkers($markers);")
     }
 
     private fun resume3dMap() {
@@ -2890,6 +2915,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             pinDropMode = true
             pinOverlay.visibility = View.VISIBLE
             pinBanner.visibility = View.VISIBLE
+            topStack.elevation = ui.dp(24).toFloat()
+            topStack.bringToFront()
             jsEval("setPinMode(true);")
             updateControlPills()
         }
@@ -7097,9 +7124,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     });
                     // Google Maps markers remain attached while the camera zooms/pans.
                     // Recreating them on every camera/tiles event caused visible blinking.
-                    map.addListener('contextmenu', (e) => {
-                      if (e && e.latLng) AccessBridge.onLongPress(e.latLng.lat(), e.latLng.lng());
-                    });
+                    // Ignore the browser's early context-menu gesture; pin placement requires a deliberate 5-second hold.
                     map.addListener('click', (e) => {
                       if (pinModeActive && e && e.latLng) {
                         pinModeActive = false;
@@ -7127,7 +7152,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       clearTimeout(pressTimer);
                       pressTimer = setTimeout(() => {
                         if (lastLatLng) AccessBridge.onLongPress(lastLatLng.lat(), lastLatLng.lng());
-                      }, 550);
+                      }, 5000);
                     });
                     mapDiv.addEventListener('touchmove', (te) => {
                       if (te.touches && te.touches[0]) {
