@@ -141,6 +141,13 @@ class VoiceGuidanceTest {
         assertTrue(prompt.contains("500 meters"))
     }
 
+    @Test fun knownMaharashtraPlaceNamesHaveHindiPronunciation() {
+        assertEquals("ठाणे", VoiceGuidance.hindiPlaceName("Thane"))
+        assertEquals("वाघबिल", VoiceGuidance.hindiPlaceName("Waghbil"))
+        assertEquals("लोणावळा", VoiceGuidance.hindiPlaceName("Lonavala"))
+        assertNull(VoiceGuidance.hindiPlaceName("Some Unknown Place"))
+    }
+
     @Test fun volumeAndVoiceChoicesAreValid() {
         assertEquals(0.55f, VoiceGuidance.volumeMultiplier(VoiceGuidance.VOLUME_LOW))
         assertEquals(0.8f, VoiceGuidance.volumeMultiplier(VoiceGuidance.VOLUME_MEDIUM))

@@ -582,6 +582,12 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                         }, fill = true) {
                             prefs.navVoiceLocale = when (it) { 1 -> "en-GB"; 2 -> "en-US"; else -> "en-IN" }
                         }),
+                    ui.switchRow("Natural Speech Voice", "Prefer the highest-quality voice installed by your phone; online voices may use data", prefs.navNaturalVoice) {
+                        prefs.navNaturalVoice = it
+                    },
+                    ui.switchRow("Hindi Place Names", "Speak Indian place names in Hindi when a Hindi voice is installed; turn instructions stay in English", prefs.navHindiPlaceNames) {
+                        prefs.navHindiPlaceNames = it
+                    },
                     ui.switchRow("In-App Music Controls", "Show track info and play/pause/skip bar on Maps & Ride tabs", prefs.showMusicBar) {
                         prefs.showMusicBar = it
                     },

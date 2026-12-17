@@ -5,6 +5,10 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Bundle
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.LocaleSpan
+import android.icu.text.Transliterator
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
@@ -24,6 +28,12 @@ class VoiceGuidance(context: Context) {
     private var focusReq: AudioFocusRequest? = null
     /** Locale last handed to the TTS engine, so a changed setting is applied once, live. */
     private var appliedLocale: String? = null
+    var preferNaturalVoice: Boolean = true
+        set(value) {
+            field = value
+            if (ready) configureVoice(tts, localeFor(speechLocale))
+        }
+    var hindiPlaceNames: Boolean = true
 
     private val planner = VoicePlanner()
 
@@ -36,10 +46,7 @@ class VoiceGuidance(context: Context) {
             field = next
             if (ready) {
                 appliedLocale = next
-                val result = tts?.setLanguage(localeFor(field))
-                if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    tts?.setLanguage(Locale.ENGLISH)
-                }
+                configureVoice(tts, localeFor(field))
             }
         }
 
@@ -85,12 +92,10 @@ class VoiceGuidance(context: Context) {
                 val engine = tts ?: return@TextToSpeech
                 val inEnglish = localeFor(speechLocale)
                 appliedLocale = speechLocale
-                val res = engine.setLanguage(inEnglish)
-                if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    engine.setLanguage(Locale.ENGLISH)
-                }
+                configureVoice(engine, inEnglish)
                 engine.setAudioAttributes(navAttributes)
-                engine.setSpeechRate(1.03f)
+                engine.setSpeechRate(0.96f)
+                engine.setPitch(1.0f)
                 engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {}
                     override fun onDone(utteranceId: String?) { abandonFocus() }
@@ -150,8 +155,52 @@ class VoiceGuidance(context: Context) {
     private fun speakNow(text: String) {
         requestDuckFocus()
         val params = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volumeMultiplier(speechVolume)) }
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "nav_${System.nanoTime()}")
+        tts?.speak(speechText(text), TextToSpeech.QUEUE_FLUSH, params, "nav_${System.nanoTime()}")
     }
+
+    /** Prefer the engine's highest-quality matching voice (often its natural/network voice). */
+    private fun configureVoice(engine: TextToSpeech?, locale: Locale) {
+        if (engine == null) return
+        val status = engine.setLanguage(locale)
+        if (status == TextToSpeech.LANG_MISSING_DATA || status == TextToSpeech.LANG_NOT_SUPPORTED) {
+            engine.setLanguage(Locale("en", "IN"))
+            return
+        }
+        if (!preferNaturalVoice) return
+        val best = engine.voices.orEmpty()
+            .filter { it.locale.language == locale.language && (it.locale.country == locale.country || it.locale.country.isBlank()) }
+            .maxWithOrNull(compareBy<android.speech.tts.Voice> { it.quality }.thenBy { if (it.isNetworkConnectionRequired) 1 else 0 })
+        if (best != null && best.locale.toLanguageTag().isNotBlank()) runCatching { engine.voice = best }
+    }
+
+    /**
+     * Keep maneuver words in Indian English, but pronounce Indian place names
+     * with the Hindi voice. Maps commonly supplies Latin spellings, so known
+     * Maharashtra names use a curated pronunciation map and other names use
+     * Android ICU's Latin-to-Devanagari transliterator as a best-effort fallback.
+     */
+    private fun speechText(raw: String): CharSequence {
+        if (!hindiPlaceNames) return raw
+        val result = SpannableStringBuilder(raw)
+        val pattern = Regex("(?i)\\b(towards?|onto|into|near|at)\\s+([A-Za-z][A-Za-z .'-]{1,38}?)(?=\\s+(?:road|rd|street|st|highway|hwy|avenue|ave|circle|station|nagar|chowk)\\b|[,.;]|$)")
+        val transliterator = runCatching { Transliterator.getInstance("Latin-Devanagari") }.getOrNull()
+        for (match in pattern.findAll(raw).toList().asReversed()) {
+            val original = match.groupValues[2].trim()
+            val hindi = hindiPlaceName(original) ?: runCatching { transliterator?.transliterate(original) }.getOrNull()
+            if (!hindi.isNullOrBlank() && hindi.any { it.code in 0x0900..0x097F }) {
+                val start = match.groups[2]!!.range.first
+                val end = match.groups[2]!!.range.last + 1
+                result.replace(start, end, hindi)
+                result.setSpan(LocaleSpan(Locale("hi", "IN")), start, start + hindi.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        }
+        // Names already supplied in Devanagari should also be spoken as Hindi.
+        val devanagari = Regex("[\\u0900-\\u097F]+(?:[ \\u0900-\\u097F]+)*")
+        for (m in devanagari.findAll(result)) result.setSpan(LocaleSpan(Locale("hi", "IN")), m.range.first, m.range.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        return result
+    }
+
+    internal fun hindiPlaceName(name: String): String? = HINDI_PLACE_NAMES[name.trim().lowercase(Locale.ROOT)]
 
     private fun requestDuckFocus() {
         val am = audioMgr ?: return
@@ -276,6 +325,14 @@ class VoiceGuidance(context: Context) {
         const val VOLUME_LOW = 0
         const val VOLUME_MEDIUM = 1
         const val VOLUME_HIGH = 2
+        private val HINDI_PLACE_NAMES = mapOf(
+            "thane" to "ठाणे", "waghbil" to "वाघबिल", "ghodbunder" to "घोडबंदर",
+            "lonavala" to "लोणावळा", "kalyan" to "कल्याण", "dombivli" to "डोंबिवली",
+            "bhiwandi" to "भिवंडी", "murbad" to "मुरबाड", "vashi" to "वाशी",
+            "panvel" to "पनवेल", "karjat" to "कर्जत", "mulund" to "मुलुंड",
+            "navi mumbai" to "नवी मुंबई", "hiranandani" to "हिरानंदानी", "kasheli" to "कशेली",
+            "manpada" to "मानपाडा", "shilphata" to "शिळफाटा", "palasdhari" to "पालसधरी",
+        )
         const val VOICE_EN_IN = "en-IN"
         const val VOICE_EN_GB = "en-GB"
         const val VOICE_EN_US = "en-US"

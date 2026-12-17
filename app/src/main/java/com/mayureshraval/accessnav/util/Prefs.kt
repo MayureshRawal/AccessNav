@@ -627,6 +627,16 @@ class Prefs(context: Context) {
         get() = sp.getString(K_NAV_VOICE_LOCALE, "en-IN")?.takeIf { it in setOf("en-IN", "en-GB", "en-US") } ?: "en-IN"
         set(v) = sp.edit().putString(K_NAV_VOICE_LOCALE, v.takeIf { it in setOf("en-IN", "en-GB", "en-US") } ?: "en-IN").apply()
 
+    /** Prefer the TTS engine's best-quality natural voice; network voices may use data. */
+    var navNaturalVoice: Boolean
+        get() = sp.getBoolean(K_NAV_NATURAL_VOICE, true)
+        set(v) = sp.edit().putBoolean(K_NAV_NATURAL_VOICE, v).apply()
+
+    /** Pronounce Indian place names using Hindi where the device has a Hindi voice. */
+    var navHindiPlaceNames: Boolean
+        get() = sp.getBoolean(K_NAV_HINDI_NAMES, true)
+        set(v) = sp.edit().putBoolean(K_NAV_HINDI_NAMES, v).apply()
+
     /** Speak turn-by-turn voice instructions during in-app 3D navigation. */
     var navVoice: Boolean
         get() = voiceMode != VOICE_MUTE
@@ -773,6 +783,8 @@ class Prefs(context: Context) {
         private const val K_VOICE_MODE = "nav_voice_mode"
         private const val K_NAV_VOICE_VOLUME = "nav_voice_volume"
         private const val K_NAV_VOICE_LOCALE = "nav_voice_locale"
+        private const val K_NAV_NATURAL_VOICE = "nav_natural_voice"
+        private const val K_NAV_HINDI_NAMES = "nav_hindi_place_names"
         const val VOICE_MUTE = 0
         const val VOICE_ALERTS = 1
         const val VOICE_ALL = 2
