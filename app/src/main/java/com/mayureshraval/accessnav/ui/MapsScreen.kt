@@ -6657,6 +6657,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 let fuelMarkers = [];
                 let lastFuelsData = [];
                 let routeLabelMarkers = [];\n                let roundaboutMarkers = [];
+                let lastRoundabouts = [];
                 let pressTimer = null;
                 let currentTravelMode = ${prefs.travelMode};
                 let lastRelDeg = 0;
@@ -7261,6 +7262,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     });
                   }
                   drawActiveLinesOnly(points, spans);
+                  drawRoundaboutMarkers(lastRoundabouts);
                   if (activeLabel && activeLabel.l1 && activeLabel.lat != null && activeLabel.lng != null) {
                     addRouteBubble(activeLabel.lat, activeLabel.lng, activeLabel.l1, activeLabel.l2, true, -1, activeLabel.tier);
                   }
@@ -7396,8 +7398,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   lastSpans = spans || [];
                   lastAlts = alts || [];
                   lastActiveLabel = activeLabel || null;
+                  lastRoundabouts = Array.isArray(roundabouts) ? roundabouts : [];
                   drawRouteLines(points, lastSpans, lastAlts, lastActiveLabel);
-                  drawRoundaboutMarkers(roundabouts || []);
                   window.setFuelMarkers(fuels || []);
                   if (fitCamera !== false) {
                     const bounds = new google.maps.LatLngBounds();
