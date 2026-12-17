@@ -3739,20 +3739,52 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
     }
 
-    private fun recentSearchSuggestions(): List<SearchSuggestion> {
-        return try {
-            val arr = JSONArray(recentSearchPrefs.getString("items", "[]"))
-            (0 until arr.length()).mapNotNull { i ->
-                val obj = arr.optJSONObject(i) ?: return@mapNotNull null
-                val lat = obj.optDouble("lat", Double.NaN)
-                val lng = obj.optDouble("lng", Double.NaN)
-                if (lat.isNaN() || lng.isNaN()) return@mapNotNull null
-                Triple(obj.optInt("count", 1), obj.optLong("updated", 0L),
-                    SearchSuggestion(obj.optString("title"), obj.optString("subtitle"),
-                        obj.optString("placeId").takeIf { it.isNotBlank() }, GeoPoint(lat, lng)))
-            }.sortedWith(compareByDescending<Triple<Int, Long, SearchSuggestion>> { it.first }.thenByDescending { it.second })
-                .map { it.third }
-        } catch (_: Exception) { emptyList() }
+    private fun readSavedSearches(key: String): List<SearchSuggestion> = try {
+        val arr = JSONArray(recentSearchPrefs.getString(key, "[]"))
+        (0 until arr.length()).mapNotNull { i ->
+            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+            val lat = obj.optDouble("lat", Double.NaN)
+            val lng = obj.optDouble("lng", Double.NaN)
+            if (!lat.isFinite() || !lng.isFinite() || obj.optString("title").isBlank()) return@mapNotNull null
+            SearchSuggestion(obj.optString("title"), obj.optString("subtitle"),
+                obj.optString("placeId").takeIf { it.isNotBlank() }, GeoPoint(lat, lng))
+        }
+    } catch (_: Exception) { emptyList() }
+
+    private fun recentSearchSuggestions(): List<SearchSuggestion> = try {
+        val arr = JSONArray(recentSearchPrefs.getString("items", "[]"))
+        (0 until arr.length()).mapNotNull { i ->
+            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+            val lat = obj.optDouble("lat", Double.NaN)
+            val lng = obj.optDouble("lng", Double.NaN)
+            if (!lat.isFinite() || !lng.isFinite()) return@mapNotNull null
+            Triple(obj.optLong("updated", 0L), obj.optInt("count", 1),
+                SearchSuggestion(obj.optString("title"), obj.optString("subtitle"),
+                    obj.optString("placeId").takeIf { it.isNotBlank() }, GeoPoint(lat, lng)))
+        }.sortedWith(compareByDescending<Triple<Long, Int, SearchSuggestion>> { it.first }.thenByDescending { it.second })
+            .map { it.third }
+    } catch (_: Exception) { emptyList() }
+
+    private fun isFavorite(item: SearchSuggestion): Boolean =
+        favoriteSearchSuggestions().any { it.title.equals(item.title, ignoreCase = true) }
+
+    private fun favoriteSearchSuggestions(): List<SearchSuggestion> = readSavedSearches("favorites")
+
+    private fun toggleFavorite(item: SearchSuggestion) {
+        val arr = JSONArray(recentSearchPrefs.getString("favorites", "[]"))
+        val kept = JSONArray()
+        var removed = false
+        for (i in 0 until arr.length()) {
+            val saved = arr.optJSONObject(i) ?: continue
+            if (saved.optString("title").equals(item.title, ignoreCase = true)) removed = true else kept.put(saved)
+        }
+        if (!removed) {
+            kept.put(JSONObject().put("title", item.title).put("subtitle", item.subtitle)
+                .put("lat", item.point?.latitude ?: return).put("lng", item.point.longitude)
+                .put("placeId", item.placeId ?: "").put("updated", System.currentTimeMillis()))
+        }
+        recentSearchPrefs.edit().putString("favorites", kept.toString()).apply()
+        host.toast(if (removed) "Removed from favourites" else "Saved to favourites")
     }
 
     private fun recordRecentSearch(title: String, subtitle: String, point: GeoPoint, placeId: String?) {
@@ -3776,18 +3808,26 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun renderRecentSearchesInto(card: LinearLayout, minimal: Boolean): Boolean {
         val recent = recentSearchSuggestions()
-        if (recent.isEmpty()) return false
+        val favorites = favoriteSearchSuggestions()
+        if (recent.isEmpty() && favorites.isEmpty()) return false
         val scroller = android.widget.ScrollView(ui.ctx).apply { isFillViewport = true; overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS }
         val content = LinearLayout(ui.ctx).apply { orientation = LinearLayout.VERTICAL; setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8)) }
-        content.addView(ui.text("Recent searches", 11f, Palette.MUTED, Ui.Weight.BOLD))
-        (if (showAllRecentSearches) recent else recent.take(3)).forEach { item ->
-            val row = buildSuggestionRow(item = item, onTap = {
-                if (minimal) pickMinimalSuggestion(item, launchExternal = false) else pickSuggestion(item)
+        fun addSection(title: String, items: List<SearchSuggestion>, limit: Int) {
+            if (items.isEmpty()) return
+            content.addView(ui.text(title, 11f, Palette.MUTED, Ui.Weight.BOLD).apply {
+                setPadding(ui.dp(4), ui.dp(7), 0, ui.dp(2))
             })
-            content.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            (if (showAllRecentSearches) items else items.take(limit)).forEach { item ->
+                val row = buildSuggestionRow(item = item, onTap = {
+                    if (minimal) pickMinimalSuggestion(item, launchExternal = false) else pickSuggestion(item)
+                })
+                content.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            }
         }
-        if (recent.size > 3) {
-            content.addView(ui.text(if (showAllRecentSearches) "Show less  ▴" else "View all (${recent.size})  ▾", 12f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
+        addSection("★ Favourites", favorites, 3)
+        addSection("Recent searches", recent, 3)
+        if (recent.size > 3 || favorites.size > 3) {
+            content.addView(ui.text(if (showAllRecentSearches) "Show less  ▴" else "View all  ▾", 12f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
                 gravity = Gravity.CENTER
                 setPadding(ui.dp(8), ui.dp(10), ui.dp(8), ui.dp(8))
                 isClickable = true; isFocusable = true
@@ -3798,7 +3838,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             })
         }
         scroller.addView(content)
-        card.addView(scroller, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(240)))
+        card.addView(scroller, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(260)))
         return true
     }
 
@@ -4054,6 +4094,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginEnd = if (onLaunchMaps != null) ui.dp(8) else 0
             })
+            if (!item.isYourLocationAction && item.point != null) {
+                addView(ui.text(if (isFavorite(item)) "★" else "☆", 22f, Palette.WARN, Ui.Weight.BOLD).apply {
+                    setPadding(ui.dp(8), ui.dp(4), ui.dp(8), ui.dp(4))
+                    contentDescription = if (isFavorite(item)) "Remove favourite" else "Save favourite"
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener { toggleFavorite(item) }
+                })
+            }
             if (onLaunchMaps != null) {
                 addView(ui.text("${travelModeIcon(prefs.travelMode)} Maps ↗", 11f, Palette.ON_ACCENT, Ui.Weight.BOLD).apply {
                     setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6))
