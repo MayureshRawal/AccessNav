@@ -624,14 +624,14 @@ class MainActivity : Activity() {
             .setTitle("Connect to your bike")
             .setMessage(
                 "Nearby devices access lets Mayuresh Nav find and connect to your bike's dashboard over Bluetooth. " +
-                    if (Build.VERSION.SDK_INT < 31)
-                        "On this Android version, location permission is also required by Android to scan for nearby Bluetooth devices. "
+                    (if (Build.VERSION.SDK_INT < 31)
+                        "On this Android version, Android also requires location permission to scan for nearby Bluetooth devices. "
                     else
-                        "" +
-                    if (Build.VERSION.SDK_INT >= 33 && !hasNotificationPermission())
+                        "") +
+                    (if (Build.VERSION.SDK_INT >= 33 && !hasNotificationPermission())
                         "Notifications keep you informed while a bike connection is active. You can still use the app if you skip them."
                     else
-                        "You can keep using the app without connecting a bike."
+                        "You can keep using the app without connecting a bike.")
             )
             .setPositiveButton("Continue") { _, _ ->
                 val perms = ArrayList<String>()
