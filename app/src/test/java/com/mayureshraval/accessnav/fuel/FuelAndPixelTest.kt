@@ -78,6 +78,26 @@ class FuelAndPixelTest {
     }
 
     @Test
+    fun unknownCurrentBarDoesNotAssumeHalfOfItWasAlreadyConsumed() {
+        val pts = buildNorthLine(50.0, steps = 50)
+        val plan = RouteFuelPredictor.predict(
+            points = pts,
+            distanceMeters = 50_000,
+            durationSeconds = 3_600,
+            trafficIntervals = emptyList(),
+            fuelState = FuelState(gaugeBars = 2),
+            spec = accessSpec,
+            mileage = Mileage(null, null, emptyList(), null),
+            odoKm = 1200,
+        )
+
+        assertTrue(plan.startBarsEstimated)
+        // A modelled bar is (5.3L - 1.0L) / 5 * 50 km/L = 43 km.
+        // With no clean segment start, do not invent a half-used bar / 21 km drop.
+        assertEquals(43.0, plan.checkpoints.first { it.barsRemaining == 1 }.atKmFromOrigin, 1.0)
+    }
+
+    @Test
     fun lowBarsTriggerImmediateDropPointAtOrigin() {
         val pts = buildNorthLine(20.0, steps = 10)
         val plan = RouteFuelPredictor.predict(
