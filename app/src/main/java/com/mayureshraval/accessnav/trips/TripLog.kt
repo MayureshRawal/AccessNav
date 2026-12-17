@@ -287,8 +287,8 @@ object TripLog {
         if (trip.startLat != null || trip.endLat != null) {
             Thread {
                 val withNames = trip.copy(
-                    startPlace = trip.startLat?.let { Places.name(app, it, trip.startLng ?: return@let null) },
-                    endPlace = trip.endLat?.let { Places.name(app, it, trip.endLng ?: return@let null) },
+                    startPlace = trip.startLat?.let { Places.tripName(app, it, trip.startLng ?: return@let null) },
+                    endPlace = trip.endLat?.let { Places.tripName(app, it, trip.endLng ?: return@let null) },
                 )
                 if (withNames.startPlace != null || withNames.endPlace != null) {
                     // Keep any rename or star made in the meantime.
@@ -301,6 +301,18 @@ object TripLog {
     }
 
     private var lastPlaceRetry = 0L
+    private val renamed = HashSet<Long>()
+
+    /** Older rides saved as "Thane West" to "Thane West" although they ended somewhere else. */
+    private fun vague(t: Trip): Boolean {
+        val place = t.startPlace ?: return false
+        if (place != t.endPlace || ',' in place || t.id in renamed) return false
+        val aLat = t.startLat ?: return false
+        val aLng = t.startLng ?: return false
+        val bLat = t.endLat ?: return false
+        val bLng = t.endLng ?: return false
+        return kotlin.math.abs(aLat - bLat) > 0.0015 || kotlin.math.abs(aLng - bLng) > 0.0015
+    }
 
     /**
      * Rides whose place names couldn't be looked up (no internet at the time)
@@ -312,16 +324,21 @@ object TripLog {
         lastPlaceRetry = now
         val app = ctx.applicationContext
         val missing = TripStore.all(app).filter {
-            (it.startLat != null && it.startPlace == null) || (it.endLat != null && it.endPlace == null)
+            (it.startLat != null && it.startPlace == null) || (it.endLat != null && it.endPlace == null) || vague(it)
         }.take(3)
         if (missing.isEmpty()) return
         Thread {
             for (t in missing) {
-                val start = t.startPlace ?: t.startLat?.let { Places.name(app, it, t.startLng ?: return@let null) }
-                val end = t.endPlace ?: t.endLat?.let { Places.name(app, it, t.endLng ?: return@let null) }
+                val redo = vague(t)
+                val start = t.startPlace.takeUnless { redo } ?: t.startLat?.let { Places.tripName(app, it, t.startLng ?: return@let null) }
+                val end = t.endPlace.takeUnless { redo } ?: t.endLat?.let { Places.tripName(app, it, t.endLng ?: return@let null) }
+                if (redo && start != null && end != null) renamed += t.id
                 if (start == t.startPlace && end == t.endPlace) continue
                 val current = TripStore.all(app).firstOrNull { it.id == t.id } ?: continue
-                TripStore.update(app, current.copy(startPlace = current.startPlace ?: start, endPlace = current.endPlace ?: end))
+                TripStore.update(app, current.copy(
+                    startPlace = start.takeIf { redo } ?: current.startPlace ?: start,
+                    endPlace = end.takeIf { redo } ?: current.endPlace ?: end,
+                ))
                 AppLog.d("Places", "Found the place names of an older ride")
             }
         }.start()

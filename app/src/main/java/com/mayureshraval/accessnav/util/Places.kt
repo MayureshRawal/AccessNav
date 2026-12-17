@@ -57,6 +57,29 @@ object Places {
         null
     }
 
+    /** "Landmark or road, Area", so two ends of a ride in one area still read differently. */
+    fun tripName(ctx: Context, lat: Double, lng: Double): String? = try {
+        if (!Geocoder.isPresent()) null
+        else {
+            @Suppress("DEPRECATION")
+            val a = Geocoder(ctx, Locale.getDefault()).getFromLocation(lat, lng, 1)?.firstOrNull()
+            a?.let { joinName(it.featureName, it.thoroughfare, it.subLocality ?: it.locality ?: it.subAdminArea) }
+        }
+    } catch (e: Exception) {
+        AppLog.d("Places", "No place name: $e")
+        null
+    }
+
+    /** Skips house numbers, plus codes and "Unnamed Road", which mean nothing to a rider. */
+    internal fun joinName(feature: String?, road: String?, area: String?): String? {
+        fun useful(s: String?) = s?.trim()?.takeIf {
+            it.length > 2 && it.any(Char::isLetter) && '+' !in it &&
+                !it.first().isDigit() && !it.startsWith("Unnamed", ignoreCase = true)
+        }
+        val spot = useful(feature)?.takeIf { it != area } ?: useful(road)?.takeIf { it != area }
+        return listOfNotNull(spot, area).joinToString(", ").ifBlank { null }
+    }
+
     /** A short place name such as "Koramangala". Blocking: call off the main thread. */
     @Suppress("DEPRECATION") // The callback form needs Android 13.
     fun name(ctx: Context, lat: Double, lng: Double): String? = try {

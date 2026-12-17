@@ -142,6 +142,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     // Bike-restricted roads (expressways, sea links, no-motorcycle flyovers) along the route.
     private val bikeSpanCache = HashMap<String, List<BikeRestrictions.Span>>()
     private val bikeFetchInFlight = HashSet<String>()
+    private val bikeFetchFailed = HashSet<String>()
+    /** Routes Google built for two-wheelers: already legal for bikes, so no map-tag check. */
+    private val googleBikeKeys: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val bikeCardLines = HashMap<String, TextView>()
     private val bikeWarnTracker = BikeRestrictions.Tracker()
     private var bikeWarnRouteKey = ""
     private var bikeNavPoints: Pair<String, List<BikeRestrictions.Point>>? = null
@@ -2322,7 +2326,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun bikeSpansFor(points: List<GeoPoint>): List<BikeRestrictions.Span>? =
-        bikeSpanCache[bikeRouteKey(points)]
+        bikeRouteKey(points).let { if (it in googleBikeKeys) emptyList() else bikeSpanCache[it] }
 
     private fun bikeSpansJson(spans: List<BikeRestrictions.Span>): JSONArray {
         val arr = JSONArray()
@@ -2353,11 +2357,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             .filter { it.size >= 2 }
             .map { bikeRouteKey(it) to it }
             .distinctBy { it.first }
-            .filter { (key, _) -> key !in bikeSpanCache && key !in bikeFetchInFlight }
+            .filter { (key, _) -> key !in googleBikeKeys && key !in bikeSpanCache && key !in bikeFetchInFlight }
         if (todo.isEmpty()) return
-        todo.forEach { bikeFetchInFlight += it.first }
-        Thread {
-            todo.forEach { (key, pts) ->
+        todo.forEach { (key, pts) ->
+            bikeFetchInFlight += key
+            bikeFetchFailed -= key
+            // One thread per route, so a slow lookup doesn't hold up the others.
+            Thread {
                 val spans = BikeRestrictions.fetch(pts.map { BikeRestrictions.Point(it.latitude, it.longitude) })
                 host.runOnUiThread {
                     bikeFetchInFlight.remove(key)
@@ -2365,10 +2371,25 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                         if (bikeSpanCache.size >= 12) bikeSpanCache.clear()
                         bikeSpanCache[key] = spans
                         onBikeSpansReady(key, spans)
+                    } else {
+                        bikeFetchFailed += key
                     }
+                    bikeCardLines[key]?.let { paintBikeLine(it, key, spans) }
                 }
-            }
-        }.start()
+            }.start()
+        }
+    }
+
+    private fun paintBikeLine(view: TextView, key: String, spans: List<BikeRestrictions.Span>?) {
+        val (text, color) = when {
+            key in googleBikeKeys -> "✓ Google two-wheeler route" to 0xFF4ADE80.toInt()
+            spans == null && key in bikeFetchFailed -> "Bike rules unavailable · follow road signs" to Palette.MUTED
+            spans == null -> "Checking bike rules…" to Palette.MUTED
+            spans.isEmpty() -> "✓ No bike restrictions in map data" to 0xFF4ADE80.toInt()
+            else -> "\uD83D\uDEAB\uD83C\uDFCD ${BikeRestrictions.routeLabel(spans)}" to 0xFFF87171.toInt()
+        }
+        view.text = text
+        view.setTextColor(color)
     }
 
     private fun onBikeSpansReady(key: String, spans: List<BikeRestrictions.Span>) {
@@ -2414,7 +2435,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             bikeWarnRouteKey = key
             bikeWarnTracker.reset()
         }
-        val spans = bikeSpanCache[key]
+        val spans = bikeSpansFor(pts)
         if (spans == null) {
             ensureBikeRestrictions(listOf(pts))
             return
@@ -2441,18 +2462,52 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         return total.toInt()
     }
 
+    /** The fuel plan for any offered route, from the same gauge reading as the chosen one. */
+    private fun fuelPlanFor(r: ComputedRoute): RouteFuelPredictor.RouteFuelPlan? {
+        if (prefs.travelMode == Prefs.TRAVEL_WALK) return null
+        val state = FuelStore.state(host)
+        val bike = DashService.liveBike
+        return RouteFuelPredictor.predict(
+            points = r.points.map { it.toNav() },
+            distanceMeters = r.distanceMeters,
+            durationSeconds = r.durationSeconds,
+            trafficIntervals = r.trafficIntervals,
+            fuelState = state,
+            spec = FuelStore.spec(host) ?: com.mayureshraval.accessnav.fuel.FuelSpec(5.3, 1.0, 50.0),
+            mileage = FuelStore.mileage(host),
+            odoKm = bike?.odoKm ?: state.lastOdoKm ?: 0,
+            maxBars = FuelStore.maxBars(host),
+            currentBarsOverride = bike?.fuelBars,
+        )
+    }
+
     private fun buildFuelMarkersJsonArray(): JSONArray {
         val fuelsArr = JSONArray()
-        val cps = activeFuelPlan?.checkpoints ?: return fuelsArr
-        for (cp in cps) {
+        val placed = ArrayList<RouteFuelPredictor.FuelBarCheckpoint>()
+        fun add(cp: RouteFuelPredictor.FuelBarCheckpoint, alt: Boolean) {
+            // Routes often share a road: one pin is enough where they drop together.
+            if (alt && placed.any {
+                    it.barsRemaining == cp.barsRemaining &&
+                        RouteNavigator.haversineMeters(it.point, cp.point) < 1500
+                }
+            ) return
+            placed += cp
             fuelsArr.put(
                 JSONObject()
                     .put("lat", cp.point.latitude)
                     .put("lng", cp.point.longitude)
                     .put("bars", cp.barsRemaining)
-                    .put("km", String.format(Locale.US, "%.0fkm", cp.atKmFromOrigin))
-                    .put("color", cp.colorHex),
+                    .put("km", String.format(Locale.US, "%.0f km", cp.atKmFromOrigin))
+                    .put("color", cp.colorHex)
+                    .put("alt", alt),
             )
+        }
+        val active = activeFuelPlan ?: return fuelsArr
+        active.checkpoints.forEach { add(it, false) }
+        if (!navActive) {
+            routeOptions.forEachIndexed { i, r ->
+                if (i != selectedRouteIndex) fuelPlanFor(r)?.checkpoints?.forEach { add(it, true) }
+            }
         }
         return fuelsArr
     }
@@ -5365,6 +5420,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             host.toast("Only one route available")
             return
         }
+        bikeCardLines.clear()
         ensureBikeRestrictions(routeOptions.map { it.points })
         val tiers = computeRouteTiers()
         val cards = ArrayList<View>(routeOptions.size + 1)
@@ -5407,14 +5463,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 ellipsize = TextUtils.TruncateAt.END
             }
             val bikeSpans = if (bikeMode()) bikeSpansFor(r.points) else null
-            val bikeLine: TextView? = when {
-                !bikeMode() -> null
-                bikeSpans == null -> ui.text("Checking bike rules…", 11.5f, Palette.MUTED)
-                bikeSpans.isEmpty() -> ui.text("✓ No bike restrictions in map data", 11.5f, 0xFF4ADE80.toInt(), Ui.Weight.BOLD)
-                else -> ui.text(
-                    "\uD83D\uDEAB\uD83C\uDFCD ${BikeRestrictions.routeLabel(bikeSpans)}",
-                    11.5f, 0xFFF87171.toInt(), Ui.Weight.BOLD,
-                )
+            val bikeLine: TextView? = if (!bikeMode()) null else ui.text("", 11.5f, Palette.MUTED).also {
+                val key = bikeRouteKey(r.points)
+                bikeCardLines[key] = it
+                paintBikeLine(it, key, bikeSpans)
+            }
+            val endBars = fuelPlanFor(r)?.projectedEndBars
+            val fuelLine: TextView? = endBars?.let {
+                val left = if (it <= 0) "reserve" else "$it/5 bars"
+                ui.text("⛽ Ends at $left", 12.5f, RouteFuelPredictor.colorIntForBars(it), Ui.Weight.BOLD)
             }
             val bar = View(ui.ctx).apply { background = ui.rounded(borderCol, 3) }
             val rowCard = LinearLayout(ui.ctx).apply {
@@ -5424,8 +5481,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 setPadding(ui.dp(10), ui.dp(12), ui.dp(12), ui.dp(12))
                 isClickable = true
                 isFocusable = true
-                addView(bar, LinearLayout.LayoutParams(ui.dp(4), ui.dp(if (bikeLine != null) 70 else 52)).apply { marginEnd = ui.dp(12) })
-                addView(ui.vstack(4, *listOfNotNull(badgeRow, mainLine, roadLine, bikeLine).toTypedArray()), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(bar, LinearLayout.LayoutParams(ui.dp(4), ui.dp(52 + (if (bikeLine != null) 18 else 0) + (if (fuelLine != null) 18 else 0))).apply { marginEnd = ui.dp(12) })
+                addView(ui.vstack(4, *listOfNotNull(badgeRow, mainLine, roadLine, fuelLine, bikeLine).toTypedArray()), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 setOnClickListener {
                     dlg?.dismiss()
                     previewRouteOption(idx)
@@ -6327,6 +6384,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             }
             for (r in listToSave) {
                 val ptsArr = JSONArray()
+                val googleBike = bikeRouteKey(r.points) in googleBikeKeys
                 for (p in r.points) {
                     ptsArr.put(p.latitude).put(p.longitude)
                 }
@@ -6349,6 +6407,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 }
                 routesJson.put(
                     JSONObject()
+                        .put("gb", googleBike)
                         .put("dist", r.distanceMeters)
                         .put("dur", r.durationSeconds)
                         .put("desc", r.description)
@@ -6439,6 +6498,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                             )
                         }
                     }
+                    if (r.optBoolean("gb")) googleBikeKeys += bikeRouteKey(pts)
                     parsedRoutes += ComputedRoute(
                         distanceMeters = r.optInt("dist"),
                         durationSeconds = r.optInt("dur"),
@@ -6812,6 +6872,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                             )
                         }
                     }
+                    if (mode == "TWO_WHEELER") googleBikeKeys += bikeRouteKey(pts)
                     out += ComputedRoute(dist, durSec, desc, pts, intervals, parsedSteps)
                 }
                 return out.sortedBy { NearbySearchLogic.routeDirectnessScore(it.durationSeconds, it.distanceMeters) }
@@ -7215,47 +7276,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
                 function fuelPinSvg(bars, kmText, colorHex) {
                   const barLabel = (bars <= 0 ? 'Res' : (bars + '/5'));
-                  const textStr = barLabel + ' · ' + kmText;
-                  let segs = '';
-                  for (let i = 0; i < 5; i++) {
-                    const lit = bars > i;
-                    const sx = 24 + i * 6;
-                    segs += '<rect x="' + sx + '" y="19" width="4.5" height="3" rx="1" fill="' + (lit ? colorHex : '#334155') + '"/>';
-                  }
                   const svg =
-                    '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="31" viewBox="0 0 96 31">' +
-                    '<rect x="1" y="1" width="94" height="24" rx="12" fill="#0F172A" fill-opacity="0.95" stroke="' + colorHex + '" stroke-width="1.8"/>' +
-                    '<path d="M9 17V7.5C9 6.67 9.67 6 10.5 6H15.5C16.33 6 17 6.67 17 7.5V17H9ZM11 8V11.5H15V8H11ZM17 9.5H18.2C18.75 9.5 19.2 9.95 19.2 10.5V14.5C19.2 15.05 19.65 15.5 20.2 15.5C20.75 15.5 21.2 15.05 21.2 14.5V9.8L19.4 8L20.1 7.3L22.2 9.4V14.5C22.2 15.6 21.3 16.5 20.2 16.5C19.1 16.5 18.2 15.6 18.2 14.5V11H17V9.5Z" fill="' + colorHex + '"/>' +
-                    '<text x="58" y="14.5" text-anchor="middle" font-family="sans-serif" font-size="10.2" font-weight="700" fill="#F8FAFC">' + escXml(textStr) + '</text>' +
-                    segs +
-                    '<polygon points="44,25 52,25 48,30" fill="' + colorHex + '"/>' +
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="104" height="54" viewBox="0 0 104 54">' +
+                    '<rect x="2" y="2" width="100" height="42" rx="21" fill="#0F172A" stroke="' + colorHex + '" stroke-width="3.5"/>' +
+                    '<circle cx="23" cy="23" r="17" fill="' + colorHex + '"/>' +
+                    '<path transform="translate(10 11.5) scale(1.7) translate(-1 -3.5)" d="M3 17V7.5C3 6.67 3.67 6 4.5 6H9.5C10.33 6 11 6.67 11 7.5V17H3ZM5 8V11.5H9V8H5ZM11 9.5H12.2C12.75 9.5 13.2 9.95 13.2 10.5V14.5C13.2 15.05 13.65 15.5 14.2 15.5C14.75 15.5 15.2 15.05 15.2 14.5V9.8L13.4 8L14.1 7.3L16.2 9.4V14.5C16.2 15.6 15.3 16.5 14.2 16.5C13.1 16.5 12.2 15.6 12.2 14.5V11H11V9.5Z" fill="#0F172A"/>' +
+                    '<text x="69" y="22" text-anchor="middle" font-family="sans-serif" font-size="18" font-weight="800" fill="#FFFFFF">' + escXml(barLabel) + '</text>' +
+                    '<text x="69" y="37" text-anchor="middle" font-family="sans-serif" font-size="12" font-weight="700" fill="#CBD5E1">' + escXml(kmText) + '</text>' +
+                    '<polygon points="44,44 60,44 52,53" fill="' + colorHex + '"/>' +
                     '</svg>';
                   return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg);
-                }
-
-                function fuelOverlapsRouteLabels(lat, lng) {
-                  if (!map) return false;
-                  const proj = map.getProjection && map.getProjection();
-                  const zoom = map.getZoom ? (map.getZoom() || 12) : 12;
-                  const scale = Math.pow(2, zoom);
-                  const blocked = [];
-                  routeLabelMarkers.forEach(m => { const p = m && m.getPosition && m.getPosition(); if (p) blocked.push({ p: p, hw: 96, hh: 36 }); });
-                  if (destMarker && destMarker.getPosition()) blocked.push({ p: destMarker.getPosition(), hw: 44, hh: 44 });
-                  if (scooterMarker && scooterMarker.getPosition()) blocked.push({ p: scooterMarker.getPosition(), hw: 48, hh: 48 });
-                  if (proj) {
-                    const fp = proj.fromLatLngToPoint(new google.maps.LatLng(lat, lng));
-                    if (fp) {
-                      const fx = fp.x * scale, fy = fp.y * scale;
-                      for (let i = 0; i < blocked.length; i++) {
-                        const bp = proj.fromLatLngToPoint(blocked[i].p);
-                        if (!bp) continue;
-                        if (Math.abs(fx - bp.x * scale) < (48 + blocked[i].hw) && Math.abs(fy - bp.y * scale) < (16 + blocked[i].hh)) {
-                          return true;
-                        }
-                      }
-                    }
-                  }
-                  return false;
                 }
 
                 function renderNonOverlappingFuelMarkers() {
@@ -7263,20 +7293,20 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   fuelMarkers = [];
                   if (!map || !lastFuelsData || lastFuelsData.length === 0) return;
                   lastFuelsData.forEach(f => {
-                    if (fuelOverlapsRouteLabels(f.lat, f.lng)) return;
-                    const m = new google.maps.Marker({
+                    const k = f.alt ? 0.8 : 1;
+                    fuelMarkers.push(new google.maps.Marker({
                       position: { lat: f.lat, lng: f.lng },
                       map: map,
                       title: 'Fuel ' + (f.bars <= 0 ? 'Reserve' : (f.bars + '/5 bars')) + ' at ' + f.km,
-                      zIndex: 30,
+                      zIndex: f.alt ? 30 : 35,
+                      opacity: f.alt ? 0.85 : 1,
                       clickable: false,
                       icon: {
                         url: fuelPinSvg(f.bars, f.km, f.color || '#16A34A'),
-                        scaledSize: new google.maps.Size(96, 31),
-                        anchor: new google.maps.Point(48, 30)
+                        scaledSize: new google.maps.Size(104 * k, 54 * k),
+                        anchor: new google.maps.Point(52 * k, 53 * k)
                       }
-                    });
-                    fuelMarkers.push(m);
+                    }));
                   });
                 }
 
