@@ -790,7 +790,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 textSize = 15f
                 setTextColor(Palette.TEXT)
                 setHintTextColor(Palette.MUTED)
-                singleLine = true
+                setSingleLine(true)
                 setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10))
                 background = ui.rounded(Palette.INSET, 10, Palette.BORDER)
                 addTextChangedListener(object : android.text.TextWatcher {
