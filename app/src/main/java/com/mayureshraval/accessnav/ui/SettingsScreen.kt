@@ -783,88 +783,131 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun launchPage(): SettingsPage {
-        fun editor(label: String, value: String, hint: String, save: (String) -> Unit): View {
-            val field = android.widget.EditText(ui.ctx).apply {
-                setText(value)
-                this.hint = hint
-                textSize = 15f
-                setTextColor(Palette.TEXT)
-                setHintTextColor(Palette.MUTED)
-                setSingleLine(true)
-                setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10))
-                background = ui.rounded(Palette.INSET, 10, Palette.BORDER)
-                addTextChangedListener(object : android.text.TextWatcher {
-                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { save(s?.toString().orEmpty()) }
-                    override fun afterTextChanged(s: android.text.Editable?) = Unit
-                })
+        fun editText(title: String, value: String, hint: String, save: (String) -> Unit) {
+            val field = android.widget.EditText(host).apply {
+                setText(value); this.hint = hint; setSingleLine(true); textSize = 16f
+                setTextColor(Palette.TEXT); setHintTextColor(Palette.MUTED)
+                setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12))
+                background = ui.rounded(Palette.INSET, 12, Palette.BORDER)
             }
-            return ui.vstack(5, ui.text(label, 13f, Palette.TEXT, Ui.Weight.MEDIUM), field)
+            android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle(title).setView(field)
+                .setPositiveButton("Apply") { _, _ -> save(field.text.toString()); host.showSettingsPage(PAGE_LAUNCH) }
+                .setNegativeButton("Cancel", null).show()
         }
-        fun choice(label: String, current: String, values: Array<String>, keys: Array<String>, save: (String) -> Unit): View =
-            ui.button("$label · ${values[keys.indexOf(current).takeIf { it >= 0 } ?: 0]}", Ui.Btn.SECONDARY, 42) {
-                android.app.AlertDialog.Builder(host, host.dialogTheme)
-                    .setTitle(label).setItems(values) { _, which -> save(keys[which]); host.showSettingsPage(PAGE_LAUNCH) }
-                    .setNegativeButton("Cancel", null).show()
+        fun editorDialog() {
+            val canvas = LaunchCanvasEditor(host, prefs)
+            val panel = LinearLayout(host).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8))
+                setBackgroundColor(Palette.BG)
             }
-        val sizeLabel = ui.text("Title size · ${prefs.launchTitleSize.toInt()} sp", 12f, Palette.ACCENT_SOFT, Ui.Weight.MEDIUM)
-        val sizeSeek = android.widget.SeekBar(ui.ctx).apply {
-            max = 32
-            progress = (prefs.launchTitleSize - 16f).toInt()
-            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-                override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) = Unit
-                override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (fromUser) { prefs.launchTitleSize = 16f + progress; sizeLabel.text = "Title size · ${prefs.launchTitleSize.toInt()} sp" }
+            val tabs = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            fun tab(label: String, element: LaunchCanvasEditor.Element) {
+                val b = android.widget.Button(host).apply {
+                    text = label; isAllCaps = false; textSize = 12f
+                    setOnClickListener { canvas.selected = element }
                 }
-                override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) = Unit
-            })
-        }
-        val preview = LinearLayout(ui.ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(ui.dp(16), ui.dp(18), ui.dp(16), ui.dp(18))
-            background = ui.rounded(0xFF151922.toInt(), 16, Palette.BORDER)
-            addView(ui.text(prefs.launchTitle.ifBlank { " " }, prefs.launchTitleSize, android.graphics.Color.WHITE, Ui.Weight.BOLD).apply { gravity = Gravity.CENTER })
-            addView(ui.text(prefs.launchSubtitle, 14f, 0xFFE8E8E8.toInt()).apply { gravity = Gravity.CENTER })
-            addView(ui.text(prefs.launchButtonText, 13f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply { gravity = Gravity.CENTER; setPadding(0, ui.dp(14), 0, 0) })
+                tabs.addView(b, LinearLayout.LayoutParams(0, ui.dp(44), 1f).apply { marginEnd = ui.dp(4) })
+            }
+            tab("Title", LaunchCanvasEditor.Element.TITLE)
+            tab("Subtitle", LaunchCanvasEditor.Element.SUBTITLE)
+            tab("Button", LaunchCanvasEditor.Element.BUTTON)
+            panel.addView(tabs)
+            panel.addView(canvas, LinearLayout.LayoutParams(-1, ui.dp(390)).apply { topMargin = ui.dp(8); bottomMargin = ui.dp(8) })
+            val controls = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            fun action(label: String, click: () -> Unit) {
+                val b = android.widget.Button(host).apply { text = label; isAllCaps = false; textSize = 11f; setOnClickListener(click) }
+                controls.addView(b, LinearLayout.LayoutParams(0, ui.dp(44), 1f).apply { marginEnd = ui.dp(3) })
+            }
+            action("Edit text") {
+                when (canvas.selected) {
+                    LaunchCanvasEditor.Element.TITLE -> editText("Main title", prefs.launchTitle, "Blank hides title") { prefs.launchTitle = it; canvas.invalidate() }
+                    LaunchCanvasEditor.Element.SUBTITLE -> editText("Subtitle", prefs.launchSubtitle, "Blank hides subtitle") { prefs.launchSubtitle = it; canvas.invalidate() }
+                    LaunchCanvasEditor.Element.BUTTON -> editText("Button label", prefs.launchButtonText, "Button text") { prefs.launchButtonText = it; canvas.invalidate() }
+                }
+            }
+            action("Font") {
+                android.app.AlertDialog.Builder(host, host.dialogTheme)
+                    .setTitle("Launch font").setItems(arrayOf("Use app font", "System", "Rounded", "Serif", "Monospace", "Condensed", "Import TTF / OTF")) { _, which ->
+                        val values = arrayOf("global", "system", "rounded", "serif", "mono", "condensed")
+                        if (which == 6) { prefs.launchFont = "custom"; host.pickCustomFont() }
+                        else { prefs.launchFont = values[which]; canvas.invalidate() }
+                    }.show()
+            }
+            action("Colour") {
+                val colors = intArrayOf(android.graphics.Color.WHITE, android.graphics.Color.BLACK, 0xFFFFD166.toInt(), 0xFF64C7FF.toInt(), 0xFFFF6B8A.toInt(), 0xFF8BE28B.toInt())
+                val labels = arrayOf("White", "Black", "Gold", "Sky blue", "Pink", "Mint")
+                android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle("Element colour").setItems(labels) { _, which ->
+                    if (canvas.selected == LaunchCanvasEditor.Element.BUTTON) prefs.launchButtonTextColor = colors[which]
+                    else prefs.launchTextColor = colors[which]
+                    canvas.invalidate()
+                }.show()
+            }
+            panel.addView(controls)
+            val buttonControls = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            fun buttonAction(label: String, click: () -> Unit) {
+                val b = android.widget.Button(host).apply { text = label; isAllCaps = false; textSize = 10f; setOnClickListener(click) }
+                buttonControls.addView(b, LinearLayout.LayoutParams(0, ui.dp(42), 1f).apply { marginEnd = ui.dp(3) })
+            }
+            buttonAction("Button style") {
+                val choices = arrayOf("Glass dark", "Accent", "White", "Black", "Outline on", "Outline off")
+                android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle("Button appearance").setItems(choices) { _, which ->
+                    when (which) {
+                        0 -> prefs.launchButtonColor = 0xCC171D1A.toInt()
+                        1 -> prefs.launchButtonColor = Palette.ACCENT
+                        2 -> prefs.launchButtonColor = android.graphics.Color.WHITE
+                        3 -> prefs.launchButtonColor = android.graphics.Color.BLACK
+                        4 -> prefs.launchButtonOutline = true
+                        5 -> prefs.launchButtonOutline = false
+                    }
+                    canvas.invalidate()
+                }.show()
+            }
+            buttonAction("Button size") {
+                val seek = android.widget.SeekBar(host).apply { max = 74; progress = (prefs.launchButtonHeight-36f).toInt() }
+                android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle("Button height").setView(seek)
+                    .setPositiveButton("Apply") { _, _ -> prefs.launchButtonHeight = 36f+seek.progress; canvas.invalidate() }.show()
+            }
+            buttonAction("Animation") {
+                val labels = arrayOf("Fade", "Pulse", "Slide up", "Slide down", "None")
+                val keys = arrayOf("fade", "pulse", "slide_up", "slide_down", "none")
+                android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle("Launch animation")
+                    .setItems(labels) { _, which -> prefs.launchAnimation = keys[which] }.show()
+            }
+            panel.addView(buttonControls)
+            val hint = ui.text("Drag the selected item to move it. Pinch with two fingers to resize. Your layout is saved as you edit.", 12f, Palette.MUTED)
+            panel.addView(hint)
+            val dialog = android.app.AlertDialog.Builder(host, host.dialogTheme)
+                .setTitle("Launch Screen Canvas")
+                .setView(panel)
+                .setPositiveButton("Save design", null)
+                .setNegativeButton("Close", null)
+                .create()
+            dialog.setOnShowListener {
+                dialog.window?.setLayout((host.resources.displayMetrics.widthPixels * .96f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+            dialog.show()
         }
         return SettingsPage(host, "Launch Screen Studio", listOf(
             ui.card(
-                ui.text("Make the opening screen yours", 16f, Palette.TEXT, Ui.Weight.BOLD),
-                ui.text("Choose the image, wording, placement, typography and motion. Changes are saved automatically.", 12f, Palette.MUTED),
-                ui.button(if (prefs.customThemeImage.isNullOrBlank()) "Choose launch background image" else "Change launch background image", Ui.Btn.PRIMARY, 44) {
-                    host.pickCustomThemeImage()
-                },
-                ui.button("App icon colour · " + if (prefs.appIconColor == "auto") "Follow app palette" else prefs.appIconColor, Ui.Btn.SECONDARY, 42) {
-                    val options = arrayOf("Follow app palette", "Blue", "Green", "Red", "Purple", "Amber", "Cyan")
-                    android.app.AlertDialog.Builder(host, host.dialogTheme)
-                        .setTitle("App icon colour")
-                        .setItems(options) { _, which ->
-                            prefs.appIconColor = if (which == 0) "auto" else options[which]
-                            AppIcon.apply(host, prefs.appIconColor, Palette.ACCENT)
-                            host.showSettingsPage(PAGE_LAUNCH)
-                        }
-                        .setNegativeButton("Cancel", null)
-                        .show()
-                },
-                editor("Main title", prefs.launchTitle, "Leave blank to hide", { prefs.launchTitle = it; preview.getChildAt(0).let { v -> (v as TextView).text = it.ifBlank { " " } } }),
-                editor("Subtitle / byline", prefs.launchSubtitle, "Leave blank to hide", { prefs.launchSubtitle = it; (preview.getChildAt(1) as TextView).text = it }),
-                editor("Button text", prefs.launchButtonText, "LET'S RIDE", { prefs.launchButtonText = it; (preview.getChildAt(2) as TextView).text = it }),
-                ui.text("Text placement", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
-                choice("Title position", prefs.launchTitlePosition, arrayOf("Top", "Middle", "Bottom"), arrayOf("top", "middle", "bottom")) { prefs.launchTitlePosition = it },
-                choice("Subtitle position", prefs.launchSubtitlePosition, arrayOf("Top", "Middle", "Bottom"), arrayOf("top", "middle", "bottom")) { prefs.launchSubtitlePosition = it },
-                ui.text("Typography", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
-                choice("Launch font", prefs.launchFont, arrayOf("Use app font", "System", "Rounded", "Serif", "Monospace", "Condensed"), arrayOf("global", "system", "rounded", "serif", "mono", "condensed")) { prefs.launchFont = it },
-                sizeLabel, sizeSeek,
-                ui.text("Animation", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
-                choice("Text animation", prefs.launchAnimation, arrayOf("Gentle fade", "Zoom pulse", "Slide up", "Slide down", "None"), arrayOf("fade", "pulse", "slide_up", "slide_down", "none")) { prefs.launchAnimation = it },
-                ui.text("Live preview", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
-                preview,
-                ui.button("Reset launch screen settings", Ui.Btn.SECONDARY, 42) {
+                ui.text("Design your launch screen visually", 17f, Palette.TEXT, Ui.Weight.BOLD),
+                ui.text("Move every element freely, pinch to resize, import fonts and style the launch button. Your design is saved automatically and used at the next launch.", 12f, Palette.MUTED),
+                ui.button("Open visual canvas editor", Ui.Btn.PRIMARY, 48) { editorDialog() },
+                ui.button(if (prefs.customThemeImage.isNullOrBlank()) "Choose background image" else "Change background image", Ui.Btn.SECONDARY, 44) { host.pickCustomThemeImage() },
+                ui.button("Edit title", Ui.Btn.SECONDARY, 42) { editText("Main title", prefs.launchTitle, "Blank hides title") { prefs.launchTitle = it } },
+                ui.button("Edit subtitle", Ui.Btn.SECONDARY, 42) { editText("Subtitle", prefs.launchSubtitle, "Blank hides subtitle") { prefs.launchSubtitle = it } },
+                ui.button("Edit button label", Ui.Btn.SECONDARY, 42) { editText("Button label", prefs.launchButtonText, "Let's ride") { prefs.launchButtonText = it } },
+                ui.button("Reset launch screen design", Ui.Btn.SECONDARY, 42) {
                     prefs.launchTitle = "SuperAccess"; prefs.launchSubtitle = "by Mayuresh"
-                    prefs.launchButtonText = "LET'S RIDE   ›"; prefs.launchTitlePosition = "top"
-                    prefs.launchSubtitlePosition = "top"; prefs.launchFont = "global"
-                    prefs.launchAnimation = "pulse"; prefs.launchTitleSize = 29f
+                    prefs.launchButtonText = "LET'S RIDE   ›"
+                    prefs.launchTitleX = .5f; prefs.launchTitleY = .12f; prefs.launchTitleScale = 1f
+                    prefs.launchSubtitleX = .5f; prefs.launchSubtitleY = .22f; prefs.launchSubtitleScale = 1f
+                    prefs.launchButtonX = .5f; prefs.launchButtonY = .86f; prefs.launchButtonScale = 1f
+                    prefs.launchTextColor = android.graphics.Color.WHITE
+                    prefs.launchButtonColor = 0xCC171D1A.toInt()
+                    prefs.launchButtonTextColor = android.graphics.Color.WHITE
+                    prefs.launchButtonHeight = 60f; prefs.launchButtonRadius = 40f; prefs.launchButtonOutline = true
+                    prefs.launchFont = "global"; prefs.launchAnimation = "pulse"
                     host.showSettingsPage(PAGE_LAUNCH)
                 },
                 gapDp = 12,
