@@ -169,3 +169,98 @@ class SwatchView(ctx: Context, private val colors: IntArray, private val chosen:
         }
     }
 }
+
+
+/**
+ * Subtle animated star field for the SpaceX-inspired dark theme.
+ * Stars drift slowly and twinkle; the animation is intentionally low contrast
+ * so dashboard text and map controls remain the visual priority.
+ */
+class SpaceStarfieldBackground : Drawable() {
+    private val starPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val hazePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var startedAt = android.os.SystemClock.uptimeMillis()
+    private val tick = object : Runnable {
+        override fun run() {
+            invalidateSelf()
+            scheduleSelf(this, android.os.SystemClock.uptimeMillis() + 48L)
+        }
+    }
+
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        canvas.drawColor(0xFF050810.toInt())
+        val w = b.width().toFloat()
+        val h = b.height().toFloat()
+        if (w <= 0f || h <= 0f) return
+        val elapsed = (android.os.SystemClock.uptimeMillis() - startedAt) / 1000f
+        // A faint blue nebula haze, never bright enough to compete with content.
+        hazePaint.shader = RadialGradient(
+            w * 0.78f, h * 0.18f, w * 0.82f,
+            intArrayOf(0x142C70B8, 0x052C70B8, 0x00000000),
+            floatArrayOf(0f, 0.48f, 1f), Shader.TileMode.CLAMP,
+        )
+        canvas.drawRect(b, hazePaint)
+        hazePaint.shader = null
+        for (i in 0 until 110) {
+            val seed = i + 1
+            val x = ((seed * 73) % 997) / 997f * w
+            val baseY = ((seed * 193) % 991) / 991f * h
+            val speed = 1.2f + (seed % 5) * 0.42f
+            val y = (baseY + elapsed * speed) % h
+            val phase = (elapsed * (0.7f + (seed % 7) * 0.09f) + seed * 1.71f)
+            val twinkle = 0.48f + 0.52f * kotlin.math.sin(phase)
+            val alpha = (28 + twinkle * if (seed % 13 == 0) 125 else 62).toInt().coerceIn(18, 150)
+            starPaint.color = if (seed % 11 == 0) 0xFF9BDFFF.toInt() else 0xFFE6F0FF.toInt()
+            starPaint.alpha = alpha
+            val radius = if (seed % 13 == 0) 1.65f else 0.55f + (seed % 3) * 0.28f
+            canvas.drawCircle(x, y, radius * resourcesDensity(), starPaint)
+        }
+        if (isVisible) scheduleSelf(tick, android.os.SystemClock.uptimeMillis() + 48L)
+    }
+
+    private fun resourcesDensity(): Float = (bounds.width().toFloat() / 400f).coerceIn(0.75f, 1.35f)
+
+    override fun onBoundsChange(bounds: android.graphics.Rect) {
+        startedAt = android.os.SystemClock.uptimeMillis()
+    }
+
+    override fun setVisible(visible: Boolean, restart: Boolean): Boolean {
+        if (restart) startedAt = android.os.SystemClock.uptimeMillis()
+        if (visible) scheduleSelf(tick, android.os.SystemClock.uptimeMillis() + 48L)
+        else unscheduleSelf(tick)
+        return super.setVisible(visible, restart)
+    }
+
+    override fun setAlpha(alpha: Int) {}
+    override fun setColorFilter(colorFilter: ColorFilter?) {}
+    @Deprecated("Required by Drawable")
+    override fun getOpacity(): Int = PixelFormat.OPAQUE
+}
+
+
+/** Image-led background with a strong dark scrim so text remains readable. */
+class CustomImageBackground(context: Context, imageUri: String) : Drawable() {
+    private val bitmap = try {
+        context.contentResolver.openInputStream(android.net.Uri.parse(imageUri))?.use { android.graphics.BitmapFactory.decodeStream(it) }
+    } catch (_: Exception) { null }
+    private val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xB8000000.toInt() }
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        canvas.drawColor(Palette.BG)
+        val image = bitmap ?: return
+        val scale = maxOf(b.width().toFloat() / image.width, b.height().toFloat() / image.height)
+        val w = image.width * scale
+        val h = image.height * scale
+        val left = b.left + (b.width() - w) / 2f
+        val top = b.top + (b.height() - h) / 2f
+        canvas.drawBitmap(image, null, android.graphics.RectF(left, top, left + w, top + h), imagePaint)
+        canvas.drawRect(b, scrimPaint)
+        val shade = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = RadialGradient(b.width() * 0.5f, b.height() * 0.35f, b.width() * 0.9f, intArrayOf(0x22000000, 0xA8000000.toInt()), null, Shader.TileMode.CLAMP) }
+        canvas.drawRect(b, shade)
+    }
+    override fun setAlpha(alpha: Int) { imagePaint.alpha = alpha }
+    override fun setColorFilter(colorFilter: ColorFilter?) { imagePaint.colorFilter = colorFilter }
+    @Deprecated("Required by Drawable") override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}

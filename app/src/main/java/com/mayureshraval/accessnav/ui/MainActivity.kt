@@ -7,6 +7,9 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.palette.graphics.Palette as ImagePalette
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -150,6 +153,22 @@ class MainActivity : Activity() {
     fun setAccentChoice(key: String) {
         if (prefs.accent == key) return
         prefs.accent = key
+        recreate()
+    }
+
+    fun setCustomThemeAccent(color: Int) {
+        val colors = prefs.customThemeColors.orEmpty().split(",").mapNotNull { it.toLongOrNull(16)?.toInt() }
+        if (colors.isEmpty()) return
+        prefs.customThemeColors = (listOf(color) + colors.filterNot { it == color }).joinToString(",") {
+            String.format(java.util.Locale.US, "%08X", it)
+        }
+        prefs.accent = "custom-image"
+        recreate()
+    }
+
+    fun setCustomThemeTextLight(light: Boolean) {
+        if (prefs.customThemeLightText == light) return
+        prefs.customThemeLightText = light
         recreate()
     }
 
@@ -371,28 +390,39 @@ class MainActivity : Activity() {
 
     private fun buildRoot(): View {
         content = FrameLayout(this)
+        // Spaceflight-style navigation: a clean, flat dock with no pill/oval shell.
         tabBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = ui.cardSurface(Palette.NAV_BG, 24, Palette.BORDER)
-            elevation = if (Palette.isLight || Palette.surfaceStyle != Palette.SurfaceStyle.FLAT) ui.dp(6).toFloat() else 0f
-            setPadding(ui.dp(6), ui.dp(4), ui.dp(6), ui.dp(4))
+            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            setPadding(0, ui.dp(5), 0, ui.dp(3))
         }
         tabDock = FrameLayout(this).apply {
-            setPadding(ui.dp(14), ui.dp(6), ui.dp(14), ui.dp(12))
+            setPadding(ui.dp(8), ui.dp(5), ui.dp(8), ui.dp(8))
             clipToPadding = false
+            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            addView(View(this@MainActivity).apply {
+                setBackgroundColor(Palette.DIVIDER)
+            }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(1), Gravity.TOP))
             addView(tabBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         for (tab in Tab.entries) {
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setPadding(0, ui.dp(6), 0, ui.dp(6))
+                setPadding(0, ui.dp(7), 0, ui.dp(7))
                 isClickable = true
                 isFocusable = true
                 contentDescription = tab.label
-                background = ui.pressable(Palette.NAV_BG, 20)
-                addView(ui.icon(tab.icon, 22, Palette.MUTED), LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)))
-                addView(ui.text(tab.label, 11f, Palette.MUTED, Ui.Weight.MEDIUM).apply { gravity = Gravity.CENTER })
+                background = android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(Palette.RIPPLE),
+                    null,
+                    null,
+                )
+                addView(ui.icon(tab.icon, 21, Palette.MUTED), LinearLayout.LayoutParams(ui.dp(21), ui.dp(21)))
+                addView(ui.text(tab.label.uppercase(), 9f, Palette.MUTED, Ui.Weight.MEDIUM).apply {
+                    gravity = Gravity.CENTER
+                    letterSpacing = 0.08f
+                })
                 setOnClickListener { showTab(tab) }
             }
             tabBar.addView(item, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -400,7 +430,7 @@ class MainActivity : Activity() {
         }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = AuroraBackground()
+            background = prefs.customThemeImage?.let { CustomImageBackground(this@MainActivity, it) } ?: SpaceStarfieldBackground()
             addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             addView(tabDock, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
@@ -409,7 +439,7 @@ class MainActivity : Activity() {
             root.setOnApplyWindowInsetsListener { v, insets ->
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
                 v.setPadding(bars.left, bars.top, bars.right, 0)
-                tabDock.setPadding(ui.dp(14), ui.dp(6), ui.dp(14), ui.dp(12) + bars.bottom)
+                tabDock.setPadding(ui.dp(8), ui.dp(5), ui.dp(8), ui.dp(8) + bars.bottom)
                 navInset = bars.bottom
                 padContent()
                 insets
@@ -847,6 +877,40 @@ class MainActivity : Activity() {
     }
 
     /** Opens the system picture picker for the rider avatar. */
+    fun pickCustomThemeImage() {
+        val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        try { startActivityForResult(pick, REQ_CUSTOM_THEME) }
+        catch (_: Exception) { toast("No image picker found") }
+    }
+
+    private fun applyCustomThemeImage(uri: Uri) {
+        try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+        Thread {
+            val colors = try {
+                contentResolver.openInputStream(uri)?.use { stream ->
+                    val bitmap = BitmapFactory.decodeStream(stream)
+                    if (bitmap == null) null else {
+                        val p = ImagePalette.from(bitmap).maximumColorCount(16).generate()
+                        val selected = listOfNotNull(p.vibrantSwatch?.rgb, p.lightVibrantSwatch?.rgb, p.darkVibrantSwatch?.rgb, p.darkMutedSwatch?.rgb, p.lightMutedSwatch?.rgb, p.mutedSwatch?.rgb).distinct().take(6)
+                        val safe = if (selected.size >= 3) selected else listOf(0xFF080A0B.toInt(), 0xFF19E600.toInt(), 0xFF087C32.toInt(), 0xFFBFC5C8.toInt(), 0xFFF2F5F4.toInt())
+                        safe.joinToString(",") { String.format(java.util.Locale.US, "%08X", it) }
+                    }
+                }
+            } catch (_: Exception) { null }
+            runOnUiThread {
+                if (colors == null) { toast("Couldn't read that image"); return@runOnUiThread }
+                prefs.customThemeImage = uri.toString()
+                prefs.customThemeColors = colors
+                prefs.accent = "custom-image"
+                recreate()
+            }
+        }.start()
+    }
+
     fun pickAvatarPhoto() {
         val pick = if (Build.VERSION.SDK_INT >= 33) {
             Intent(android.provider.MediaStore.ACTION_PICK_IMAGES)
@@ -865,6 +929,7 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_CUSTOM_THEME && resultCode == RESULT_OK) { data?.data?.let(::applyCustomThemeImage); return }
         if (requestCode == REQ_WAKE) {
             val cb = wakeCallback
             wakeCallback = null
@@ -1066,6 +1131,7 @@ class MainActivity : Activity() {
         private const val REQ_LOCATION_BG = 3
         private const val STATE_TAB = "tab"
         private const val REQ_AVATAR = 4
+        private const val REQ_CUSTOM_THEME = 13
         private const val REQ_BACKUP_CREATE = 5
         private const val REQ_BACKUP_OPEN = 6
         private const val REQ_WAKE = 7

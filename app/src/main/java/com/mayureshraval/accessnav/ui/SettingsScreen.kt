@@ -853,6 +853,33 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                         ),
                     ),
                     ui.accentPicker(prefs.accent) { host.setAccentChoice(it) },
+                    ui.text("Custom image theme", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
+                    ui.text("Choose any photo. Colours are analysed on this phone and can be customised later.", 12f, Palette.MUTED),
+                    LinearLayout(ui.ctx).apply {
+                        gravity = Gravity.CENTER
+                        setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12))
+                        background = ui.pressable(Palette.ACCENT_BG, 10, Palette.ACCENT)
+                        isClickable = true
+                        isFocusable = true
+                        addView(ui.text(if (prefs.customThemeImage.isNullOrBlank()) "Choose background image" else "Change background image", 13f, Palette.TEXT, Ui.Weight.MEDIUM))
+                        setOnClickListener { host.pickCustomThemeImage() }
+                    },
+                    if (!prefs.customThemeColors.isNullOrBlank()) {
+                        val swatches = prefs.customThemeColors!!.split(",").mapNotNull { it.toLongOrNull(16)?.toInt() }
+                        LinearLayout(ui.ctx).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            swatches.take(6).forEach { color ->
+                                addView(View(ui.ctx).apply {
+                                    background = ui.rounded(color, 8, Palette.BORDER)
+                                    isClickable = true
+                                    contentDescription = "Use detected colour as primary accent"
+                                    setOnClickListener { host.setCustomThemeAccent(color) }
+                                }, LinearLayout.LayoutParams(ui.dp(34), ui.dp(28)).apply { marginEnd = ui.dp(6) })
+                            }
+                        }
+                    } else ui.text("No custom image selected yet.", 12f, Palette.MUTED),
+                    ui.text("Text colour", 13f, Palette.TEXT, Ui.Weight.MEDIUM),
+                    ui.button(if (prefs.customThemeLightText) "Light text" else "Dark text", Ui.Btn.SECONDARY, 42) { host.setCustomThemeTextLight(!prefs.customThemeLightText) },
                     ui.text("Fuel and warning colours stay consistent across themes.", 12f, Palette.MUTED),
                     gapDp = 14,
                 ),
