@@ -400,6 +400,10 @@ class Prefs(context: Context) {
         get() = sp.getString("custom_theme_colors", null)
         set(v) = sp.edit().putString("custom_theme_colors", v).apply()
 
+    var customThemeLightText: Boolean
+        get() = sp.getBoolean("custom_theme_light_text", true)
+        set(v) = sp.edit().putBoolean("custom_theme_light_text", v).apply()
+
     /** Look for a new release when the app opens, at most once a day. */
     var checkUpdatesOnLaunch: Boolean
         get() = sp.getBoolean(K_UPDATE_AUTO, true)
