@@ -7356,7 +7356,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                         emitJsPlaceResult(reqId, inspectId, isInspect, place, fallbackLat, fallbackLng);
                         return place;
                       } catch (error) {
-                        AccessBridge.onMapWarning('Places API (New) details unavailable: ' + (error && error.message ? error.message : error));
+                        console.warn('Places API (New) details unavailable: ' + (error && error.message ? error.message : error));
                         return null;
                       }
                     }
@@ -7389,7 +7389,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                           if (pick) emitJsPlaceResult(reqId, inspectId, true, pick, lat, lng);
                         }
                       } catch (error) {
-                        AccessBridge.onMapWarning('Places API (New) search unavailable: ' + (error && error.message ? error.message : error));
+                        console.warn('Places API (New) search unavailable: ' + (error && error.message ? error.message : error));
                       }
                     };
 
