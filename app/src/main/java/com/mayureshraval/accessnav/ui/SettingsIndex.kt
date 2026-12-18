@@ -40,6 +40,8 @@ object SettingsIndex {
         Entry("Startup Greeting", "Your text on the dash at switch-on", "Settings › Dash", page(SettingsKeys.DASH), "welcome hello name caller message"),
         Entry("Google Maps API Key", "On-device key for 3D map & routes", "Settings › Dash", page(SettingsKeys.DASH), "maps api key demo google routes 3d"),
         Entry("Maps Daily Limit", "Soft daily limit for 3D API uses", "Settings › Dash", page(SettingsKeys.DASH), "maps quota limit daily api"),
+        Entry("Google Maps API Keys", "Manage the on-device API key pool", "Settings › Dash", page(SettingsKeys.DASH), "maps api keys google credentials multiple rotate"),
+        Entry("Greeting Duration", "Choose how long the startup greeting stays on the dash", "Settings › Dash", page(SettingsKeys.DASH), "shown for seconds duration time"),
         // Calls
         Entry("Missed Calls From Saved Contacts Only", "Missed calls from unsaved numbers stay on the phone", "Settings › Calls", page(SettingsKeys.CALLS), "unknown unsaved number stranger missed contacts only"),
         Entry("Call Alerts", "Incoming and missed calls on the dash", "Settings › Calls", page(SettingsKeys.CALLS), "phone ring caller whatsapp missed incoming"),
