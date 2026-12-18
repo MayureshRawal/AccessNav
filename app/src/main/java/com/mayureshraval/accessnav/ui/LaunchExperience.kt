@@ -44,7 +44,7 @@ object LaunchExperience {
 
         fun styled(text: TextView, size: Float, bold: Boolean) {
             val weight = if (bold) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL
-            val imported = prefs.customFontPath?.takeIf { prefs.launchFont == "custom" && java.io.File(it).exists() }
+            val imported = prefs.launchCustomFontPath?.takeIf { prefs.launchFont == "custom" && java.io.File(it).exists() }
             text.typeface = when {
                 imported != null -> runCatching { android.graphics.Typeface.createFromFile(imported) }.getOrNull()
                 prefs.launchFont == "system" -> android.graphics.Typeface.create("sans-serif", weight)
