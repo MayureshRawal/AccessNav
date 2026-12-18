@@ -435,6 +435,22 @@ class Prefs(context: Context) {
         get() = sp.getFloat("launch_title_size", 29f).coerceIn(16f, 48f)
         set(v) = sp.edit().putFloat("launch_title_size", v.coerceIn(16f, 48f)).apply()
 
+    /** Normalized launch canvas coordinates (0..1) and independent zoom for title/subtitle/button. */
+    var launchTitleX: Float get() = sp.getFloat("launch_title_x", .5f).coerceIn(0f, 1f); set(v) = sp.edit().putFloat("launch_title_x", v.coerceIn(0f, 1f)).apply()
+    var launchTitleY: Float get() = sp.getFloat("launch_title_y", .12f).coerceIn(0f, 1f); set(v) = sp.edit().putFloat("launch_title_y", v.coerceIn(0f, 1f)).apply()
+    var launchTitleScale: Float get() = sp.getFloat("launch_title_scale", 1f).coerceIn(.5f, 3f); set(v) = sp.edit().putFloat("launch_title_scale", v.coerceIn(.5f, 3f)).apply()
+    var launchSubtitleX: Float get() = sp.getFloat("launch_subtitle_x", .5f).coerceIn(0f, 1f); set(v) = sp.edit().putFloat("launch_subtitle_x", v.coerceIn(0f, 1f)).apply()
+    var launchSubtitleY: Float get() = sp.getFloat("launch_subtitle_y", .22f).coerceIn(0f, 1f); set(v) = sp.edit().putFloat("launch_subtitle_y", v.coerceIn(0f, 1f)).apply()
+    var launchSubtitleScale: Float get() = sp.getFloat("launch_subtitle_scale", 1f).coerceIn(.5f, 3f); set(v) = sp.edit().putFloat("launch_subtitle_scale", v.coerceIn(.5f, 3f)).apply()
+    var launchButtonX: Float get() = sp.getFloat("launch_button_x", .5f).coerceIn(0f, 1f); set(v) = sp.edit().putFloat("launch_button_x", v.coerceIn(0f, 1f)).apply()
+    var launchButtonY: Float get() = sp.getFloat("launch_button_y", .86f).coerceIn(0f, 1f); set(v) = sp.edit().putFloat("launch_button_y", v.coerceIn(0f, 1f)).apply()
+    var launchButtonScale: Float get() = sp.getFloat("launch_button_scale", 1f).coerceIn(.5f, 2f); set(v) = sp.edit().putFloat("launch_button_scale", v.coerceIn(.5f, 2f)).apply()
+    var launchTextColor: Int get() = sp.getInt("launch_text_color", android.graphics.Color.WHITE); set(v) = sp.edit().putInt("launch_text_color", v).apply()
+    var launchButtonColor: Int get() = sp.getInt("launch_button_color", 0xCC171D1A.toInt()); set(v) = sp.edit().putInt("launch_button_color", v).apply()
+    var launchButtonTextColor: Int get() = sp.getInt("launch_button_text_color", android.graphics.Color.WHITE); set(v) = sp.edit().putInt("launch_button_text_color", v).apply()
+    var launchButtonRadius: Float get() = sp.getFloat("launch_button_radius", 40f).coerceIn(0f, 60f); set(v) = sp.edit().putFloat("launch_button_radius", v.coerceIn(0f, 60f)).apply()
+    var launchButtonHeight: Float get() = sp.getFloat("launch_button_height", 60f).coerceIn(36f, 110f); set(v) = sp.edit().putFloat("launch_button_height", v.coerceIn(36f, 110f)).apply()
+    var launchButtonOutline: Boolean get() = sp.getBoolean("launch_button_outline", true); set(v) = sp.edit().putBoolean("launch_button_outline", v).apply()
     /** Optional rider-entered local pump price, retained until explicitly cleared. */
     var manualE20Price: Float
         get() = sp.getFloat("manual_e20_price", 0f).coerceIn(0f, 250f)
