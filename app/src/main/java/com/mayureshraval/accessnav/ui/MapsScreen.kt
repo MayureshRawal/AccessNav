@@ -675,6 +675,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             addView(minFuelBarsRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(8)).apply {
                 topMargin = ui.dp(8)
             })
+            addView(ui.text("Set / edit petrol rate", 11f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
+                setPadding(0, ui.dp(7), 0, 0)
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { showManualE20RateDialog() }
+            })
         }
 
         val turnCard = ui.card(
@@ -1578,6 +1584,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             })
             addView(fuelGaugeView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(8)).apply {
                 topMargin = ui.dp(8)
+            })
+            addView(ui.text("Set / edit petrol rate", 11f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
+                setPadding(0, ui.dp(7), 0, 0)
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { showManualE20RateDialog() }
             })
         }
 
@@ -5506,15 +5518,19 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         previewRouteIndex = idx
     }
 
+    private fun currentE20Rate(): Double? =
+        prefs.manualE20Price.takeIf { it > 0f }?.toDouble() ?: e20Price?.rupeesPerLitre
+
     private fun computeRouteTiers(): List<RouteTrafficLogic.RouteTier> {
         if (routeOptions.isEmpty()) return emptyList()
-        val costs = if (e20Price == null) {
+        val rate = currentE20Rate()
+        val costs = if (rate == null) {
             routeOptions.map { 0.0 }
         } else {
             routeOptions.map { r ->
                 RouteFuelPredictor.estimateE20Cost(
                     r.distanceMeters, r.durationSeconds, r.trafficIntervals, r.points.size,
-                    e20Price!!.rupeesPerLitre,
+                    rate,
                 ).expectedCostInr
             }
         }
@@ -6439,10 +6455,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (navActive && secs != null && dist != null) {
             val mins = (secs / 60).coerceAtLeast(1)
             val etaClock = LocalTime.now().plusSeconds(secs.toLong()).format(clockFmt)
-            val costTag = if (tMode == Prefs.TRAVEL_WALK || e20Price == null) null else {
+            val rate = currentE20Rate()
+            val costTag = if (tMode == Prefs.TRAVEL_WALK || rate == null) null else {
                 val est = RouteFuelPredictor.estimateE20Cost(
                     dist, secs, activeTrafficIntervals, activeRoutePoints.size,
-                    e20Price!!.rupeesPerLitre,
+                    rate,
                 )
                 "Fuel ~" + RouteFuelPredictor.formatCostRupees(est.expectedCostInr)
             }
@@ -6797,6 +6814,53 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
     }
 
+    private fun showManualE20RateDialog() {
+        val priceInput = android.widget.EditText(host).apply {
+            hint = "e.g. 111.38"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setSingleLine(true)
+            setText(currentE20Rate()?.let { String.format(Locale.US, "%.2f", it) } ?: "")
+            setSelectAllOnFocus(true)
+        }
+        val cityInput = android.widget.EditText(host).apply {
+            hint = "City / locality"
+            setSingleLine(true)
+            setText(prefs.manualE20City.ifBlank { e20Price?.city.orEmpty() })
+        }
+        val form = LinearLayout(host).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(ui.dp(22), ui.dp(8), ui.dp(22), 0)
+            addView(ui.text("Enter the regular petrol pump price shown at your local E20 pump.", 13f, Palette.TEXT_SOFT))
+            addView(priceInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(52)).apply { topMargin = ui.dp(8) })
+            addView(cityInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(52)).apply { topMargin = ui.dp(6) })
+        }
+        android.app.AlertDialog.Builder(host, host.dialogTheme)
+            .setTitle("Petrol price · Manual")
+            .setView(form)
+            .setPositiveButton("Save rate") { _, _ ->
+                val value = priceInput.text.toString().trim().toFloatOrNull()
+                if (value == null || value !in 50f..250f) {
+                    host.toast("Enter a valid pump rate between ₹50 and ₹250 per litre")
+                    return@setPositiveButton
+                }
+                prefs.manualE20Price = value
+                prefs.manualE20City = cityInput.text.toString().trim().ifBlank { "Local pump" }
+                prefs.manualE20UpdatedAt = System.currentTimeMillis()
+                refreshFuelUi()
+                if (mode == Mode.API_3D) refresh3dHud()
+                host.toast("Manual petrol rate saved")
+            }
+            .setNeutralButton("Use automatic rate") { _, _ ->
+                prefs.manualE20Price = 0f
+                prefs.manualE20City = ""
+                prefs.manualE20UpdatedAt = 0L
+                refreshFuelUi()
+                refreshE20PriceIfNeeded()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun refreshE20PriceIfNeeded() {
         val point = currentPos ?: Parking.get(host)?.let { GeoPoint(it.lat, it.lng) } ?: return
         val now = System.currentTimeMillis()
@@ -6847,7 +6911,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val fuelState = FuelStore.state(host)
         val odoKm = liveBike?.odoKm ?: fuelState.lastOdoKm ?: 0
         val range = FuelStore.range(host, odoKm, currentBars)
-        val rate = e20Price?.rupeesPerLitre
+        val rate = currentE20Rate()
         val cost = RouteFuelPredictor.estimateE20Cost(
             distanceMeters = routeDistanceM ?: 0,
             durationSeconds = routeDurationSec ?: 0,
@@ -6862,10 +6926,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         } else {
             "Trip cost unavailable"
         }
-        val rateText = e20Price?.let {
-            "Petrol (E20) ${RouteFuelPredictor.formatCostRupees(it.rupeesPerLitre)}/L · ${it.city} · ${it.source}" +
-                (it.sourceDate?.let { date -> " · $date" } ?: "")
-        } ?: if (e20PriceLoading) "E20 rate loading…" else "E20 rate unavailable"
+        val rateText = when {
+            prefs.manualE20Price > 0f ->
+                "Petrol ₹${RouteFuelPredictor.formatCostRupees(prefs.manualE20Price.toDouble())}/L · ${prefs.manualE20City.ifBlank { "Manual" }} · Manual"
+            e20Price != null ->
+                "Petrol ₹${RouteFuelPredictor.formatCostRupees(e20Price!!.rupeesPerLitre)}/L · ${e20Price!!.city} · ${e20Price!!.source}" +
+                    (e20Price!!.sourceDate?.let { date -> " · $date" } ?: "")
+            e20PriceLoading -> "Petrol rate loading…"
+            else -> "Petrol rate not found · Add manually"
+        }
         val simpleSummary = "$fuelText · $rangeText\n$costText · $rateText"
         fuelPlanText.text = simpleSummary
         fuelPlanText.maxLines = 3
