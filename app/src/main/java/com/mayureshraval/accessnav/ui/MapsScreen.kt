@@ -7372,7 +7372,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                           const result = await PlaceApi.searchByText({
                             textQuery: queryText,
                             fields: ['id', 'displayName', 'formattedAddress', 'shortFormattedAddress', 'types', 'rating', 'userRatingCount', 'location', 'photos'],
-                            locationBias: { center: { lat: lat, lng: lng }, radius: 25000 }
+                            locationBias: { lat: lat, lng: lng },
+                            region: 'IN',
+                            maxResultCount: 5
                           });
                           const first = result && result.places && result.places[0];
                           if (first) emitJsPlaceResult(reqId, inspectId, isInspect, first, lat, lng);
