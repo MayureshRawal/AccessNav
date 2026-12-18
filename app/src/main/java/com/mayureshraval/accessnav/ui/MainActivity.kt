@@ -167,6 +167,56 @@ class MainActivity : Activity() {
         recreate()
     }
 
+    fun setCustomThemeColorRole(role: String, color: Int) {
+        when (role) {
+            "background" -> prefs.customThemeBackground = color
+            "secondary" -> prefs.customThemeSecondary = color
+            "highlight" -> prefs.customThemeHighlight = color
+            "primary" -> {
+                val colors = prefs.customThemeColors.orEmpty().split(",").mapNotNull { it.toLongOrNull(16)?.toInt() }
+                prefs.customThemeColors = (listOf(color) + colors.filterNot { it == color }).joinToString(",") {
+                    String.format(java.util.Locale.US, "%08X", it)
+                }
+                prefs.accent = "custom-image"
+            }
+        }
+        recreate()
+    }
+
+    fun chooseFontStyle(style: String) {
+        prefs.fontStyle = style
+        recreate()
+    }
+
+    fun pickCustomFont() {
+        val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "font/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try { startActivityForResult(pick, REQ_CUSTOM_FONT) }
+        catch (_: Exception) { toast("No font picker found") }
+    }
+
+    private fun saveCustomFont(uri: Uri) {
+        Thread {
+            val saved = try {
+                val target = java.io.File(filesDir, "rider-custom-font.ttf")
+                contentResolver.openInputStream(uri)?.use { input -> target.outputStream().use { output -> input.copyTo(output) } }
+                android.graphics.Typeface.createFromFile(target)
+                target.absolutePath
+            } catch (_: Exception) { null }
+            runOnUiThread {
+                if (saved == null) toast("Couldn't load that font file")
+                else {
+                    prefs.customFontPath = saved
+                    prefs.fontStyle = "custom"
+                    recreate()
+                }
+            }
+        }.start()
+    }
+
     fun setCustomThemeTextLight(light: Boolean) {
         if (prefs.customThemeLightText == light) return
         prefs.customThemeLightText = light
@@ -931,6 +981,7 @@ class MainActivity : Activity() {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_CUSTOM_THEME && resultCode == RESULT_OK) { data?.data?.let(::applyCustomThemeImage); return }
+        if (requestCode == REQ_CUSTOM_FONT && resultCode == RESULT_OK) { data?.data?.let(::saveCustomFont); return }
         if (requestCode == REQ_WAKE) {
             val cb = wakeCallback
             wakeCallback = null
@@ -1133,6 +1184,7 @@ class MainActivity : Activity() {
         private const val STATE_TAB = "tab"
         private const val REQ_AVATAR = 4
         private const val REQ_CUSTOM_THEME = 13
+        private const val REQ_CUSTOM_FONT = 14
         private const val REQ_BACKUP_CREATE = 5
         private const val REQ_BACKUP_OPEN = 6
         private const val REQ_WAKE = 7
