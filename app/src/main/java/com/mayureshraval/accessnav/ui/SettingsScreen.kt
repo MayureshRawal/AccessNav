@@ -816,7 +816,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             panel.addView(canvas, LinearLayout.LayoutParams(-1, ui.dp(390)).apply { topMargin = ui.dp(8); bottomMargin = ui.dp(8) })
             val controls = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
             fun action(label: String, click: () -> Unit) {
-                val b = android.widget.Button(host).apply { text = label; isAllCaps = false; textSize = 11f; setOnClickListener(click) }
+                val b = android.widget.Button(host).apply { text = label; isAllCaps = false; textSize = 11f; setOnClickListener { click() } }
                 controls.addView(b, LinearLayout.LayoutParams(0, ui.dp(44), 1f).apply { marginEnd = ui.dp(3) })
             }
             action("Edit text") {
