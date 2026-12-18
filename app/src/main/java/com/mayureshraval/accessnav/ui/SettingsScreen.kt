@@ -830,7 +830,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 android.app.AlertDialog.Builder(host, host.dialogTheme)
                     .setTitle("Launch font").setItems(arrayOf("Use app font", "System", "Rounded", "Serif", "Monospace", "Condensed", "Import TTF / OTF")) { _, which ->
                         val values = arrayOf("global", "system", "rounded", "serif", "mono", "condensed")
-                        if (which == 6) { prefs.launchFont = "custom"; host.pickCustomFont() }
+                        if (which == 6) { host.pickLaunchCustomFont() }
                         else { prefs.launchFont = values[which]; canvas.invalidate() }
                     }.show()
             }
