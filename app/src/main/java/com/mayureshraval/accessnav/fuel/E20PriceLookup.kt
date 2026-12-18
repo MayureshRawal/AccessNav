@@ -142,7 +142,7 @@ object E20PriceLookup {
         }
         // Structured metadata is a fallback only when it clearly names a petrol price.
         if (value == null) {
-            val jsonPrice = Regex("(?is)(?:petrol|fuel)[^{}]{0,180}?[\\"']price[\\"']\\s*:\\s*[\\"']?([0-9]{2,3}\\.[0-9]{2})")
+            val jsonPrice = Regex("""(?is)(?:petrol|fuel)[^{}]{0,180}?["']price["']\\s*:\\s*["']?([0-9]{2,3}\\.[0-9]{2})""")
                 .find(decoded)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
             value = jsonPrice
         }
