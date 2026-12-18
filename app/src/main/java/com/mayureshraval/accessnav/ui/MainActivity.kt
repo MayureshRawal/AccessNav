@@ -201,13 +201,23 @@ class MainActivity : Activity() {
     private fun saveCustomFont(uri: Uri) {
         Thread {
             val saved = try {
-                val target = java.io.File(filesDir, "rider-custom-font.ttf")
-                contentResolver.openInputStream(uri)?.use { input -> target.outputStream().use { output -> input.copyTo(output) } }
+                try {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: SecurityException) { /* Temporary read grants are also supported. */ }
+                val name = contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+                val extension = name?.substringAfterLast('.', "")?.lowercase()
+                if (extension != "ttf" && extension != "otf" && extension != "ttc") {
+                    throw IllegalArgumentException("Select a TTF, OTF or TTC font file")
+                }
+                val target = java.io.File(filesDir, "rider-custom-font." + extension)
+                val source = contentResolver.openInputStream(uri) ?: throw IllegalArgumentException("Cannot read file")
+                source.use { input -> target.outputStream().use { output -> input.copyTo(output) } }
                 android.graphics.Typeface.createFromFile(target)
                 target.absolutePath
             } catch (_: Exception) { null }
             runOnUiThread {
-                if (saved == null) toast("Couldn't load that font file")
+                if (saved == null) toast("Select a valid .ttf, .otf or .ttc font file")
                 else {
                     prefs.customFontPath = saved
                     prefs.fontStyle = "custom"
