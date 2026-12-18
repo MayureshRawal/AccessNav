@@ -380,10 +380,10 @@ class MainActivity : Activity() {
         tabDock = FrameLayout(this).apply {
             setPadding(ui.dp(8), ui.dp(5), ui.dp(8), ui.dp(8))
             clipToPadding = false
-            background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(Palette.BG)
-                setStroke(ui.dp(1), Palette.DIVIDER)
-            }
+            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            addView(View(this@MainActivity).apply {
+                setBackgroundColor(Palette.DIVIDER)
+            }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(1), Gravity.TOP))
             addView(tabBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         for (tab in Tab.entries) {
