@@ -428,6 +428,10 @@ class Prefs(context: Context) {
     var launchFont: String
         get() = sp.getString("launch_font", "global") ?: "global"
         set(v) = sp.edit().putString("launch_font", v).apply()
+    /** Launch-only imported typeface; deliberately independent from the app-wide font. */
+    var launchCustomFontPath: String?
+        get() = sp.getString("launch_custom_font_path", null)
+        set(v) = sp.edit().putString("launch_custom_font_path", v).apply()
     var launchAnimation: String
         get() = sp.getString("launch_animation", "pulse") ?: "pulse"
         set(v) = sp.edit().putString("launch_animation", v).apply()
