@@ -620,7 +620,6 @@ class Ui(val ctx: Context) {
         Button(ctx).apply {
             text = label
             isAllCaps = false
-            applyTypography(this, 15f, Typeface.BOLD)
             stateListAnimator = null
             minHeight = dp(heightDp)
             minimumHeight = dp(heightDp)
@@ -634,6 +633,7 @@ class Ui(val ctx: Context) {
             }
             background = if (style == Btn.PRIMARY) accentPressable(16) else pressable(bg, 16, stroke)
             setTextColor(fg)
+            applyTypography(this, 15f, Typeface.BOLD)
             setOnClickListener { onClick() }
         }
 
