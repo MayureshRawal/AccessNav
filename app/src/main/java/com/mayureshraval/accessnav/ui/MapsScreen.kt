@@ -375,6 +375,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         refreshMinimal()
         refresh3dHud()
     }
+    private val parkingListener: () -> Unit = {
+        if (screenVisible) {
+            refreshMinimal()
+            refresh3dHud()
+        }
+    }
 
     // Containers
     private val rootContainer = FrameLayout(ui.ctx)
@@ -1728,6 +1734,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         NavRepository.addExternalListener(externalNavListener)
         DashService.addStateListener(dashListener)
         FuelStore.addListener(dashListener)
+        Parking.addListener(parkingListener)
+        Parking.retryName(host)
         MusicControl.startListening(host, musicStrip.listener)
         MusicControl.startListening(host, minMusicStrip.listener)
         MapsNavListener.refreshActive(host)
@@ -1768,6 +1776,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         NavRepository.removeExternalListener(externalNavListener)
         DashService.removeStateListener(dashListener)
         FuelStore.removeListener(dashListener)
+        Parking.removeListener(parkingListener)
         MusicControl.stopListening(musicStrip.listener)
         MusicControl.stopListening(minMusicStrip.listener)
         cancelGmapsDestPrompt()
