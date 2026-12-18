@@ -266,10 +266,16 @@ object Palette {
                 ACCENT_END = customPrefs.customThemeHighlight
                 BUTTON_END = Accents.blend(ACCENT, ACCENT_END, 0.45f)
             }
-            val lightText = customPrefs.customThemeLightText
-            TEXT = if (lightText) 0xFFF2F5F4.toInt() else 0xFF101411.toInt()
-            TEXT_SOFT = if (lightText) 0xFFD8E1DC.toInt() else 0xFF303A34.toInt()
-            MUTED = if (lightText) 0xFF9AA9A1.toInt() else 0xFF647168.toInt()
+            // Automatically choose readable text from the actual custom background.
+            // This avoids forcing riders to manually flip light/dark text after each palette edit.
+            val bgLuminance = Accents.luminance(BG)
+            val useLightText = bgLuminance < 0.46f
+            val foreground = if (useLightText) 0xFFF7F9FC.toInt() else 0xFF101820.toInt()
+            val softForeground = if (useLightText) 0xFFE0E7EF.toInt() else 0xFF303B49.toInt()
+            val mutedForeground = if (useLightText) 0xFFB3C0CE.toInt() else 0xFF566474.toInt()
+            TEXT = foreground
+            TEXT_SOFT = softForeground
+            MUTED = mutedForeground
         }
     }
 
