@@ -878,7 +878,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                         valueText.text = display(value)
                     }
                     override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) {
-                        host.recreate()
+                        ui.refreshTypography()
                     }
                 })
             }
