@@ -371,28 +371,39 @@ class MainActivity : Activity() {
 
     private fun buildRoot(): View {
         content = FrameLayout(this)
+        // Spaceflight-style navigation: a clean, flat dock with no pill/oval shell.
         tabBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = ui.cardSurface(Palette.NAV_BG, 24, Palette.BORDER)
-            elevation = if (Palette.isLight || Palette.surfaceStyle != Palette.SurfaceStyle.FLAT) ui.dp(6).toFloat() else 0f
-            setPadding(ui.dp(6), ui.dp(4), ui.dp(6), ui.dp(4))
+            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            setPadding(0, ui.dp(5), 0, ui.dp(3))
         }
         tabDock = FrameLayout(this).apply {
-            setPadding(ui.dp(14), ui.dp(6), ui.dp(14), ui.dp(12))
+            setPadding(ui.dp(8), ui.dp(5), ui.dp(8), ui.dp(8))
             clipToPadding = false
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(Palette.BG)
+                setStroke(ui.dp(1), Palette.DIVIDER)
+            }
             addView(tabBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         for (tab in Tab.entries) {
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setPadding(0, ui.dp(6), 0, ui.dp(6))
+                setPadding(0, ui.dp(7), 0, ui.dp(7))
                 isClickable = true
                 isFocusable = true
                 contentDescription = tab.label
-                background = ui.pressable(Palette.NAV_BG, 20)
-                addView(ui.icon(tab.icon, 22, Palette.MUTED), LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)))
-                addView(ui.text(tab.label, 11f, Palette.MUTED, Ui.Weight.MEDIUM).apply { gravity = Gravity.CENTER })
+                background = android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(Palette.RIPPLE),
+                    null,
+                    null,
+                )
+                addView(ui.icon(tab.icon, 21, Palette.MUTED), LinearLayout.LayoutParams(ui.dp(21), ui.dp(21)))
+                addView(ui.text(tab.label.uppercase(), 9f, Palette.MUTED, Ui.Weight.MEDIUM).apply {
+                    gravity = Gravity.CENTER
+                    letterSpacing = 0.08f
+                })
                 setOnClickListener { showTab(tab) }
             }
             tabBar.addView(item, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -409,7 +420,7 @@ class MainActivity : Activity() {
             root.setOnApplyWindowInsetsListener { v, insets ->
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
                 v.setPadding(bars.left, bars.top, bars.right, 0)
-                tabDock.setPadding(ui.dp(14), ui.dp(6), ui.dp(14), ui.dp(12) + bars.bottom)
+                tabDock.setPadding(ui.dp(8), ui.dp(5), ui.dp(8), ui.dp(8) + bars.bottom)
                 navInset = bars.bottom
                 padContent()
                 insets
