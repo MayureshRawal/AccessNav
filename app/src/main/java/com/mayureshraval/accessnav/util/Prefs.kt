@@ -404,6 +404,25 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("custom_theme_light_text", true)
         set(v) = sp.edit().putBoolean("custom_theme_light_text", v).apply()
 
+    /** Independent colour roles selected from the extracted image palette. */
+    var customThemeBackground: Int
+        get() = sp.getInt("custom_theme_background", 0)
+        set(v) = sp.edit().putInt("custom_theme_background", v).apply()
+    var customThemeSecondary: Int
+        get() = sp.getInt("custom_theme_secondary", 0)
+        set(v) = sp.edit().putInt("custom_theme_secondary", v).apply()
+    var customThemeHighlight: Int
+        get() = sp.getInt("custom_theme_highlight", 0)
+        set(v) = sp.edit().putInt("custom_theme_highlight", v).apply()
+
+    /** Typeface choice: system, rounded, serif, mono, condensed, or imported. */
+    var fontStyle: String
+        get() = sp.getString("font_style", "system") ?: "system"
+        set(v) = sp.edit().putString("font_style", v).apply()
+    var customFontPath: String?
+        get() = sp.getString("custom_font_path", null)
+        set(v) = sp.edit().putString("custom_font_path", v).apply()
+
     /** Look for a new release when the app opens, at most once a day. */
     var checkUpdatesOnLaunch: Boolean
         get() = sp.getBoolean(K_UPDATE_AUTO, true)
