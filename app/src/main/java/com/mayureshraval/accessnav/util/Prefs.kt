@@ -404,6 +404,32 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("custom_theme_light_text", true)
         set(v) = sp.edit().putBoolean("custom_theme_light_text", v).apply()
 
+    /** Launch screen studio preferences. Empty text hides that line; defaults preserve branding. */
+    var launchTitle: String
+        get() = sp.getString("launch_title", "SuperAccess") ?: "SuperAccess"
+        set(v) = sp.edit().putString("launch_title", v.take(48)).apply()
+    var launchSubtitle: String
+        get() = sp.getString("launch_subtitle", "by Mayuresh") ?: "by Mayuresh"
+        set(v) = sp.edit().putString("launch_subtitle", v.take(64)).apply()
+    var launchButtonText: String
+        get() = sp.getString("launch_button_text", "LET'S RIDE   ›") ?: "LET'S RIDE   ›"
+        set(v) = sp.edit().putString("launch_button_text", v.take(32)).apply()
+    var launchTitlePosition: String
+        get() = sp.getString("launch_title_position", "top") ?: "top"
+        set(v) = sp.edit().putString("launch_title_position", v).apply()
+    var launchSubtitlePosition: String
+        get() = sp.getString("launch_subtitle_position", "top") ?: "top"
+        set(v) = sp.edit().putString("launch_subtitle_position", v).apply()
+    var launchFont: String
+        get() = sp.getString("launch_font", "global") ?: "global"
+        set(v) = sp.edit().putString("launch_font", v).apply()
+    var launchAnimation: String
+        get() = sp.getString("launch_animation", "pulse") ?: "pulse"
+        set(v) = sp.edit().putString("launch_animation", v).apply()
+    var launchTitleSize: Float
+        get() = sp.getFloat("launch_title_size", 29f).coerceIn(16f, 48f)
+        set(v) = sp.edit().putFloat("launch_title_size", v.coerceIn(16f, 48f)).apply()
+
     /** Optional rider-entered local pump price, retained until explicitly cleared. */
     var manualE20Price: Float
         get() = sp.getFloat("manual_e20_price", 0f).coerceIn(0f, 250f)
