@@ -191,7 +191,8 @@ class MainActivity : Activity() {
     fun pickCustomFont() {
         val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
-            type = "font/*"
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("font/ttf", "font/otf", "application/x-font-ttf", "application/x-font-opentype", "application/octet-stream"))
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         try { startActivityForResult(pick, REQ_CUSTOM_FONT) }
