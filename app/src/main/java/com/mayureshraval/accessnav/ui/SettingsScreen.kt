@@ -837,6 +837,20 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             }
             themeGrid.addView(row)
         }
+        fun roleButton(label: String, role: String, selected: Int): View {
+            val swatches = prefs.customThemeColors.orEmpty().split(",")
+                .mapNotNull { it.toLongOrNull(16)?.toInt() }.take(6)
+            val choices = swatches.ifEmpty { listOf(Palette.ACCENT, Palette.ACCENT_MID, Palette.ACCENT_END) }
+            val shown = if (selected == 0) "Auto" else String.format(java.util.Locale.US, "#%06X", selected and 0xFFFFFF)
+            return ui.button("$label · $shown", Ui.Btn.SECONDARY, 42) {
+                val labels = choices.map { String.format(java.util.Locale.US, "#%06X", it and 0xFFFFFF) }.toTypedArray()
+                android.app.AlertDialog.Builder(host, host.dialogTheme)
+                    .setTitle("Choose $label colour")
+                    .setItems(labels) { _, which -> host.setCustomThemeColorRole(role, choices[which]) }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }
         return SettingsPage(
             host, "Appearance",
             listOf(
@@ -878,6 +892,26 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                             }
                         }
                     } else ui.text("No custom image selected yet.", 12f, Palette.MUTED),
+                    ui.text("Colour roles", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
+                    ui.text("Set the background, secondary accent and highlight independently using colours detected in your image.", 12f, Palette.MUTED),
+                    *listOf(
+                        roleButton("Background", "background", prefs.customThemeBackground),
+                        roleButton("Secondary accent", "secondary", prefs.customThemeSecondary),
+                        roleButton("Highlight", "highlight", prefs.customThemeHighlight),
+                    ).toTypedArray(),
+                    ui.text("Typography", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
+                    ui.text("Choose a built-in font style or import a TTF/OTF font stored only on this phone.", 12f, Palette.MUTED),
+                    ui.button("Font style · ${prefs.fontStyle.replaceFirstChar { it.uppercase() }}", Ui.Btn.SECONDARY, 42) {
+                        val choices = arrayOf("System", "Rounded", "Serif", "Monospace", "Condensed")
+                        val keys = arrayOf("system", "rounded", "serif", "mono", "condensed")
+                        android.app.AlertDialog.Builder(host, host.dialogTheme)
+                            .setTitle("Choose font style")
+                            .setItems(choices) { _, which -> host.chooseFontStyle(keys[which]) }
+                            .show()
+                    },
+                    ui.button(if (prefs.customFontPath.isNullOrBlank()) "Import custom font" else "Replace imported font", Ui.Btn.SECONDARY, 42) {
+                        host.pickCustomFont()
+                    },
                     ui.text("Text colour", 13f, Palette.TEXT, Ui.Weight.MEDIUM),
                     ui.button(if (prefs.customThemeLightText) "Light text" else "Dark text", Ui.Btn.SECONDARY, 42) { host.setCustomThemeTextLight(!prefs.customThemeLightText) },
                     ui.text("Fuel and warning colours stay consistent across themes.", 12f, Palette.MUTED),
