@@ -287,9 +287,13 @@ class Ui(val ctx: Context) {
     private val fontPrefs = Prefs(ctx)
 
     private fun selectedTypeface(style: Int): Typeface {
-        val imported = fontPrefs.customFontPath?.let { path ->
-            try { Typeface.createFromFile(path) } catch (_: Exception) { null }
-        }
+        // An imported face is active only when the rider explicitly selected it.
+        // Built-in System/Rounded/Serif/etc. must never be shadowed by a stale file.
+        val imported = if (fontPrefs.fontStyle == "custom") {
+            fontPrefs.customFontPath?.let { path ->
+                try { Typeface.createFromFile(path) } catch (_: Exception) { null }
+            }
+        } else null
         val family = when (fontPrefs.fontStyle) {
             "rounded" -> "sans-serif-rounded"
             "serif" -> "serif"
@@ -298,6 +302,20 @@ class Ui(val ctx: Context) {
             else -> "sans-serif"
         }
         return Typeface.create(imported ?: Typeface.create(family, Typeface.NORMAL), style)
+    }
+
+    private fun withFontOpacity(color: Int): Int {
+        val alpha = (android.graphics.Color.alpha(color) * fontPrefs.fontOpacity).toInt().coerceIn(0, 255)
+        return (color and 0x00FFFFFF) or (alpha shl 24)
+    }
+
+    /** Apply the rider's typography settings to any TextView, including native search fields. */
+    fun applyTypography(view: TextView, baseSizeSp: Float, style: Int = view.typeface?.style ?: Typeface.NORMAL) {
+        view.textSize = baseSizeSp * fontPrefs.fontSizeScale
+        view.typeface = selectedTypeface(style)
+        view.setTextColor(withFontOpacity(view.currentTextColor))
+        view.setLineSpacing(0f, fontPrefs.fontLineSpacing)
+        view.letterSpacing = fontPrefs.fontLetterSpacing
     }
 
     fun dp(v: Int): Int = (v * density + 0.5f).toInt()
@@ -442,14 +460,12 @@ class Ui(val ctx: Context) {
         weight: Weight = Weight.REGULAR,
     ): TextView = TextView(ctx).apply {
         text = s
-        textSize = sizeSp
         setTextColor(color)
-        typeface = selectedTypeface(when (weight) {
+        applyTypography(this, sizeSp, when (weight) {
             Weight.REGULAR -> Typeface.NORMAL
             Weight.MEDIUM -> Typeface.BOLD
             Weight.BOLD -> Typeface.BOLD
         })
-        setLineSpacing(0f, 1.15f)
     }
 
     fun title(s: String) = text(s, 26f, Palette.TEXT, Weight.BOLD).apply { letterSpacing = -0.01f }
@@ -592,8 +608,7 @@ class Ui(val ctx: Context) {
         Button(ctx).apply {
             text = label
             isAllCaps = false
-            textSize = 15f
-            typeface = selectedTypeface(Typeface.BOLD)
+            applyTypography(this, 15f, Typeface.BOLD)
             stateListAnimator = null
             minHeight = dp(heightDp)
             minimumHeight = dp(heightDp)
@@ -662,9 +677,9 @@ class Ui(val ctx: Context) {
         EditText(ctx).apply {
             setText(value)
             this.hint = hint
-            textSize = 14f
             setTextColor(Palette.TEXT)
-            setHintTextColor(Palette.MUTED)
+            setHintTextColor(withFontOpacity(Palette.MUTED))
+            applyTypography(this, 14f)
             background = rounded(Palette.INSET, 10, Palette.INPUT_BORDER)
             setPadding(dp(10), dp(8), dp(10), dp(8))
             minWidth = dp(120)
