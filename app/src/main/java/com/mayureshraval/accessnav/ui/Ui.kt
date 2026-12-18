@@ -309,13 +309,25 @@ class Ui(val ctx: Context) {
         return (color and 0x00FFFFFF) or (alpha shl 24)
     }
 
+    private data class TypographySpec(val sizeSp: Float, val style: Int, val color: Int)
+    private val typographySpecs = java.util.WeakHashMap<TextView, TypographySpec>()
+
     /** Apply the rider's typography settings to any TextView, including native search fields. */
     fun applyTypography(view: TextView, baseSizeSp: Float, style: Int = view.typeface?.style ?: Typeface.NORMAL) {
+        val originalColor = typographySpecs[view]?.color ?: view.currentTextColor
+        typographySpecs[view] = TypographySpec(baseSizeSp, style, originalColor)
         view.textSize = baseSizeSp * fontPrefs.fontSizeScale
         view.typeface = selectedTypeface(style)
-        view.setTextColor(withFontOpacity(view.currentTextColor))
+        view.setTextColor(withFontOpacity(originalColor))
         view.setLineSpacing(0f, fontPrefs.fontLineSpacing)
         view.letterSpacing = fontPrefs.fontLetterSpacing
+    }
+
+    /** Reapply live slider changes without leaving the current Settings sub-page. */
+    fun refreshTypography() {
+        typographySpecs.entries.toList().forEach { (view, spec) ->
+            applyTypography(view, spec.sizeSp, spec.style)
+        }
     }
 
     fun dp(v: Int): Int = (v * density + 0.5f).toInt()
