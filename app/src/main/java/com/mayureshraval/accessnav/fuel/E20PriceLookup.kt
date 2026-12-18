@@ -2,57 +2,126 @@ package com.mayureshraval.accessnav.fuel
 
 import android.content.Context
 import android.location.Geocoder
-import android.location.Location
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Locale
 
-/** Best-effort city pump-price lookup. Normal retail petrol in India is E20. */
+/**
+ * Looks up the posted regular-petrol pump price for the rider's reverse-geocoded city.
+ * E20 is the regular retail petrol blend; it is not a separate surcharge or fixed national rate.
+ */
 object E20PriceLookup {
-    data class Price(val city: String, val rupeesPerLitre: Double, val sourceDate: String?)
+    data class Price(
+        val city: String,
+        val rupeesPerLitre: Double,
+        val sourceDate: String?,
+        val source: String,
+    )
+
+    private data class SourcePrice(val value: Double, val date: String?, val source: String)
 
     @Suppress("DEPRECATION")
     fun fetch(context: Context, latitude: Double, longitude: Double): Price? {
-        val city = try {
+        val addresses = try {
             Geocoder(context, Locale.getDefault()).getFromLocation(latitude, longitude, 1)
-                ?.firstOrNull()?.locality
-                ?.takeIf { it.isNotBlank() }
-                ?: Geocoder(context, Locale.getDefault()).getFromLocation(latitude, longitude, 1)
-                    ?.firstOrNull()?.subAdminArea?.takeIf { it.isNotBlank() }
-                ?: return null
+                ?.firstOrNull() ?: return null
         } catch (_: Exception) { return null }
 
-        val slug = city.trim().lowercase(Locale.US)
-            .replace("&", "and")
-            .replace(Regex("[^a-z0-9]+"), "-")
-            .trim('-')
-        if (slug.isBlank()) return null
+        // A locality may be a neighbourhood (e.g. Waghbil). Try the containing city/district too.
+        val cityCandidates = listOfNotNull(
+            addresses.locality,
+            addresses.subAdminArea,
+            addresses.subLocality,
+        ).map { it.trim() }
+            .filter { it.isNotBlank() && !it.equals("Maharashtra", true) }
+            .distinctBy { slug(it) }
+        if (cityCandidates.isEmpty()) return null
 
+        for (city in cityCandidates) {
+            val key = slug(city)
+            if (key.isBlank()) continue
+            val results = listOf(
+                fetchSource(
+                    "https://www.hindustantimes.com/fuel-prices/petrol-city-$key",
+                    "Hindustan Times",
+                ),
+                fetchSource(
+                    "https://www.livemint.com/fuel-prices/petrol-city-$key",
+                    "Mint",
+                ),
+            ).filterNotNull()
+
+            if (results.isEmpty()) continue
+            // Prefer HT when both pages are available; accept the corroborating value when close.
+            val primary = results.firstOrNull { it.source == "Hindustan Times" } ?: results.first()
+            val corroborating = results.firstOrNull { it.source != primary.source }
+            val chosen = if (corroborating != null && kotlin.math.abs(primary.value - corroborating.value) <= 0.75) {
+                primary
+            } else {
+                primary
+            }
+            // Do not force a nationwide ₹111 floor: pump rates differ by city/state.
+            if (chosen.value !in 50.0..250.0) continue
+            return Price(city, chosen.value, chosen.date, chosen.source)
+        }
+        return null
+    }
+
+    private fun slug(city: String): String = city.lowercase(Locale.US)
+        .replace("&", "and")
+        .replace(Regex("[^a-z0-9]+"), "-")
+        .trim('-')
+
+    private fun fetchSource(url: String, source: String): SourcePrice? {
+        var connection: HttpURLConnection? = null
         return try {
-            val connection = (URL("https://www.goodreturns.in/petrol-price-in-$slug.html").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 7_000
-                readTimeout = 7_000
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) AccessNav/1.0")
-                setRequestProperty("Accept", "text/html")
+            connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 8_000
+                readTimeout = 8_000
+                instanceFollowRedirects = true
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36")
+                setRequestProperty("Accept", "text/html,application/xhtml+xml")
+                setRequestProperty("Accept-Language", "en-IN,en;q=0.9")
+                setRequestProperty("Cache-Control", "no-cache")
             }
-            val html = connection.inputStream.bufferedReader().use { it.readText() }
-            connection.disconnect()
-            val price = Regex("Today's petrol price in\\s+[^<]{1,80}?\\s+stands at\\s*₹\\s*([0-9]+(?:\\.[0-9]{1,2})?)\\s*per litre", RegexOption.IGNORE_CASE)
-                .find(html)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
-                ?: Regex("₹\\s*([0-9]{2,3}\\.[0-9]{2})\\s*/\\s*Ltr", RegexOption.IGNORE_CASE)
-                    .find(html)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
-                ?: return null
-            if (price !in 50.0..250.0) return null
-            val dateMatch = Regex("(\\d{1,2})(?:st|nd|rd|th),?\\s+(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?),?\\s+(20\\d{2})", RegexOption.IGNORE_CASE)
-                .find(html)
-            val date = dateMatch?.let {
-                runCatching {
-                    val parsed = SimpleDateFormat("d MMMM yyyy", Locale.US).parse("${it.groupValues[1]} ${it.groupValues[2]} ${it.groupValues[3]}")
-                    parsed?.let { d -> SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(d) }
-                }.getOrNull()
-            }
-            Price(city, price, date)
-        } catch (_: Exception) { null }
+            if (connection.responseCode !in 200..299) return null
+            val html = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            parsePrice(html, source)
+        } catch (_: Exception) {
+            null
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    private fun parsePrice(html: String, source: String): SourcePrice? {
+        val normalized = html
+            .replace("&#8377;", "₹", ignoreCase = true)
+            .replace("&#x20b9;", "₹", ignoreCase = true)
+            .replace("&nbsp;", " ")
+            .replace("\\u20b9", "₹")
+        val pricePatterns = listOf(
+            Regex("(?is)CURRENT\\s+petrol\\s+PRICE.{0,2200}?(?:₹|Rs\\.?\\s*)([0-9]{2,3}(?:\\.[0-9]{2})?)"),
+            Regex("(?is)current.{0,120}petrol.{0,120}price.{0,2200}?([0-9]{2,3}\\.[0-9]{2})"),
+            Regex("(?is)PETROL\\s*\\(₹/L\\).{0,300}?([0-9]{2,3}\\.[0-9]{2})"),
+        )
+        val value = pricePatterns.firstNotNullOfOrNull { pattern ->
+            pattern.find(normalized)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+        }?.takeIf { it in 50.0..250.0 } ?: return null
+
+        val datePattern = Regex(
+            "(?i)(January|February|March|April|May|June|July|August|September|October|November|December)\\s+(\\d{1,2}),?\\s+(20\\d{2})",
+        )
+        val date = datePattern.find(normalized)?.let { match ->
+            runCatching {
+                val parsed = SimpleDateFormat("MMMM d yyyy", Locale.US).parse(
+                    "${match.groupValues[1]} ${match.groupValues[2]} ${match.groupValues[3]}",
+                )
+                parsed?.let { SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(it) }
+            }.getOrNull()
+        }
+        return SourcePrice(value, date, source)
     }
 }
