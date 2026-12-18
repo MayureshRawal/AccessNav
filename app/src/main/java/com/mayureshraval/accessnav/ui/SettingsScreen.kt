@@ -846,7 +846,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             panel.addView(controls)
             val buttonControls = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
             fun buttonAction(label: String, click: () -> Unit) {
-                val b = android.widget.Button(host).apply { text = label; isAllCaps = false; textSize = 10f; setOnClickListener(click) }
+                val b = android.widget.Button(host).apply { text = label; isAllCaps = false; textSize = 10f; setOnClickListener { click() } }
                 buttonControls.addView(b, LinearLayout.LayoutParams(0, ui.dp(42), 1f).apply { marginEnd = ui.dp(3) })
             }
             buttonAction("Button style") {
