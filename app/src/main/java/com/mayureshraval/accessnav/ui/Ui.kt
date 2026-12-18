@@ -19,6 +19,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Switch
 import android.widget.TextView
+import com.mayureshraval.accessnav.util.Prefs
 
 /**
  * The app's colours. [apply] picks the theme (Dark, AMOLED or Light) and the
@@ -242,6 +243,23 @@ object Palette {
         ACCENT_GLOW = if (light) 0 else Accents.withAlpha(ACCENT_MID, 0x8C)
         BG_GLOW_1 = if (spec.glow1Alpha == 0) 0 else Accents.withAlpha(ACCENT, spec.glow1Alpha)
         BG_GLOW_2 = if (spec.glow2Alpha == 0) 0 else Accents.withAlpha(ACCENT_END, spec.glow2Alpha)
+
+        // User-selected image palette overrides only the accent roles; semantic
+        // warning/success colours and high-contrast text remain stable.
+        if (ctx != null && accentKey == "custom-image") {
+            val custom = Prefs(ctx).customThemeColors.orEmpty().split(",")
+                .mapNotNull { it.toLongOrNull(16)?.toInt() }
+            if (custom.size >= 3) {
+                ACCENT = custom[0]
+                ACCENT_MID = custom.getOrElse(1) { custom[0] }
+                ACCENT_END = custom.getOrElse(2) { custom[1] }
+                BUTTON_END = Accents.blend(ACCENT, ACCENT_END, 0.45f)
+                ACCENT_SOFT = if (light) ACCENT else ACCENT_MID
+                ACCENT_BG = Accents.withAlpha(ACCENT, if (light) 0x1F else 0x2E)
+                ACCENT_GLOW = if (light) 0 else Accents.withAlpha(ACCENT_MID, 0x8C)
+                ON_ACCENT = if (Accents.luminance(ACCENT) > 0.42) Color.BLACK else Color.WHITE
+            }
+        }
     }
 
     /** Older callers: Dark or Light with the default accent. */
