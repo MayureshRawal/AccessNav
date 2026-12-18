@@ -391,6 +391,15 @@ class Prefs(context: Context) {
         get() = sp.getString(K_ACCENT, null) ?: "aurora"
         set(v) = sp.edit().putString(K_ACCENT, v).apply()
 
+    /** User-selected custom theme image URI and extracted colour roles. */
+    var customThemeImage: String?
+        get() = sp.getString("custom_theme_image", null)
+        set(v) = sp.edit().putString("custom_theme_image", v).apply()
+
+    var customThemeColors: String?
+        get() = sp.getString("custom_theme_colors", null)
+        set(v) = sp.edit().putString("custom_theme_colors", v).apply()
+
     /** Look for a new release when the app opens, at most once a day. */
     var checkUpdatesOnLaunch: Boolean
         get() = sp.getBoolean(K_UPDATE_AUTO, true)
