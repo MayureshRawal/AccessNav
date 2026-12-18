@@ -75,6 +75,7 @@ class MainActivity : Activity() {
         val mode = themeMode()
         val light = mode == Palette.Mode.LIGHT || mode == Palette.Mode.PAPER
         Palette.apply(this, mode, prefs.accent)
+        AppIcon.apply(this, prefs.appIconColor, Palette.ACCENT)
         setTheme(if (light) R.style.Theme_MayureshNav_Light else R.style.Theme_MayureshNav)
         super.onCreate(savedInstanceState)
         ui = Ui(this)
