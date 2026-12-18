@@ -85,7 +85,7 @@ object LaunchExperience {
         overlay.addView(button, FrameLayout.LayoutParams(-1, dp(60), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
             leftMargin = dp(26)
             rightMargin = dp(26)
-            bottomMargin = dp(34)
+            bottomMargin = dp(56)
         })
 
         decor.addView(overlay)
