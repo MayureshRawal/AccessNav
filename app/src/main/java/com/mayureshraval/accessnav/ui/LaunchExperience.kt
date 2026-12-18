@@ -15,20 +15,18 @@ import android.widget.ImageView
 import android.widget.TextView
 import com.mayureshraval.accessnav.util.Prefs
 
-/**
- * A lightweight native launch interstitial using the rider's locally selected
- * image. The 3-second fill and auto-dismiss share one clock; tapping skips it.
- */
+/** Full-image launch screen with a bottom anchored, three-second accent fill button. */
 object LaunchExperience {
     fun show(activity: Activity, prefs: Prefs) {
         val image = prefs.customThemeImage?.takeIf { it.isNotBlank() } ?: return
         val decor = activity.window.decorView as? ViewGroup ?: return
         val density = activity.resources.displayMetrics.density
-        fun dp(v: Int) = (v * density + .5f).toInt()
-        val accent = prefs.customThemeColors.orEmpty().split(",")
-            .firstOrNull()?.toLongOrNull(16)?.toInt() ?: 0xFF19D66B.toInt()
-        val secondary = prefs.customThemeColors.orEmpty().split(",")
-            .getOrNull(1)?.toLongOrNull(16)?.toInt() ?: accent
+        fun dp(value: Int) = (value * density + .5f).toInt()
+        val colors = prefs.customThemeColors.orEmpty().split(",")
+            .mapNotNull { it.toLongOrNull(16)?.toInt() }
+        val accent = colors.getOrNull(0) ?: 0xFF19D66B.toInt()
+        val secondary = prefs.customThemeSecondary.takeIf { it != 0 } ?: colors.getOrNull(1) ?: accent
+
         val overlay = FrameLayout(activity).apply {
             layoutParams = ViewGroup.LayoutParams(-1, -1)
             isClickable = true
@@ -36,25 +34,13 @@ object LaunchExperience {
             contentDescription = "AccessNav launch screen"
         }
         val backdrop = ImageView(activity).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(prefs.customThemeBackground.takeIf { it != 0 } ?: Color.BLACK)
             setImageURI(Uri.parse(image))
             contentDescription = "Your selected launch background"
         }
         overlay.addView(backdrop, FrameLayout.LayoutParams(-1, -1))
-        val shade = View(activity).apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(0x55000000, 0x99000000.toInt(), 0xEE000000.toInt()),
-            )
-        }
-        overlay.addView(shade, FrameLayout.LayoutParams(-1, -1))
-        val column = android.widget.LinearLayout(activity).apply {
-            orientation = android.widget.LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(dp(28), dp(32), dp(28), dp(36))
-        }
-        val spacer = View(activity)
-        column.addView(spacer, android.widget.LinearLayout.LayoutParams(1, 0, 1f))
+
         val brand = TextView(activity).apply {
             text = "ACCESSNAV"
             textSize = 13f
@@ -62,25 +48,22 @@ object LaunchExperience {
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setShadowLayer(dp(5).toFloat(), 0f, dp(2).toFloat(), 0x99000000.toInt())
         }
-        column.addView(brand, android.widget.LinearLayout.LayoutParams(-1, -2))
-        val tagline = TextView(activity).apply {
-            text = "YOUR RIDE. YOUR WAY."
-            textSize = 11f
-            letterSpacing = .18f
-            setTextColor(0xFFD7E2DC.toInt())
-            gravity = Gravity.CENTER
-            setPadding(0, dp(8), 0, dp(28))
-        }
-        column.addView(tagline, android.widget.LinearLayout.LayoutParams(-1, -2))
+        overlay.addView(brand, FrameLayout.LayoutParams(-1, dp(48), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = dp(28)
+        })
+
         val button = FrameLayout(activity).apply {
             background = GradientDrawable().apply {
-                setColor(0x55202020)
+                setColor(0xCC171D1A.toInt())
                 cornerRadius = dp(40).toFloat()
-                setStroke(dp(1), 0xBFFFFFFF.toInt())
+                setStroke(dp(1), 0xEFFFFFFF.toInt())
             }
             clipToOutline = true
             contentDescription = "Let's ride. Tap to enter now, or wait three seconds."
+            isClickable = true
+            isFocusable = true
         }
         val fill = View(activity).apply {
             background = GradientDrawable(
@@ -96,22 +79,16 @@ object LaunchExperience {
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
             typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setShadowLayer(dp(3).toFloat(), 0f, dp(1).toFloat(), 0x99000000.toInt())
         }
         button.addView(label, FrameLayout.LayoutParams(-1, -1))
-        column.addView(button, android.widget.LinearLayout.LayoutParams(-1, dp(58)))
-        val hint = TextView(activity).apply {
-            text = "STARTING YOUR RIDE"
-            textSize = 9f
-            letterSpacing = .16f
-            setTextColor(0xBFFFFFFF.toInt())
-            gravity = Gravity.CENTER
-            setPadding(0, dp(14), 0, 0)
-        }
-        column.addView(hint, android.widget.LinearLayout.LayoutParams(-1, -2))
-        column.addView(View(activity), android.widget.LinearLayout.LayoutParams(1, 0, 1f))
-        overlay.addView(column, FrameLayout.LayoutParams(-1, -1))
-        decor.addView(overlay)
+        overlay.addView(button, FrameLayout.LayoutParams(-1, dp(60), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            leftMargin = dp(26)
+            rightMargin = dp(26)
+            bottomMargin = dp(34)
+        })
 
+        decor.addView(overlay)
         var finished = false
         val handler = Handler(Looper.getMainLooper())
         var animator: ValueAnimator? = null
@@ -123,13 +100,11 @@ object LaunchExperience {
             (overlay.parent as? ViewGroup)?.removeView(overlay)
         }
         button.setOnClickListener { finish() }
-        overlay.setOnClickListener { /* Keep the launch affordance explicit. */ }
         animator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 3_000L
             addUpdateListener { value ->
-                val width = button.width
                 val params = fill.layoutParams as FrameLayout.LayoutParams
-                params.width = (width * (value.animatedValue as Float)).toInt()
+                params.width = (button.width * (value.animatedValue as Float)).toInt()
                 fill.layoutParams = params
             }
             start()
