@@ -6431,7 +6431,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             val mins = (secs / 60).coerceAtLeast(1)
             val etaClock = LocalTime.now().plusSeconds(secs.toLong()).format(clockFmt)
             val costTag = if (tMode == Prefs.TRAVEL_WALK) null else {
-                val est = RouteFuelPredictor.estimateE20Cost(dist, secs, activeTrafficIntervals, activeRoutePoints.size)
+                val est = RouteFuelPredictor.estimateE20Cost(
+                    dist, secs, activeTrafficIntervals, activeRoutePoints.size,
+                    e20Price?.rupeesPerLitre ?: RouteFuelPredictor.E20_PETROL_RATE_INR,
+                )
                 RouteFuelPredictor.formatCostRupees(est.expectedCostInr)
             }
             etaTitle.text = "$mins min"
@@ -6817,9 +6820,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val plan = activeFuelPlan
         if (plan == null || prefs.travelMode == Prefs.TRAVEL_WALK || (destPos == null && (routeDistanceM ?: 0) <= 0)) {
             fuelSummaryBox.visibility = View.GONE
-            fuelGaugeView.setLevels(null, null)
+            fuelGaugeView.progress = 0
+            fuelGaugeView.visibility = View.GONE
             minFuelCard.visibility = View.GONE
-            minFuelBarsRow.removeAllViews()
+            minFuelBarsRow.progress = 0
+            minFuelBarsRow.visibility = View.GONE
             return
         }
 
