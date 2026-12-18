@@ -259,7 +259,14 @@ object Palette {
                 ACCENT_GLOW = if (light) 0 else Accents.withAlpha(ACCENT_MID, 0x8C)
                 ON_ACCENT = if (Accents.luminance(ACCENT) > 0.42) Color.BLACK else Color.WHITE
             }
-            val lightText = Prefs(ctx).customThemeLightText
+            val customPrefs = Prefs(ctx)
+            if (customPrefs.customThemeBackground != 0) BG = customPrefs.customThemeBackground
+            if (customPrefs.customThemeSecondary != 0) ACCENT_MID = customPrefs.customThemeSecondary
+            if (customPrefs.customThemeHighlight != 0) {
+                ACCENT_END = customPrefs.customThemeHighlight
+                BUTTON_END = Accents.blend(ACCENT, ACCENT_END, 0.45f)
+            }
+            val lightText = customPrefs.customThemeLightText
             TEXT = if (lightText) 0xFFF2F5F4.toInt() else 0xFF101411.toInt()
             TEXT_SOFT = if (lightText) 0xFFD8E1DC.toInt() else 0xFF303A34.toInt()
             MUTED = if (lightText) 0xFF9AA9A1.toInt() else 0xFF647168.toInt()
