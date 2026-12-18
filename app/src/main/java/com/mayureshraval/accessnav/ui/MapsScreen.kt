@@ -5507,7 +5507,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun computeRouteTiers(): List<RouteTrafficLogic.RouteTier> {
         if (routeOptions.isEmpty()) return emptyList()
         val costs = routeOptions.map { r ->
-            RouteFuelPredictor.estimateE20Cost(r.distanceMeters, r.durationSeconds, r.trafficIntervals, r.points.size).expectedCostInr
+            RouteFuelPredictor.estimateE20Cost(
+                r.distanceMeters, r.durationSeconds, r.trafficIntervals, r.points.size,
+                e20Price?.rupeesPerLitre ?: RouteFuelPredictor.E20_PETROL_RATE_INR,
+            ).expectedCostInr
         }
         val durs = routeOptions.map { it.durationSeconds }
         val dists = routeOptions.map { it.distanceMeters }
@@ -6430,12 +6433,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (navActive && secs != null && dist != null) {
             val mins = (secs / 60).coerceAtLeast(1)
             val etaClock = LocalTime.now().plusSeconds(secs.toLong()).format(clockFmt)
-            val costTag = if (tMode == Prefs.TRAVEL_WALK) null else {
+            val costTag = if (tMode == Prefs.TRAVEL_WALK || e20Price == null) null else {
                 val est = RouteFuelPredictor.estimateE20Cost(
                     dist, secs, activeTrafficIntervals, activeRoutePoints.size,
-                    e20Price?.rupeesPerLitre ?: RouteFuelPredictor.E20_PETROL_RATE_INR,
+                    e20Price!!.rupeesPerLitre,
                 )
-                RouteFuelPredictor.formatCostRupees(est.expectedCostInr)
+                "Fuel ~" + RouteFuelPredictor.formatCostRupees(est.expectedCostInr)
             }
             etaTitle.text = "$mins min"
             etaTitle.setTextColor(0xFF4ADE80.toInt())
@@ -6852,7 +6855,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             "E20 ${RouteFuelPredictor.formatCostRupees(it.rupeesPerLitre)}/L · ${it.city}" +
                 (it.sourceDate?.let { date -> " · $date" } ?: "")
         } ?: "E20 rate loading…"
-        val simpleSummary = "$fuelText · $rangeText\\n$costText · $rateText"
+        val simpleSummary = "$fuelText · $rangeText\n$costText · $rateText"
         fuelPlanText.text = simpleSummary
         fuelPlanText.maxLines = 3
         if (currentBars != null) {
