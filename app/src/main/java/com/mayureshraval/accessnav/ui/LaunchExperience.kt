@@ -42,35 +42,53 @@ object LaunchExperience {
         }
         overlay.addView(backdrop, FrameLayout.LayoutParams(-1, -1))
 
-        val brand = TextView(activity).apply {
-            text = "SuperAccess"
-            textSize = 29f
-            letterSpacing = .08f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            typography.applyTypography(this, 29f, android.graphics.Typeface.BOLD)
-            setShadowLayer(dp(5).toFloat(), 0f, dp(2).toFloat(), 0x99000000.toInt())
+        fun position(value: String): Int = when (value) {
+            "middle" -> Gravity.CENTER_VERTICAL
+            "bottom" -> Gravity.BOTTOM
+            else -> Gravity.TOP
         }
-        overlay.addView(brand, FrameLayout.LayoutParams(-1, dp(58), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-            topMargin = dp(30)
-        })
-        val byline = TextView(activity).apply {
-            text = "by Mayuresh"
-            textSize = 14f
-            letterSpacing = .16f
-            setTextColor(0xFFE8E8E8.toInt())
-            gravity = Gravity.CENTER
-            typography.applyTypography(this, 14f, android.graphics.Typeface.NORMAL)
-            setShadowLayer(dp(4).toFloat(), 0f, dp(2).toFloat(), 0xAA000000.toInt())
+        fun styled(text: TextView, size: Float, bold: Boolean) {
+            val weight = if (bold) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL
+            when (prefs.launchFont) {
+                "system" -> text.typeface = android.graphics.Typeface.create("sans-serif", weight)
+                "rounded" -> text.typeface = android.graphics.Typeface.create("sans-serif-rounded", weight)
+                "serif" -> text.typeface = android.graphics.Typeface.create("serif", weight)
+                "mono" -> text.typeface = android.graphics.Typeface.create("monospace", weight)
+                "condensed" -> text.typeface = android.graphics.Typeface.create("sans-serif-condensed", weight)
+                else -> typography.applyTypography(text, size, weight)
+            }
         }
-        overlay.addView(byline, FrameLayout.LayoutParams(-1, dp(30), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-            topMargin = dp(82)
-        })
-        brand.animate().alpha(.72f).scaleX(1.045f).scaleY(1.045f).setDuration(850L).withEndAction {
-            if (brand.parent != null) brand.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(850L).start()
-        }.start()
-        byline.alpha = 0f
-        byline.animate().alpha(1f).setStartDelay(280L).setDuration(900L).start()
+        fun addLaunchText(value: String, size: Float, bold: Boolean, gravity: Int, top: Int, bottom: Int): TextView? {
+            if (value.isBlank()) return null
+            val text = TextView(activity).apply {
+                this.text = value
+                textSize = size
+                letterSpacing = if (bold) .08f else .12f
+                setTextColor(Color.WHITE)
+                this.gravity = Gravity.CENTER
+                styled(this, size, bold)
+                setShadowLayer(dp(5).toFloat(), 0f, dp(2).toFloat(), 0xAA000000.toInt())
+                alpha = if (prefs.launchAnimation == "fade") 0f else 1f
+            }
+            val vertical = gravity or Gravity.CENTER_HORIZONTAL
+            val params = FrameLayout.LayoutParams(-1, dp((size * 2.1f).toInt().coerceAtLeast(36)), vertical).apply {
+                leftMargin = dp(20); rightMargin = dp(20)
+                if (gravity == Gravity.TOP) topMargin = dp(top)
+                if (gravity == Gravity.BOTTOM) bottomMargin = dp(bottom)
+            }
+            overlay.addView(text, params)
+            when (prefs.launchAnimation) {
+                "fade" -> text.animate().alpha(1f).setStartDelay(180L).setDuration(900L).start()
+                "pulse" -> text.animate().alpha(.78f).scaleX(1.045f).scaleY(1.045f).setDuration(850L).withEndAction {
+                    if (text.parent != null) text.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(850L).start()
+                }.start()
+                "slide_up" -> { text.translationY = dp(32).toFloat(); text.animate().translationY(0f).alpha(1f).setDuration(700L).start() }
+                "slide_down" -> { text.translationY = -dp(32).toFloat(); text.animate().translationY(0f).alpha(1f).setDuration(700L).start() }
+            }
+            return text
+        }
+        addLaunchText(prefs.launchTitle, prefs.launchTitleSize, true, position(prefs.launchTitlePosition), 30, 112)
+        addLaunchText(prefs.launchSubtitle, 14f, false, position(prefs.launchSubtitlePosition), 92, 72)
 
         val button = FrameLayout(activity).apply {
             background = GradientDrawable().apply {
@@ -91,7 +109,7 @@ object LaunchExperience {
         }
         button.addView(fill, FrameLayout.LayoutParams(0, -1, Gravity.START))
         val label = TextView(activity).apply {
-            text = "LET'S RIDE   ›"
+            text = prefs.launchButtonText
             textSize = 14f
             letterSpacing = .12f
             gravity = Gravity.CENTER
