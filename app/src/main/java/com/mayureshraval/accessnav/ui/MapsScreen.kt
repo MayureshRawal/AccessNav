@@ -52,6 +52,7 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.mayureshraval.accessnav.fuel.E20PriceLookup
 import com.mayureshraval.accessnav.fuel.FuelBook
 import com.mayureshraval.accessnav.fuel.FuelStationFinder
 import com.mayureshraval.accessnav.fuel.FuelStore
@@ -186,6 +187,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var activeFuelRiskNote: String? = null
     private var fuelRiskWarnedKey: String? = null
     private var fuelCheckGen = 0
+    private var e20Price: E20PriceLookup.Price? = null
+    private var e20PriceFetchAtMs = 0L
+    private var e20PriceLoading = false
 
     private var navActive = false
     private var externalNavSnap: NavSnapshot? = null
@@ -429,7 +433,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val minFuelRiskText: TextView
     private val minFuelCard: LinearLayout
     private val minFuelSummaryText: TextView
-    private val minFuelBarsRow: LinearLayout
+    private val minFuelBarsRow: android.widget.ProgressBar
 
     // 3D API Map HUD widgets
     private val navTopWrap: LinearLayout
@@ -446,7 +450,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val fuelPlanText: TextView
     private val fuelEstimateToggleBtn: TextView
     private var fuelEstimateVisible: Boolean = true
-    private val fuelGaugeView: RouteFuelGaugeView
+    private val fuelGaugeView: android.widget.ProgressBar
     private val navTurnRing = TurnRingView(ui.ctx)
     private val navStatusBadge: TextView
     private val navDistText: TextView
@@ -654,13 +658,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             addView(minFuelRiskText)
         }
         minFuelSummaryText = ui.text("", 12f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM)
-        minFuelBarsRow = LinearLayout(ui.ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val minFuelBarsScroll = HorizontalScrollView(ui.ctx).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(minFuelBarsRow)
+        minFuelBarsRow = android.widget.ProgressBar(ui.ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 5
+            progress = 0
+            progressTintList = android.content.res.ColorStateList.valueOf(Palette.ACCENT)
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Palette.BORDER)
+            minHeight = ui.dp(8)
+            maxHeight = ui.dp(8)
         }
         minFuelCard = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -668,8 +672,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8))
             visibility = View.GONE
             addView(minFuelSummaryText)
-            addView(minFuelBarsScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = ui.dp(6)
+            addView(minFuelBarsRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(8)).apply {
+                topMargin = ui.dp(8)
             })
         }
 
@@ -1554,7 +1558,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 pushFuelMarkersToJs()
             }
         }
-        fuelGaugeView = RouteFuelGaugeView(ui.ctx, ui::dp)
+        fuelGaugeView = android.widget.ProgressBar(ui.ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 5
+            progressTintList = android.content.res.ColorStateList.valueOf(Palette.ACCENT)
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Palette.BORDER)
+            minHeight = ui.dp(8)
+            maxHeight = ui.dp(8)
+        }
         fuelSummaryBox = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
             background = ui.rounded(Palette.INSET, 12, Palette.BORDER)
@@ -1566,8 +1576,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 addView(fuelPlanText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 addView(fuelEstimateToggleBtn)
             })
-            addView(fuelGaugeView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = ui.dp(4)
+            addView(fuelGaugeView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(8)).apply {
+                topMargin = ui.dp(8)
             })
         }
 
@@ -2034,7 +2044,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                             val friendly = parseGoogleMapsConsoleError(text)
                             host.runOnUiThread {
                                 mapAuthError = true
-                                routeStatusNote = "Maps JavaScript API: $friendly"
+                                routeStatusNote = "3D map setup issue"
+                                showMapIssueDialog(friendly, critical = true)
                                 refresh3dHud()
                             }
                         } else {
@@ -2198,7 +2209,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             host.runOnUiThread {
                 if (authFailure) {
                     mapAuthError = true
-                    routeStatusNote = "Maps JavaScript API: ${parseGoogleMapsConsoleError(msg)}"
+                    routeStatusNote = "3D map setup issue"
+                    showMapIssueDialog(parseGoogleMapsConsoleError(msg), critical = true)
                     refresh3dHud()
                 } else {
                     AppLog.d("Maps", "Map warning (not an API-key rejection): ${msg.take(180)}")
@@ -6223,6 +6235,28 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
     }
 
+    private var lastMapIssueDialogKey: String? = null
+
+    private fun showMapIssueDialog(details: String, critical: Boolean) {
+        val key = "${critical}:$details"
+        if (lastMapIssueDialogKey == key) return
+        lastMapIssueDialogKey = key
+        val message = if (critical) {
+            "CRITICAL FOR 3D MAP\\n$details\\n\\nThis stops the in-app 3D map from loading. Your saved routes, Minimal HUD and opening Google Maps can still work. Fix the Google Maps JavaScript API key/billing/API enablement to restore 3D."
+        } else {
+            "WARNING · CAN USUALLY BE IGNORED\\n$details\\n\\nIf the map and route are working normally, you can ignore this message."
+        }
+        val builder = AlertDialog.Builder(host, host.dialogTheme)
+            .setTitle(if (critical) "Map needs attention" else "Map warning")
+            .setMessage(message)
+            .setNegativeButton("Ignore for now", null)
+        if (critical) {
+            builder.setPositiveButton("Edit API key") { _, _ -> askApiKeyDialog() }
+                .setNeutralButton("Use Minimal HUD") { _, _ -> switchToMinimal() }
+        }
+        builder.show()
+    }
+
     private fun refresh3dHud() {
         val liveSpeed = DashService.liveBike?.speedKmh ?: currentSpeedKmh
         speedChip.text = "$liveSpeed km/h"
@@ -6362,16 +6396,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             applyDestPhotos(emptyList())
             etaTitle.setTextColor(Palette.TEXT)
             etaTitle.textSize = 16f
-            etaTitle.text = if (mapAuthError) "Maps JavaScript API Warning" else (note ?: Parking.get(host)?.place?.let { "Near $it" } ?: "Ready (${travelModeShortLabel(tMode)})")
+            etaTitle.text = if (mapAuthError) "3D map needs attention" else (note ?: Parking.get(host)?.place?.let { "Near $it" } ?: "Ready (${travelModeShortLabel(tMode)})")
             peekSubText.text = if (mapAuthError) {
-                "Map renderer reports a key issue; Places search or Routes may still work."
+                "See the map alert for details. Minimal HUD is still available."
             } else if (sheetExpanded) {
                 "Search destination, tap map, or drop 📍 Pin"
             } else {
                 "Tap any place on map or search"
             }
             metaText.text = if (mapAuthError) {
-                note ?: "Only the Maps JavaScript renderer reported a key issue. Check its API restrictions separately from Places and Routes."
+                "3D map issue · Tap Edit Key or switch to Minimal HUD. Other navigation options may still work."
             } else {
                 currentPos?.let {
                     "GPS ${String.format(Locale.US, "%.4f, %.4f", it.latitude, it.longitude)} · Search or tap map"
@@ -6654,6 +6688,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             pushFuelMarkersToJs()
             return
         }
+        refreshE20PriceIfNeeded()
         val fuelState = FuelStore.state(host)
         val spec = FuelStore.spec(host) ?: com.mayureshraval.accessnav.fuel.FuelSpec(5.3, 1.0, 50.0)
         val mileage = FuelStore.mileage(host)
@@ -6750,8 +6785,24 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
     }
 
+    private fun refreshE20PriceIfNeeded() {
+        val point = currentPos ?: return
+        if (e20PriceLoading || System.currentTimeMillis() - e20PriceFetchAtMs < 30 * 60 * 1000L) return
+        e20PriceLoading = true
+        e20PriceFetchAtMs = System.currentTimeMillis()
+        Thread {
+            val result = E20PriceLookup.fetch(host, point.latitude, point.longitude)
+            host.runOnUiThread {
+                e20Price = result
+                e20PriceLoading = false
+                refreshFuelUi()
+                if (mode == Mode.API_3D) refresh3dHud()
+            }
+        }.start()
+    }
+
     private fun refreshFuelUi() {
-        fuelEstimateToggleBtn.text = if (fuelEstimateVisible) "Fuel estimate: ON" else "Fuel estimate: OFF"
+        fuelEstimateToggleBtn.text = if (fuelEstimateVisible) "Fuel markers" else "Markers off"
         val risk = activeFuelRiskNote
         if (!risk.isNullOrBlank()) {
             fuelRiskText.text = risk
@@ -6772,72 +6823,48 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             return
         }
 
+        val currentBars = plan.startBars
+        val liveBike = DashService.liveBike
+        val fuelState = FuelStore.state(host)
+        val odoKm = liveBike?.odoKm ?: fuelState.lastOdoKm ?: 0
+        val range = FuelStore.range(host, odoKm, currentBars)
+        val rate = e20Price?.rupeesPerLitre
         val cost = RouteFuelPredictor.estimateE20Cost(
             distanceMeters = routeDistanceM ?: 0,
             durationSeconds = routeDurationSec ?: 0,
             trafficIntervals = activeTrafficIntervals,
             pointCount = activeRoutePoints.size,
+            rateInrPerLitre = rate ?: RouteFuelPredictor.E20_PETROL_RATE_INR,
         )
-        val litresStr = String.format(Locale.US, "%.2f L", cost.expectedLitres)
-        val costLow = RouteFuelPredictor.formatCostRupees(cost.minCostInr)
-        val costHigh = RouteFuelPredictor.formatCostRupees(cost.maxCostInr)
-        val costMid = RouteFuelPredictor.formatCostRupees(cost.expectedCostInr)
-        val costBand = if (costLow == costHigh) costMid else "$costLow–$costHigh"
-        val startB = plan.startBars
-        val tankTag = if (startB != null) {
-            val endStr = when (val endB = plan.projectedEndBars) {
-                null -> ""
-                0 -> "→Res"
-                else -> "→$endB/5"
-            }
-            "Tank $startB/5$endStr · "
+        val rangeText = range?.let { "~${it.km} km left" } ?: "Range unavailable"
+        val fuelText = currentBars?.let { "Fuel ${it}/5" } ?: "Fuel level unavailable"
+        val costText = if (rate != null) {
+            "Trip ${RouteFuelPredictor.formatCostRupees(cost.minCostInr)}–${RouteFuelPredictor.formatCostRupees(cost.maxCostInr)}"
         } else {
-            ""
+            "Trip cost unavailable"
         }
-        fuelPlanText.text = "⛽ ${tankTag}E20 $costBand ($litresStr) · 47–55 km/L @ ₹111.90/L"
-        if (startB != null) {
+        val rateText = e20Price?.let {
+            "E20 ${RouteFuelPredictor.formatCostRupees(it.rupeesPerLitre)}/L · ${it.city}" +
+                (it.sourceDate?.let { date -> " · $date" } ?: "")
+        } ?: "E20 rate loading…"
+        val simpleSummary = "$fuelText · $rangeText\\n$costText · $rateText"
+        fuelPlanText.text = simpleSummary
+        fuelPlanText.maxLines = 3
+        if (currentBars != null) {
             fuelGaugeView.visibility = View.VISIBLE
-            fuelGaugeView.setLevels(startB, plan.projectedEndBars)
+            fuelGaugeView.progress = currentBars.coerceIn(0, 5)
         } else {
-            fuelGaugeView.setLevels(null, null)
+            fuelGaugeView.progress = 0
             fuelGaugeView.visibility = View.GONE
         }
-        val finishMinStr = when (val endB = plan.projectedEndBars) {
-            null -> "Connect Access 125 for bar markers"
-            0 -> "Finish: 0▮ RESERVE!"
-            else -> "Finish: $endB▮"
-        }
-        minFuelSummaryText.text = "⛽ E20 $costBand ($litresStr) · $finishMinStr"
+        minFuelSummaryText.text = simpleSummary
+        minFuelSummaryText.maxLines = 3
+        minFuelBarsRow.progress = currentBars?.coerceIn(0, 5) ?: 0
+        minFuelBarsRow.visibility = if (currentBars != null) View.VISIBLE else View.GONE
         val isNavNow = (navActive && destPos != null) || (!navActive && externalNavSnap != null)
         fuelSummaryBox.visibility = if (!isNavNow || sheetExpanded) View.VISIBLE else View.GONE
         minFuelCard.visibility = View.VISIBLE
 
-        fun populateChips(container: LinearLayout) {
-            container.removeAllViews()
-            fun addChip(text: String, barLevel: Int, idx: Int) {
-                val cInt = RouteFuelPredictor.colorIntForBars(barLevel)
-                val chip = ui.text(text, 10.5f, cInt, Ui.Weight.BOLD).apply {
-                    isSingleLine = true
-                    maxLines = 1
-                    setPadding(ui.dp(8), ui.dp(3), ui.dp(8), ui.dp(3))
-                    background = ui.rounded(withAlpha(cInt, 0x24), 8, withAlpha(cInt, 0x88))
-                }
-                container.addView(
-                    chip,
-                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        if (idx > 0) marginStart = ui.dp(6)
-                    },
-                )
-            }
-            if (startB != null) {
-                addChip("Now ${startB}▮", startB, 0)
-                plan.checkpoints.forEachIndexed { idx, cp ->
-                    addChip("${cp.barsRemaining}▮ @ ${String.format(Locale.US, "%.0f", cp.atKmFromOrigin)}km", cp.barsRemaining, idx + 1)
-                }
-            }
-            container.visibility = if (container.childCount == 0) View.GONE else View.VISIBLE
-        }
-        populateChips(minFuelBarsRow)
     }
 
     private data class ComputedRoute(
