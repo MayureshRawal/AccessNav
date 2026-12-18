@@ -22,6 +22,7 @@ class TripsScreen(host: MainActivity) : Screen(host) {
     private val monthKm = stat()
     private val monthRides = stat()
     private val monthTime = stat()
+    private val monthSummary = ui.text("", 12f, Palette.MUTED, Ui.Weight.MEDIUM).apply { gravity = Gravity.CENTER }
     private val monthCard: LinearLayout
     private val list = ui.vstack(10)
     private val recapTitle = ui.text("", 15f, Palette.TEXT, Ui.Weight.MEDIUM)
@@ -80,6 +81,7 @@ class TripsScreen(host: MainActivity) : Screen(host) {
     init {
         monthCard = ui.card(
             cap("This Month").apply { gravity = Gravity.CENTER },
+            monthSummary,
             ui.hstack(0, column(monthKm, "km"), column(monthRides, "Rides"), column(monthTime, "Riding"), weighted = true),
             gapDp = 10,
         )
@@ -197,6 +199,20 @@ class TripsScreen(host: MainActivity) : Screen(host) {
         monthKm.text = if (km < 10) String.format(Locale.US, "%.1f", km) else km.toInt().toString()
         monthRides.text = n.toString()
         monthTime.text = TripFormat.shortDuration(TripFormat.monthSeconds(all))
+        val fuelStateForMonth = com.mayureshraval.accessnav.fuel.FuelStore.state(host)
+        val fuelSpecForMonth = com.mayureshraval.accessnav.fuel.FuelStore.spec(host)
+        val monthKmpl = com.mayureshraval.accessnav.fuel.FuelBook.mileage(fuelStateForMonth.refills).average
+            ?: fuelSpecForMonth?.defaultKmpl ?: 50.0
+        val monthLitres = if (monthKmpl > 0.0) km / monthKmpl else 0.0
+        val monthRefill = fuelStateForMonth.refills
+            .filter { (it.litres ?: 0.0) > 0.0 && (it.amount ?: 0.0) > 0.0 && !it.litresEstimated }
+            .maxByOrNull { it.at }
+        val monthPrice = prefs.manualE20Price.takeIf { it > 0f }?.toDouble()
+            ?: monthRefill?.let { it.amount!! / it.litres!! }
+        val monthCost = monthPrice?.let { monthLitres * it }
+        monthSummary.text = "$n ${if (n == 1) "Ride" else "Rides"} • " +
+            String.format(Locale.US, "%.1f km • %.1f L • ", km, monthLitres) +
+            (monthCost?.let { "₹" + String.format(Locale.US, "%.0f", it) } ?: "₹--")
         monthCard.visibility = if (all.isEmpty()) View.GONE else View.VISIBLE
 
         // Last month's recap, offered during the first week of the month.
@@ -231,7 +247,7 @@ class TripsScreen(host: MainActivity) : Screen(host) {
             val dayLitres = if (kmPerLitre > 0.0) dayKm / kmPerLitre else 0.0
             val dayCost = fuelPricePerLitre?.let { dayLitres * it }
             val dayLabel = TripFormat.day(dayTrips.minOf { it.start })
-            val summary = String.format(Locale.US, "%.1f km", dayKm) +
+            val summary = "${dayTrips.size} ${if (dayTrips.size == 1) "Ride" else "Rides"} • " + String.format(Locale.US, "%.1f km", dayKm) +
                 " • " + String.format(Locale.US, "%.1f L", dayLitres) +
                 " • " + (dayCost?.let { "₹" + String.format(Locale.US, "%.0f", it) } ?: "₹--")
             list.addView(LinearLayout(ui.ctx).apply {
