@@ -106,6 +106,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             ),
             ui.listCard(
                 menuRow(PAGE_APPEARANCE, R.drawable.ic_sec_palette, "Appearance"),
+                menuRow(PAGE_LAUNCH, R.drawable.ic_sec_palette, "Launch Screen Studio"),
                 connect,
                 *listOfNotNull(wakeRow).toTypedArray(),
                 menuRow(PAGE_BACKUP, R.drawable.ic_set_backup, "Backup & Restore"),
@@ -354,6 +355,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         PAGE_CALLS -> callsPage()
         PAGE_MESSAGES -> messagesPage()
         PAGE_APPEARANCE -> appearancePage()
+        PAGE_LAUNCH -> launchPage()
         PAGE_UPDATES -> updatesPage()
         PAGE_BACKUP -> backupPage()
         PAGE_CHECKLIST -> SetupChecklist.page(host) { onWakeTap() }
@@ -780,6 +782,84 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         )
     }
 
+    private fun launchPage(): SettingsPage {
+        fun editor(label: String, value: String, hint: String, save: (String) -> Unit): View {
+            val field = android.widget.EditText(ui.ctx).apply {
+                setText(value)
+                this.hint = hint
+                textSize = 15f
+                setTextColor(Palette.TEXT)
+                setHintTextColor(Palette.MUTED)
+                singleLine = true
+                setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10))
+                background = ui.rounded(Palette.INSET, 10, Palette.BORDER)
+                addTextChangedListener(object : android.text.TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { save(s?.toString().orEmpty()) }
+                    override fun afterTextChanged(s: android.text.Editable?) = Unit
+                })
+            }
+            return ui.vstack(5, ui.text(label, 13f, Palette.TEXT, Ui.Weight.MEDIUM), field)
+        }
+        fun choice(label: String, current: String, values: Array<String>, keys: Array<String>, save: (String) -> Unit): View =
+            ui.button("$label · ${values[keys.indexOf(current).takeIf { it >= 0 } ?: 0]}", Ui.Btn.SECONDARY, 42) {
+                android.app.AlertDialog.Builder(host, host.dialogTheme)
+                    .setTitle(label).setItems(values) { _, which -> save(keys[which]); host.showSettingsPage(PAGE_LAUNCH) }
+                    .setNegativeButton("Cancel", null).show()
+            }
+        val sizeLabel = ui.text("Title size · ${prefs.launchTitleSize.toInt()} sp", 12f, Palette.ACCENT_SOFT, Ui.Weight.MEDIUM)
+        val sizeSeek = android.widget.SeekBar(ui.ctx).apply {
+            max = 32
+            progress = (prefs.launchTitleSize - 16f).toInt()
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) = Unit
+                override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser) { prefs.launchTitleSize = 16f + progress; sizeLabel.text = "Title size · ${prefs.launchTitleSize.toInt()} sp" }
+                }
+                override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) = Unit
+            })
+        }
+        val preview = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(ui.dp(16), ui.dp(18), ui.dp(16), ui.dp(18))
+            background = ui.rounded(0xFF151922.toInt(), 16, Palette.BORDER)
+            addView(ui.text(prefs.launchTitle.ifBlank { " " }, prefs.launchTitleSize, android.graphics.Color.WHITE, Ui.Weight.BOLD).apply { gravity = Gravity.CENTER })
+            addView(ui.text(prefs.launchSubtitle, 14f, 0xFFE8E8E8.toInt()).apply { gravity = Gravity.CENTER })
+            addView(ui.text(prefs.launchButtonText, 13f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply { gravity = Gravity.CENTER; setPadding(0, ui.dp(14), 0, 0) })
+        }
+        return SettingsPage(host, "Launch Screen Studio", listOf(
+            ui.card(
+                ui.text("Make the opening screen yours", 16f, Palette.TEXT, Ui.Weight.BOLD),
+                ui.text("Choose the image, wording, placement, typography and motion. Changes are saved automatically.", 12f, Palette.MUTED),
+                ui.button(if (prefs.customThemeImage.isNullOrBlank()) "Choose launch background image" else "Change launch background image", Ui.Btn.PRIMARY, 44) {
+                    host.pickCustomThemeImage()
+                },
+                editor("Main title", prefs.launchTitle, "Leave blank to hide", { prefs.launchTitle = it; preview.getChildAt(0).let { v -> (v as TextView).text = it.ifBlank { " " } } }),
+                editor("Subtitle / byline", prefs.launchSubtitle, "Leave blank to hide", { prefs.launchSubtitle = it; (preview.getChildAt(1) as TextView).text = it }),
+                editor("Button text", prefs.launchButtonText, "LET'S RIDE", { prefs.launchButtonText = it; (preview.getChildAt(2) as TextView).text = it }),
+                ui.text("Text placement", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
+                choice("Title position", prefs.launchTitlePosition, arrayOf("Top", "Middle", "Bottom"), arrayOf("top", "middle", "bottom")) { prefs.launchTitlePosition = it },
+                choice("Subtitle position", prefs.launchSubtitlePosition, arrayOf("Top", "Middle", "Bottom"), arrayOf("top", "middle", "bottom")) { prefs.launchSubtitlePosition = it },
+                ui.text("Typography", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
+                choice("Launch font", prefs.launchFont, arrayOf("Use app font", "System", "Rounded", "Serif", "Monospace", "Condensed"), arrayOf("global", "system", "rounded", "serif", "mono", "condensed")) { prefs.launchFont = it },
+                sizeLabel, sizeSeek,
+                ui.text("Animation", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
+                choice("Text animation", prefs.launchAnimation, arrayOf("Gentle fade", "Zoom pulse", "Slide up", "Slide down", "None"), arrayOf("fade", "pulse", "slide_up", "slide_down", "none")) { prefs.launchAnimation = it },
+                ui.text("Live preview", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
+                preview,
+                ui.button("Reset launch screen settings", Ui.Btn.SECONDARY, 42) {
+                    prefs.launchTitle = "SuperAccess"; prefs.launchSubtitle = "by Mayuresh"
+                    prefs.launchButtonText = "LET'S RIDE   ›"; prefs.launchTitlePosition = "top"
+                    prefs.launchSubtitlePosition = "top"; prefs.launchFont = "global"
+                    prefs.launchAnimation = "pulse"; prefs.launchTitleSize = 29f
+                    host.showSettingsPage(PAGE_LAUNCH)
+                },
+                gapDp = 12,
+            ),
+        ))
+    }
+
     private fun appearancePage(): SettingsPage {
         data class ThemeOpt(val id: Int, val label: String, val bg: Int, val card: Int, val dot: Int)
         val options = listOf(
@@ -1149,6 +1229,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         const val PAGE_CALLS = SettingsKeys.CALLS
         const val PAGE_MESSAGES = SettingsKeys.MESSAGES
         const val PAGE_APPEARANCE = SettingsKeys.APPEARANCE
+        const val PAGE_LAUNCH = "launch_screen"
         const val PAGE_UPDATES = SettingsKeys.UPDATES
         const val PAGE_BACKUP = SettingsKeys.BACKUP
         const val PAGE_TROUBLESHOOTING = SettingsKeys.TROUBLESHOOTING
