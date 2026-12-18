@@ -835,6 +835,18 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 ui.button(if (prefs.customThemeImage.isNullOrBlank()) "Choose launch background image" else "Change launch background image", Ui.Btn.PRIMARY, 44) {
                     host.pickCustomThemeImage()
                 },
+                ui.button("App icon colour · " + if (prefs.appIconColor == "auto") "Follow app palette" else prefs.appIconColor, Ui.Btn.SECONDARY, 42) {
+                    val options = arrayOf("Follow app palette", "Blue", "Green", "Red", "Purple", "Amber", "Cyan")
+                    android.app.AlertDialog.Builder(host, host.dialogTheme)
+                        .setTitle("App icon colour")
+                        .setItems(options) { _, which ->
+                            prefs.appIconColor = if (which == 0) "auto" else options[which]
+                            AppIcon.apply(host, prefs.appIconColor, Palette.ACCENT)
+                            host.showSettingsPage(PAGE_LAUNCH)
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                },
                 editor("Main title", prefs.launchTitle, "Leave blank to hide", { prefs.launchTitle = it; preview.getChildAt(0).let { v -> (v as TextView).text = it.ifBlank { " " } } }),
                 editor("Subtitle / byline", prefs.launchSubtitle, "Leave blank to hide", { prefs.launchSubtitle = it; (preview.getChildAt(1) as TextView).text = it }),
                 editor("Button text", prefs.launchButtonText, "LET'S RIDE", { prefs.launchButtonText = it; (preview.getChildAt(2) as TextView).text = it }),
