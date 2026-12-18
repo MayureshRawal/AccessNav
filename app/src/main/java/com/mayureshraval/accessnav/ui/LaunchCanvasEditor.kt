@@ -68,7 +68,7 @@ class LaunchCanvasEditor(context: Context, private val prefs: Prefs) : View(cont
         }
         paint.color = prefs.launchButtonTextColor
         paint.textSize = 14f*density*prefs.launchButtonScale
-        paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        paint.typeface = launchTypeface()
         paint.textAlign = Paint.Align.CENTER
         canvas.drawText(prefs.launchButtonText, bx, by + paint.textSize*.34f, paint)
         if (selected == Element.BUTTON) selection(canvas, rect) else Unit
@@ -76,6 +76,23 @@ class LaunchCanvasEditor(context: Context, private val prefs: Prefs) : View(cont
         paint.textSize = 11f*density
         paint.color = Color.WHITE
         canvas.drawText("DRAG TO MOVE  •  PINCH TO RESIZE", 12f*density, h-14f*density, paint)
+    }
+
+    private fun launchTypeface(): Typeface {
+        if (prefs.launchFont == "custom") {
+            prefs.launchCustomFontPath?.takeIf { java.io.File(it).exists() }?.let { path ->
+                runCatching { Typeface.createFromFile(path) }.getOrNull()?.let { return it }
+            }
+        }
+        val family = when (prefs.launchFont) {
+            "system" -> "sans-serif"
+            "rounded" -> "sans-serif-rounded"
+            "serif" -> "serif"
+            "mono" -> "monospace"
+            "condensed" -> "sans-serif-condensed"
+            else -> "sans-serif"
+        }
+        return Typeface.create(family, Typeface.BOLD)
     }
 
     private fun drawText(canvas: Canvas, value: String, x: Float, y: Float, size: Float, element: Element) {
