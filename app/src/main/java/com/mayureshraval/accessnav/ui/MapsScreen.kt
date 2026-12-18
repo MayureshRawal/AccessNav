@@ -2039,7 +2039,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                             val nextKey = rotateKeyAndNotify(loadedWithKey.ifEmpty { apiKey }, "Server HTTP 429 (Maps JS OverQuota)")
                             if (nextKey != null) return true
                         }
-                        val authFailure = listOf("BillingNotEnabledMapError", "RefererNotAllowedMapError", "InvalidKeyMapError", "MissingKeyMapError", "ExpiredKeyMapError", "ApiNotActivatedMapError", "ApiTargetBlockedMapError", "ApiProjectMapError").any { text.contains(it) }
+                        val legacyPlacesFailure = text.contains("LegacyApiNotActivatedMapError")
+                        val authFailure = legacyPlacesFailure || listOf("BillingNotEnabledMapError", "RefererNotAllowedMapError", "InvalidKeyMapError", "MissingKeyMapError", "ExpiredKeyMapError", "ApiNotActivatedMapError", "ApiTargetBlockedMapError", "ApiProjectMapError").any { text.contains(it) }
                         if (authFailure) {
                             val friendly = parseGoogleMapsConsoleError(text)
                             host.runOnUiThread {
@@ -6249,9 +6250,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (lastMapIssueDialogKey == key) return
         lastMapIssueDialogKey = key
         val message = if (critical) {
-            "CRITICAL FOR 3D MAP\\n$details\\n\\nThis stops the in-app 3D map from loading. Your saved routes, Minimal HUD and opening Google Maps can still work. Fix the Google Maps JavaScript API key/billing/API enablement to restore 3D."
+            "CRITICAL FOR 3D MAP\n$details\n\nThis stops the in-app 3D map from loading. Your saved routes, Minimal HUD and opening Google Maps can still work. Fix the Google Maps JavaScript API key/billing/API enablement to restore 3D."
         } else {
-            "WARNING · CAN USUALLY BE IGNORED\\n$details\\n\\nIf the map and route are working normally, you can ignore this message."
+            "WARNING · CAN USUALLY BE IGNORED\n$details\n\nIf the map and route are working normally, you can ignore this message."
         }
         val builder = AlertDialog.Builder(host, host.dialogTheme)
             .setTitle(if (critical) "Map needs attention" else "Map warning")
@@ -7063,6 +7064,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 "$code: Key invalid or mistyped — tap Edit Key to paste carefully."
             "ExpiredKeyMapError" ->
                 "ExpiredKeyMapError: Key expired/revoked — tap Edit Key with a fresh key."
+            "LegacyApiNotActivatedMapError" ->
+                "LegacyApiNotActivatedMapError: the app's old PlacesService photo lookup is calling Places API (Legacy), which is not enabled for this Google Cloud project. The base map itself can load. The app is being updated to use the current Places API instead; no API-key edit is needed just to fix the dialog."
             "ApiNotActivatedMapError" ->
                 "ApiNotActivatedMapError: Enable Maps JavaScript API in Google Cloud Console."
             "ApiTargetBlockedMapError", "ApiProjectMapError" ->
@@ -7089,7 +7092,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
               <div id="map"></div>
               <script>
                 let map, scooterMarker, destMarker, inspectMarker, outerLine, innerLine, completedCasing, completedCore, trafficLayer;
-                let placesService = null;
+                let PlaceApi = null;
                 let trafficLines = [];
                 let altLines = [];
                 let fuelMarkers = new Map();
@@ -7225,11 +7228,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
                     try {
                       const placesLib = await google.maps.importLibrary('places');
-                      if (placesLib && placesLib.PlacesService) {
-                        placesService = new placesLib.PlacesService(map);
-                      } else if (google.maps.places && google.maps.places.PlacesService) {
-                        placesService = new google.maps.places.PlacesService(map);
-                      }
+                      if (placesLib && placesLib.Place) PlaceApi = placesLib.Place;
                     } catch (_) {}
 
                     trafficLayer = new google.maps.TrafficLayer();
@@ -7326,80 +7325,71 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       if (place.photos && place.photos.length) {
                         for (let i = 0; i < Math.min(place.photos.length, 10); i++) {
                           try {
-                            const u = place.photos[i].getUrl({ maxWidth: 640 });
+                            const u = place.photos[i].getURI({ maxWidth: 640 });
                             if (u) urls.push(u);
                           } catch (_) {}
                         }
                       }
-                      const loc = place.geometry && place.geometry.location;
+                      const loc = place.location;
                       AccessBridge.onJsPlaceDetails(JSON.stringify({
                         reqId: reqId,
                         inspectId: inspectId,
                         isInspect: !!isInspect,
-                        placeId: place.place_id || '',
-                        name: place.name || '',
-                        address: place.formatted_address || '',
-                        vicinity: place.vicinity || '',
+                        placeId: place.id || '',
+                        name: place.displayName ? place.displayName.text : '',
+                        address: place.formattedAddress || '',
+                        vicinity: place.shortFormattedAddress || '',
                         types: place.types || [],
                         rating: typeof place.rating === 'number' ? place.rating : null,
-                        ratingCount: typeof place.user_ratings_total === 'number' ? place.user_ratings_total : 0,
+                        ratingCount: typeof place.userRatingCount === 'number' ? place.userRatingCount : 0,
                         lat: loc ? loc.lat() : fallbackLat,
                         lng: loc ? loc.lng() : fallbackLng,
                         photoUrls: urls
                       }));
                     }
 
-                    window.fetchJsPlaceDetailsAndPhotos = function(reqId, inspectId, placeId, queryText, lat, lng, isInspect) {
-                      if (!placesService) return;
-                      const fields = ['place_id', 'name', 'formatted_address', 'vicinity', 'types', 'rating', 'user_ratings_total', 'geometry', 'photos'];
-                      if (placeId) {
-                        placesService.getDetails({ placeId: placeId, fields: fields }, (place, status) => {
-                          if (status === google.maps.places.PlacesServiceStatus.OK && place) {
-                            emitJsPlaceResult(reqId, inspectId, isInspect, place, lat, lng);
-                          } else if (queryText) {
-                            window.fetchJsPlaceDetailsAndPhotos(reqId, inspectId, '', queryText, lat, lng, isInspect);
-                          }
-                        });
-                        return;
+                    async function fetchNewPlaceDetails(placeId, reqId, inspectId, isInspect, fallbackLat, fallbackLng) {
+                      if (!PlaceApi || !placeId) return null;
+                      try {
+                        const place = new PlaceApi({ id: placeId });
+                        await place.fetchFields({ fields: ['id', 'displayName', 'formattedAddress', 'shortFormattedAddress', 'types', 'rating', 'userRatingCount', 'location', 'photos'] });
+                        emitJsPlaceResult(reqId, inspectId, isInspect, place, fallbackLat, fallbackLng);
+                        return place;
+                      } catch (error) {
+                        AccessBridge.onMapWarning('Places API (New) details unavailable: ' + (error && error.message ? error.message : error));
+                        return null;
                       }
-                      if (queryText) {
-                        placesService.findPlaceFromQuery({
-                          query: queryText,
-                          locationBias: { radius: 25000, center: { lat: lat, lng: lng } },
-                          fields: ['place_id', 'name', 'formatted_address', 'geometry', 'photos']
-                        }, (results, status) => {
-                          if (status === google.maps.places.PlacesServiceStatus.OK && results && results[0]) {
-                            const first = results[0];
-                            if (first.place_id) {
-                              placesService.getDetails({ placeId: first.place_id, fields: fields }, (fullPlace, dStatus) => {
-                                if (dStatus === google.maps.places.PlacesServiceStatus.OK && fullPlace) {
-                                  emitJsPlaceResult(reqId, inspectId, isInspect, fullPlace, lat, lng);
-                                } else {
-                                  emitJsPlaceResult(reqId, inspectId, isInspect, first, lat, lng);
-                                }
-                              });
-                            } else {
-                              emitJsPlaceResult(reqId, inspectId, isInspect, first, lat, lng);
-                            }
-                          }
-                        });
-                        return;
-                      }
-                      if (isInspect) {
-                        placesService.nearbySearch({ location: { lat: lat, lng: lng }, radius: 130 }, (results, status) => {
-                          if (status === google.maps.places.PlacesServiceStatus.OK && results && results.length) {
-                            const pick = results.find(r => r && r.place_id && r.name && !(r.types || []).includes('locality')) || results[0];
-                            if (pick && pick.place_id) {
-                              placesService.getDetails({ placeId: pick.place_id, fields: fields }, (fullPlace, dStatus) => {
-                                if (dStatus === google.maps.places.PlacesServiceStatus.OK && fullPlace) {
-                                  emitJsPlaceResult(reqId, inspectId, true, fullPlace, lat, lng);
-                                } else {
-                                  emitJsPlaceResult(reqId, inspectId, true, pick, lat, lng);
-                                }
-                              });
-                            }
-                          }
-                        });
+                    }
+
+                    window.fetchJsPlaceDetailsAndPhotos = async function(reqId, inspectId, placeId, queryText, lat, lng, isInspect) {
+                      if (!PlaceApi) return;
+                      try {
+                        if (placeId) {
+                          const detailed = await fetchNewPlaceDetails(placeId, reqId, inspectId, isInspect, lat, lng);
+                          if (detailed || !queryText) return;
+                        }
+                        if (queryText) {
+                          const result = await PlaceApi.searchByText({
+                            textQuery: queryText,
+                            fields: ['id', 'displayName', 'formattedAddress', 'shortFormattedAddress', 'types', 'rating', 'userRatingCount', 'location', 'photos'],
+                            locationBias: { center: { lat: lat, lng: lng }, radius: 25000 }
+                          });
+                          const first = result && result.places && result.places[0];
+                          if (first) emitJsPlaceResult(reqId, inspectId, isInspect, first, lat, lng);
+                          return;
+                        }
+                        if (isInspect) {
+                          const result = await PlaceApi.searchNearby({
+                            fields: ['id', 'displayName', 'formattedAddress', 'shortFormattedAddress', 'types', 'rating', 'userRatingCount', 'location', 'photos'],
+                            locationRestriction: { circle: { center: { lat: lat, lng: lng }, radius: 130 } },
+                            maxResultCount: 10
+                          });
+                          const places = result && result.places ? result.places : [];
+                          const pick = places.find(p => p && p.id && p.displayName && !(p.types || []).includes('locality')) || places[0];
+                          if (pick) emitJsPlaceResult(reqId, inspectId, true, pick, lat, lng);
+                        }
+                      } catch (error) {
+                        AccessBridge.onMapWarning('Places API (New) search unavailable: ' + (error && error.message ? error.message : error));
                       }
                     };
 
