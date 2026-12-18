@@ -698,7 +698,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             hint = if (hasApiKey) "Search destination (Places + ETA)" else "Search place (0 API · Geocoder)"
             setHintTextColor(Palette.MUTED)
             setTextColor(Palette.TEXT)
-            textSize = 14f
+            ui.applyTypography(this, 14f)
             isSingleLine = true
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             background = null
@@ -1000,7 +1000,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             hint = "Search destination or drop pin"
             setHintTextColor(Palette.MUTED)
             setTextColor(Palette.TEXT)
-            textSize = 15f
+            ui.applyTypography(this, 15f)
             isSingleLine = true
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             background = null
