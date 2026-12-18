@@ -6854,7 +6854,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val rateText = e20Price?.let {
             "E20 ${RouteFuelPredictor.formatCostRupees(it.rupeesPerLitre)}/L · ${it.city}" +
                 (it.sourceDate?.let { date -> " · $date" } ?: "")
-        } ?: "E20 rate loading…"
+        } ?: if (e20PriceLoading) "E20 rate loading…" else "E20 rate unavailable"
         val simpleSummary = "$fuelText · $rangeText\n$costText · $rateText"
         fuelPlanText.text = simpleSummary
         fuelPlanText.maxLines = 3
