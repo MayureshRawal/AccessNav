@@ -66,10 +66,15 @@ object E20PriceLookup {
                 Log.w(TAG, "No published petrol price parsed for $city")
                 continue
             }
-            val primary = sources.firstOrNull { it.source == "Hindustan Times" } ?: sources.first()
-            val corroborating = sources.firstOrNull { it.source != primary.source }
-            if (corroborating != null && kotlin.math.abs(primary.value - corroborating.value) > 0.75) {
-                Log.w(TAG, "Fuel sources disagree for $city: ${primary.source}=${primary.value}, ${corroborating.source}=${corroborating.value}")
+            // Prefer a two-source consensus instead of rejecting the entire lookup because
+            // one publisher is stale. A lone source is still usable but is clearly attributed.
+            val consensus = sources.firstOrNull { first ->
+                sources.count { kotlin.math.abs(it.value - first.value) <= 0.75 } >= 2
+            }
+            val primary = consensus ?: sources.firstOrNull { it.source == "Hindustan Times" } ?: sources.first()
+            if (consensus == null && sources.size > 1) {
+                Log.w(TAG, "No source consensus for $city: " +
+                    sources.joinToString { "${it.source}=${it.value}" })
                 continue
             }
             val minimum = if (city.contains("thane", ignoreCase = true)) 111.0 else 50.0
@@ -142,7 +147,7 @@ object E20PriceLookup {
         }
         // Structured metadata is a fallback only when it clearly names a petrol price.
         if (value == null) {
-            val jsonPrice = Regex("""(?is)(?:petrol|fuel)[^{}]{0,180}?["']price["']\\s*:\\s*["']?([0-9]{2,3}\\.[0-9]{2})""")
+            val jsonPrice = Regex("""(?is)(?:petrol|fuel)[^{}]{0,180}?["']price["']\s*:\s*["']?([0-9]{2,3}\.[0-9]{2})""")
                 .find(decoded)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
             value = jsonPrice
         }
