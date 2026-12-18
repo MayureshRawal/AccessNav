@@ -273,6 +273,20 @@ object Palette {
             val foreground = if (useLightText) 0xFFF7F9FC.toInt() else 0xFF101820.toInt()
             val softForeground = if (useLightText) 0xFFE0E7EF.toInt() else 0xFF303B49.toInt()
             val mutedForeground = if (useLightText) 0xFFB3C0CE.toInt() else 0xFF566474.toInt()
+            // Keep cards, sheets and inputs in the same tonal family as the chosen background,
+            // so automatically selected text also remains readable on every themed surface.
+            val surfaceTint = if (useLightText) Color.WHITE else Color.BLACK
+            SURFACE = Accents.blend(BG, surfaceTint, 0.09f)
+            SHEET = Accents.blend(BG, surfaceTint, 0.13f)
+            INSET = Accents.blend(BG, surfaceTint, 0.06f)
+            NAV_BG = Accents.blend(BG, surfaceTint, 0.04f)
+            PANEL_TOP = SURFACE
+            PANEL_BOTTOM = SHEET
+            GLASS = Accents.withAlpha(surfaceTint, 0x18)
+            GLASS_BORDER = Accents.withAlpha(foreground, 0x32)
+            BORDER = Accents.withAlpha(foreground, 0x25)
+            INPUT_BORDER = Accents.withAlpha(foreground, 0x35)
+            DIVIDER = Accents.withAlpha(foreground, 0x20)
             TEXT = foreground
             TEXT_SOFT = softForeground
             MUTED = mutedForeground
