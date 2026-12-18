@@ -2958,6 +2958,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (externalReroutePending && externalNavSnap != null && isGps && acc <= 25f) {
             maybeAutoRerouteSyncedRoute(externalNavSnap!!, distanceIncreased = false, freshGpsFix = true)
         }
+        if (destPos != null || activeFuelPlan != null) refreshE20PriceIfNeeded()
     }
 
     private fun togglePinDropMode() {
@@ -6797,7 +6798,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun refreshE20PriceIfNeeded() {
-        val point = currentPos ?: return
+        val point = currentPos ?: Parking.get(host)?.let { GeoPoint(it.lat, it.lng) } ?: return
         val now = System.currentTimeMillis()
         val retryDelay = if (e20Price == null) 60_000L else 30 * 60 * 1000L
         if (e20PriceLoading || now - e20PriceFetchAtMs < retryDelay) return
@@ -6810,6 +6811,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 e20PriceLoading = false
                 refreshFuelUi()
                 if (mode == Mode.API_3D) refresh3dHud()
+                if (result == null && screenVisible) {
+                    uiHandler.postDelayed({ refreshE20PriceIfNeeded() }, 60_000L)
+                }
             }
         }.start()
     }
