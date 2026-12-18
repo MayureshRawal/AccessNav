@@ -166,6 +166,12 @@ class MainActivity : Activity() {
         recreate()
     }
 
+    fun setCustomThemeTextLight(light: Boolean) {
+        if (prefs.customThemeLightText == light) return
+        prefs.customThemeLightText = light
+        recreate()
+    }
+
     @Suppress("DEPRECATION")
     private fun styleSystemBars(light: Boolean) {
         window.decorView.setBackgroundColor(Palette.BG)
