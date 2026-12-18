@@ -404,6 +404,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("custom_theme_light_text", true)
         set(v) = sp.edit().putBoolean("custom_theme_light_text", v).apply()
 
+    /** Launcher icon colour: auto follows the active accent, or a named palette preset. */
+    var appIconColor: String
+        get() = sp.getString("app_icon_color", "auto") ?: "auto"
+        set(v) = sp.edit().putString("app_icon_color", v).apply()
+
     /** Launch screen studio preferences. Empty text hides that line; defaults preserve branding. */
     var launchTitle: String
         get() = sp.getString("launch_title", "SuperAccess") ?: "SuperAccess"
