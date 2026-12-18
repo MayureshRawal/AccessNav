@@ -2044,9 +2044,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                         if (authFailure) {
                             val friendly = parseGoogleMapsConsoleError(text)
                             host.runOnUiThread {
-                                mapAuthError = true
-                                routeStatusNote = "3D map setup issue"
-                                showMapIssueDialog(friendly, critical = true)
+                                mapAuthError = !legacyPlacesFailure
+                                routeStatusNote = if (legacyPlacesFailure) "Places search warning" else "3D map setup issue"
+                                showMapIssueDialog(friendly, critical = !legacyPlacesFailure)
                                 refresh3dHud()
                             }
                         } else {
@@ -7069,7 +7069,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             "ExpiredKeyMapError" ->
                 "ExpiredKeyMapError: Key expired/revoked — tap Edit Key with a fresh key."
             "LegacyApiNotActivatedMapError" ->
-                "LegacyApiNotActivatedMapError: the app's old PlacesService photo lookup is calling Places API (Legacy), which is not enabled for this Google Cloud project. The base map itself can load. The app is being updated to use the current Places API instead; no API-key edit is needed just to fix the dialog."
+                "LegacyApiNotActivatedMapError: this is the retired PlacesService endpoint, not a base-map failure. The app now uses Places API (New) for place details and photos. If place details still fail, enable Places API (New) for this key; the map itself can continue working."
             "ApiNotActivatedMapError" ->
                 "ApiNotActivatedMapError: Enable Maps JavaScript API in Google Cloud Console."
             "ApiTargetBlockedMapError", "ApiProjectMapError" ->
