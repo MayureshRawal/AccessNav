@@ -36,6 +36,8 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
+import android.view.animation.RotateAnimation
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.ConsoleMessage
@@ -2622,12 +2624,23 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val tMode = prefs.travelMode
         val modeBadge = "${travelModeIcon(tMode)} ${travelModeBadge(tMode)}"
         minListenerBanner.visibility = if (host.hasListenerAccess()) View.GONE else View.VISIBLE
-        val parkedOrigin = Parking.get(host)?.place
+        val parkedInfo = Parking.get(host)
+        val parkedOrigin = parkedInfo?.place
+        val resolvingParkedName = parkedInfo != null && parkedOrigin.isNullOrBlank()
+        minOriginLabel.clearAnimation()
         minOriginLabel.text = when {
             !hasLocationPermission() -> "🔵 Your location · Tap to allow GPS"
             currentPos != null && !parkedOrigin.isNullOrBlank() -> "🔵 Your location · Near $parkedOrigin"
+            resolvingParkedName -> "↻ Finding parked building name…"
             currentPos != null -> "🔵 Your location · ${String.format(Locale.US, "%.4f, %.4f", currentPos!!.latitude, currentPos!!.longitude)}"
             else -> "🔵 Your location · Tap to locate GPS"
+        }
+        if (resolvingParkedName) {
+            minOriginLabel.startAnimation(RotateAnimation(0f, 360f, android.view.animation.Animation.RELATIVE_TO_SELF, 0.5f, android.view.animation.Animation.RELATIVE_TO_SELF, 0.5f).apply {
+                duration = 1100L
+                repeatCount = android.view.animation.Animation.INFINITE
+                interpolator = LinearInterpolator()
+            })
         }
         minSearchInput.hint = if (hasApiKey) "Search destination (Places + ETA)" else "Search place (0 API · Geocoder)"
 
@@ -3976,7 +3989,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             val distM = cur?.let { distanceMeters(it, parkedPt).toInt() }
             out += SearchSuggestion(
                 title = "🅿️ ${parked.place ?: "Parked Access 125"}",
-                subtitle = "Last parked location",
+                subtitle = if (parked.place.isNullOrBlank()) "↻ Resolving nearby building name…" else "Last parked location",
                 placeId = null,
                 point = parkedPt,
                 distanceMeters = distM,
