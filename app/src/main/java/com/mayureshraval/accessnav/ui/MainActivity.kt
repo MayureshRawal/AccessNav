@@ -184,7 +184,23 @@ class MainActivity : Activity() {
     }
 
     fun chooseFontStyle(style: String) {
+        if (style == "system") {
+            // Selecting System means the imported face is no longer retained as active.
+            prefs.customFontPath?.let { java.io.File(it).delete() }
+            prefs.customFontPath = null
+        }
         prefs.fontStyle = style
+        recreate()
+    }
+
+    fun resetTypography() {
+        prefs.customFontPath?.let { java.io.File(it).delete() }
+        prefs.customFontPath = null
+        prefs.fontStyle = "system"
+        prefs.fontSizeScale = 1f
+        prefs.fontOpacity = 1f
+        prefs.fontLineSpacing = 1.15f
+        prefs.fontLetterSpacing = 0f
         recreate()
     }
 
