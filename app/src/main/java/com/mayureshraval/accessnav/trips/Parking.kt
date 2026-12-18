@@ -46,15 +46,25 @@ object Parking {
         }
     }
 
-    private fun store(ctx: Context, lat: Double, lng: Double, at: Long) {
+    /** A confirmed navigation arrival is stronger evidence than a broad reverse-geocoder locality. */
+    fun recordArrival(ctx: Context, lat: Double, lng: Double, placeName: String) {
+        val label = placeName.trim().takeIf { it.isNotBlank() } ?: return
+        store(ctx.applicationContext, lat, lng, Clock.now(), label)
+    }
+
+    private fun store(ctx: Context, lat: Double, lng: Double, at: Long, placeHint: String? = null) {
         val app = ctx.applicationContext
         // Persist and publish the coordinates immediately. Reverse geocoding must never
         // delay the parked marker until a network/geocoder request has completed.
-        val saved = Parked(lat, lng, at, null)
+        val previous = get(app)
+        val nearbyPreviousName = previous?.takeIf {
+            it.place != null && distanceMeters(it.lat, it.lng, lat, lng) <= 120.0
+        }?.place
+        val saved = Parked(lat, lng, at, placeHint ?: nearbyPreviousName)
         Prefs(app).parkedSpot = encode(saved)
         AppLog.d("Parking", "Parked coordinates saved immediately")
         main.post { listeners.forEach { it() } }
-        resolveNameAsync(app, saved)
+        if (saved.place.isNullOrBlank()) resolveNameAsync(app, saved)
     }
 
     private fun resolveNameAsync(ctx: Context, parked: Parked) {
@@ -87,6 +97,12 @@ object Parking {
         if (now - lastNameTry < 30_000L) return
         lastNameTry = now
         resolveNameAsync(app, p)
+    }
+
+    private fun distanceMeters(aLat: Double, aLng: Double, bLat: Double, bLng: Double): Double {
+        val out = FloatArray(1)
+        android.location.Location.distanceBetween(aLat, aLng, bLat, bLng, out)
+        return out[0].toDouble()
     }
 
     private fun encode(p: Parked): String =
