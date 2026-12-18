@@ -869,7 +869,12 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                         LinearLayout(ui.ctx).apply {
                             orientation = LinearLayout.HORIZONTAL
                             swatches.take(6).forEach { color ->
-                                addView(View(ui.ctx).apply { background = ui.rounded(color, 8, Palette.BORDER) }, LinearLayout.LayoutParams(ui.dp(34), ui.dp(28)).apply { marginEnd = ui.dp(6) })
+                                addView(View(ui.ctx).apply {
+                                    background = ui.rounded(color, 8, Palette.BORDER)
+                                    isClickable = true
+                                    contentDescription = "Use detected colour as primary accent"
+                                    setOnClickListener { host.setCustomThemeAccent(color) }
+                                }, LinearLayout.LayoutParams(ui.dp(34), ui.dp(28)).apply { marginEnd = ui.dp(6) })
                             }
                         }
                     } else ui.text("No custom image selected yet.", 12f, Palette.MUTED),
