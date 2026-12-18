@@ -47,10 +47,28 @@ object Parking {
     }
 
     private fun store(ctx: Context, lat: Double, lng: Double, at: Long) {
+        val app = ctx.applicationContext
+        // Persist and publish the coordinates immediately. Reverse geocoding must never
+        // delay the parked marker until a network/geocoder request has completed.
+        val saved = Parked(lat, lng, at, null)
+        Prefs(app).parkedSpot = encode(saved)
+        AppLog.d("Parking", "Parked coordinates saved immediately")
+        main.post { listeners.forEach { it() } }
+        resolveNameAsync(app, saved)
+    }
+
+    private fun resolveNameAsync(ctx: Context, parked: Parked) {
         Thread {
-            val place = Places.name(ctx, lat, lng)
-            Prefs(ctx).parkedSpot = encode(Parked(lat, lng, at, place))
-            AppLog.d("Parking", "Parked spot saved" + (place?.let { " near $it" } ?: ""))
+            val place = Places.name(ctx, parked.lat, parked.lng)
+            if (place.isNullOrBlank()) {
+                AppLog.d("Parking", "Coordinates saved; nearby landmark name is not available yet")
+                return@Thread
+            }
+            // A newer ignition-off event always wins over an older geocoder response.
+            val current = get(ctx) ?: return@Thread
+            if (current.at != parked.at || current.lat != parked.lat || current.lng != parked.lng) return@Thread
+            Prefs(ctx).parkedSpot = encode(current.copy(place = place))
+            AppLog.d("Parking", "Resolved parked location near $place")
             main.post { listeners.forEach { it() } }
         }.start()
     }
@@ -64,18 +82,11 @@ object Parking {
     fun retryName(ctx: Context) {
         val app = ctx.applicationContext
         val p = get(app) ?: return
-        if (p.place != null) return
+        if (!p.place.isNullOrBlank()) return
         val now = Clock.now()
-        if (now - lastNameTry < 5 * 60_000L) return
+        if (now - lastNameTry < 30_000L) return
         lastNameTry = now
-        Thread {
-            val place = Places.name(app, p.lat, p.lng) ?: return@Thread
-            // Only if the spot hasn't changed in the meantime.
-            if (get(app)?.at != p.at) return@Thread
-            Prefs(app).parkedSpot = encode(p.copy(place = place))
-            AppLog.d("Parking", "Found the parked spot's place name")
-            main.post { listeners.forEach { it() } }
-        }.start()
+        resolveNameAsync(app, p)
     }
 
     private fun encode(p: Parked): String =
