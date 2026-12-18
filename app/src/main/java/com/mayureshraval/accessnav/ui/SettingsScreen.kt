@@ -878,6 +878,8 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                             }
                         }
                     } else ui.text("No custom image selected yet.", 12f, Palette.MUTED),
+                    ui.text("Text colour", 13f, Palette.TEXT, Ui.Weight.MEDIUM),
+                    ui.button(if (prefs.customThemeLightText) "Light text" else "Dark text", Ui.Btn.SECONDARY, 42) { host.setCustomThemeTextLight(!prefs.customThemeLightText) },
                     ui.text("Fuel and warning colours stay consistent across themes.", 12f, Palette.MUTED),
                     gapDp = 14,
                 ),
