@@ -404,6 +404,17 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("custom_theme_light_text", true)
         set(v) = sp.edit().putBoolean("custom_theme_light_text", v).apply()
 
+    /** Optional rider-entered local pump price, retained until explicitly cleared. */
+    var manualE20Price: Float
+        get() = sp.getFloat("manual_e20_price", 0f).coerceIn(0f, 250f)
+        set(v) = sp.edit().putFloat("manual_e20_price", v.coerceIn(0f, 250f)).apply()
+    var manualE20City: String
+        get() = sp.getString("manual_e20_city", "") ?: ""
+        set(v) = sp.edit().putString("manual_e20_city", v.take(80)).apply()
+    var manualE20UpdatedAt: Long
+        get() = sp.getLong("manual_e20_updated_at", 0L)
+        set(v) = sp.edit().putLong("manual_e20_updated_at", v).apply()
+
     /** Independent colour roles selected from the extracted image palette. */
     var customThemeBackground: Int
         get() = sp.getInt("custom_theme_background", 0)
