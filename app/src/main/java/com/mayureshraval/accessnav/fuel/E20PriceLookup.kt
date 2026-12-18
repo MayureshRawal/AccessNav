@@ -61,8 +61,10 @@ object E20PriceLookup {
             } else {
                 primary
             }
-            // Do not force a nationwide ₹111 floor: pump rates differ by city/state.
-            if (chosen.value !in 50.0..250.0) continue
+            // Thane's posted regular-petrol rate is above ₹111/L; reject stale/bad
+            // low values there. Do not apply that floor to other cities nationwide.
+            val minExpected = if (city.contains("thane", ignoreCase = true)) 111.0 else 50.0
+            if (chosen.value !in minExpected..250.0) continue
             return Price(city, chosen.value, chosen.date, chosen.source)
         }
         return null
@@ -107,9 +109,12 @@ object E20PriceLookup {
             Regex("(?is)current.{0,120}petrol.{0,120}price.{0,2200}?([0-9]{2,3}\\.[0-9]{2})"),
             Regex("(?is)PETROL\\s*\\(₹/L\\).{0,300}?([0-9]{2,3}\\.[0-9]{2})"),
         )
-        val value = pricePatterns.firstNotNullOfOrNull { pattern ->
-            pattern.find(normalized)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
-        }?.takeIf { it in 50.0..250.0 } ?: return null
+        var parsedValue: Double? = null
+        for (pattern in pricePatterns) {
+            parsedValue = pattern.find(normalized)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+            if (parsedValue != null) break
+        }
+        val value = parsedValue?.takeIf { it in 50.0..250.0 } ?: return null
 
         val datePattern = Regex(
             "(?i)(January|February|March|April|May|June|July|August|September|October|November|December)\\s+(\\d{1,2}),?\\s+(20\\d{2})",
