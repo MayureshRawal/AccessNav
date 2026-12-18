@@ -851,6 +851,50 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                     .show()
             }
         }
+        fun fontSlider(
+            label: String,
+            initial: Float,
+            minimum: Float,
+            maximum: Float,
+            suffix: String,
+            save: (Float) -> Unit,
+        ): View {
+            val valueText = ui.text("", 12f, Palette.ACCENT_SOFT, Ui.Weight.MEDIUM)
+            fun display(value: Float): String = when (suffix) {
+                "%" -> "${(value * 100).toInt()}%"
+                "em" -> String.format(java.util.Locale.US, "%.2f em", value)
+                else -> String.format(java.util.Locale.US, "%.2f%s", value, suffix)
+            }
+            valueText.text = display(initial)
+            val seek = android.widget.SeekBar(ui.ctx).apply {
+                max = 100
+                progress = (((initial - minimum) / (maximum - minimum)) * 100f).toInt().coerceIn(0, 100)
+                setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                    override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) = Unit
+                    override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                        if (!fromUser) return
+                        val value = minimum + (maximum - minimum) * progress / 100f
+                        save(value)
+                        valueText.text = display(value)
+                    }
+                    override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) {
+                        host.recreate()
+                    }
+                })
+            }
+            return LinearLayout(ui.ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(LinearLayout(ui.ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(ui.text(label, 13f, Palette.TEXT, Ui.Weight.MEDIUM),
+                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    addView(valueText)
+                })
+                addView(seek, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            }
+        }
+
         return SettingsPage(
             host, "Appearance",
             listOf(
@@ -900,18 +944,42 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                         roleButton("Highlight", "highlight", prefs.customThemeHighlight),
                     ).toTypedArray(),
                     ui.text("Typography", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
-                    ui.text("Choose a built-in font style or import a TTF/OTF font stored only on this phone.", 12f, Palette.MUTED),
-                    ui.button("Font style · ${prefs.fontStyle.replaceFirstChar { it.uppercase() }}", Ui.Btn.SECONDARY, 42) {
-                        val choices = arrayOf("System", "Rounded", "Serif", "Monospace", "Condensed")
-                        val keys = arrayOf("system", "rounded", "serif", "mono", "condensed")
+                    ui.text("Control the typeface and how every screen reads. Imported fonts stay on this phone.", 12f, Palette.MUTED),
+                    ui.button("Font style · " + when (prefs.fontStyle) {
+                        "custom" -> "Imported"
+                        "rounded" -> "Rounded"
+                        "serif" -> "Serif"
+                        "mono" -> "Monospace"
+                        "condensed" -> "Condensed"
+                        else -> "System"
+                    }, Ui.Btn.SECONDARY, 42) {
+                        val choices = if (prefs.customFontPath.isNullOrBlank()) {
+                            arrayOf("System", "Rounded", "Serif", "Monospace", "Condensed")
+                        } else {
+                            arrayOf("System", "Rounded", "Serif", "Monospace", "Condensed", "Imported font")
+                        }
+                        val keys = if (prefs.customFontPath.isNullOrBlank()) {
+                            arrayOf("system", "rounded", "serif", "mono", "condensed")
+                        } else {
+                            arrayOf("system", "rounded", "serif", "mono", "condensed", "custom")
+                        }
                         android.app.AlertDialog.Builder(host, host.dialogTheme)
                             .setTitle("Choose font style")
                             .setItems(choices) { _, which -> host.chooseFontStyle(keys[which]) }
+                            .setNegativeButton("Cancel", null)
                             .show()
                     },
-                    ui.button(if (prefs.customFontPath.isNullOrBlank()) "Import custom font" else "Replace imported font", Ui.Btn.SECONDARY, 42) {
+                    ui.button(if (prefs.customFontPath.isNullOrBlank()) "Import TTF / OTF font" else "Replace imported font", Ui.Btn.SECONDARY, 42) {
                         host.pickCustomFont()
                     },
+                    ui.button("Reset typography to System defaults", Ui.Btn.SECONDARY, 42) {
+                        host.resetTypography()
+                    },
+                    ui.text("Aa Bb 123 · Map search preview", 18f, Palette.TEXT, Ui.Weight.MEDIUM),
+                    fontSlider("Font size", prefs.fontSizeScale, 0.75f, 1.5f, "×") { prefs.fontSizeScale = it },
+                    fontSlider("Font opacity", prefs.fontOpacity, 0.35f, 1f, "%") { prefs.fontOpacity = it },
+                    fontSlider("Line spacing", prefs.fontLineSpacing, 0.9f, 1.6f, "×") { prefs.fontLineSpacing = it },
+                    fontSlider("Letter spacing", prefs.fontLetterSpacing, -0.05f, 0.2f, "em") { prefs.fontLetterSpacing = it },
                     ui.text("Text colour", 13f, Palette.TEXT, Ui.Weight.MEDIUM),
                     ui.button(if (prefs.customThemeLightText) "Light text" else "Dark text", Ui.Btn.SECONDARY, 42) { host.setCustomThemeTextLight(!prefs.customThemeLightText) },
                     ui.text("Fuel and warning colours stay consistent across themes.", 12f, Palette.MUTED),
