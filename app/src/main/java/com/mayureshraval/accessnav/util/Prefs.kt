@@ -423,6 +423,20 @@ class Prefs(context: Context) {
         get() = sp.getString("custom_font_path", null)
         set(v) = sp.edit().putString("custom_font_path", v).apply()
 
+    /** Global typography controls. Size is a multiplier; spacing values are Android text units. */
+    var fontSizeScale: Float
+        get() = sp.getFloat("font_size_scale", 1f).coerceIn(0.75f, 1.5f)
+        set(v) = sp.edit().putFloat("font_size_scale", v.coerceIn(0.75f, 1.5f)).apply()
+    var fontOpacity: Float
+        get() = sp.getFloat("font_opacity", 1f).coerceIn(0.35f, 1f)
+        set(v) = sp.edit().putFloat("font_opacity", v.coerceIn(0.35f, 1f)).apply()
+    var fontLineSpacing: Float
+        get() = sp.getFloat("font_line_spacing", 1.15f).coerceIn(0.9f, 1.6f)
+        set(v) = sp.edit().putFloat("font_line_spacing", v.coerceIn(0.9f, 1.6f)).apply()
+    var fontLetterSpacing: Float
+        get() = sp.getFloat("font_letter_spacing", 0f).coerceIn(-0.05f, 0.2f)
+        set(v) = sp.edit().putFloat("font_letter_spacing", v.coerceIn(-0.05f, 0.2f)).apply()
+
     /** Look for a new release when the app opens, at most once a day. */
     var checkUpdatesOnLaunch: Boolean
         get() = sp.getBoolean(K_UPDATE_AUTO, true)
