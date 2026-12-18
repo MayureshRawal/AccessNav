@@ -114,12 +114,12 @@ object LaunchExperience {
 
         var finished = false
         val handler = Handler(Looper.getMainLooper())
-        lateinit var animator: ValueAnimator
+        var animator: ValueAnimator? = null
         fun finish() {
             if (finished) return
             finished = true
             handler.removeCallbacksAndMessages(null)
-            if (::animator.isInitialized) animator.cancel()
+            animator?.cancel()
             (overlay.parent as? ViewGroup)?.removeView(overlay)
         }
         button.setOnClickListener { finish() }
@@ -136,8 +136,8 @@ object LaunchExperience {
         }
         button.addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
             val params = fill.layoutParams as FrameLayout.LayoutParams
-            if (params.width == 0 && animator.isRunning) {
-                params.width = ((right - left) * (animator.animatedFraction)).toInt()
+            if (params.width == 0 && animator?.isRunning == true) {
+                params.width = ((right - left) * (animator?.animatedFraction ?: 0f)).toInt()
                 fill.layoutParams = params
             }
         }
@@ -146,7 +146,7 @@ object LaunchExperience {
             override fun onViewAttachedToWindow(v: View) = Unit
             override fun onViewDetachedFromWindow(v: View) {
                 handler.removeCallbacksAndMessages(null)
-                if (::animator.isInitialized) animator.cancel()
+                animator?.cancel()
             }
         })
     }
