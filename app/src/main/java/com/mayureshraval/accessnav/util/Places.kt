@@ -61,18 +61,34 @@ object Places {
     @Suppress("DEPRECATION") // The callback form needs Android 13.
     fun name(ctx: Context, lat: Double, lng: Double): String? = try {
         if (!Geocoder.isPresent()) null
-        else Geocoder(ctx, Locale.getDefault()).getFromLocation(lat, lng, 1)?.firstOrNull()?.let { a ->
-            val street = a.thoroughfare?.takeIf { it.isNotBlank() }
-            val area = a.subLocality?.takeIf { it.isNotBlank() } ?: a.locality?.takeIf { it.isNotBlank() }
-            when {
-                street != null && area != null && !street.contains(area, ignoreCase = true) &&
-                    !area.contains(street, ignoreCase = true) -> "$street, $area"
-                street != null -> street
-                area != null -> area
-                else -> a.featureName?.takeIf { it.isNotBlank() && !it.matches(Regex("^[0-9]+.*")) }
-                    ?: a.subAdminArea
+        else Geocoder(ctx, Locale.getDefault()).getFromLocation(lat, lng, 6)
+            ?.asSequence()
+            ?.mapNotNull { a ->
+                val feature = a.featureName?.trim()?.takeIf {
+                    it.isNotBlank() && !it.matches(Regex("^[0-9]+(?:[-/].*)?$")) &&
+                        !it.equals(a.locality, true) && !it.equals(a.subAdminArea, true)
+                }
+                val premises = a.premises?.trim()?.takeIf { it.isNotBlank() }
+                val street = a.thoroughfare?.trim()?.takeIf { it.isNotBlank() }
+                val area = a.subLocality?.trim()?.takeIf { it.isNotBlank() }
+                    ?: a.neighborhood?.trim()?.takeIf { it.isNotBlank() }
+                val locality = a.locality?.trim()?.takeIf { it.isNotBlank() }
+                val landmark = premises ?: feature
+                when {
+                    landmark != null && street != null && !landmark.contains(street, true) ->
+                        "$landmark, $street"
+                    landmark != null && area != null && !landmark.contains(area, true) ->
+                        "$landmark, $area"
+                    landmark != null -> landmark
+                    street != null && area != null && !street.contains(area, true) &&
+                        !area.contains(street, true) -> "$street, $area"
+                    street != null -> street
+                    area != null -> area
+                    locality != null -> locality
+                    else -> a.subAdminArea?.takeIf { it.isNotBlank() }
+                }
             }
-        }
+            ?.firstOrNull()
     } catch (e: Exception) {
         AppLog.d("Places", "No place name: $e")
         null
