@@ -106,6 +106,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             ),
             ui.listCard(
                 menuRow(PAGE_APPEARANCE, R.drawable.ic_sec_palette, "Appearance"),
+                menuRow(PAGE_LAUNCH, R.drawable.ic_sec_palette, "Launch Screen Studio"),
                 connect,
                 *listOfNotNull(wakeRow).toTypedArray(),
                 menuRow(PAGE_BACKUP, R.drawable.ic_set_backup, "Backup & Restore"),
@@ -354,6 +355,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         PAGE_CALLS -> callsPage()
         PAGE_MESSAGES -> messagesPage()
         PAGE_APPEARANCE -> appearancePage()
+        PAGE_LAUNCH -> launchPage()
         PAGE_UPDATES -> updatesPage()
         PAGE_BACKUP -> backupPage()
         PAGE_CHECKLIST -> SetupChecklist.page(host) { onWakeTap() }
@@ -780,6 +782,139 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         )
     }
 
+    private fun launchPage(): SettingsPage {
+        fun editText(title: String, value: String, hint: String, save: (String) -> Unit) {
+            val field = android.widget.EditText(host).apply {
+                setText(value); this.hint = hint; setSingleLine(true); textSize = 16f
+                setTextColor(Palette.TEXT); setHintTextColor(Palette.MUTED)
+                setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12))
+                background = ui.rounded(Palette.INSET, 12, Palette.BORDER)
+            }
+            android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle(title).setView(field)
+                .setPositiveButton("Apply") { _, _ -> save(field.text.toString()); host.showSettingsPage(PAGE_LAUNCH) }
+                .setNegativeButton("Cancel", null).show()
+        }
+        fun editorDialog() {
+            val canvas = LaunchCanvasEditor(host, prefs)
+            val panel = LinearLayout(host).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8))
+                setBackgroundColor(Palette.BG)
+            }
+            val tabs = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            fun tab(label: String, element: LaunchCanvasEditor.Element) {
+                val b = android.widget.Button(host).apply {
+                    text = label; isAllCaps = false; textSize = 12f
+                    setOnClickListener { canvas.selected = element }
+                }
+                tabs.addView(b, LinearLayout.LayoutParams(0, ui.dp(44), 1f).apply { marginEnd = ui.dp(4) })
+            }
+            tab("Title", LaunchCanvasEditor.Element.TITLE)
+            tab("Subtitle", LaunchCanvasEditor.Element.SUBTITLE)
+            tab("Button", LaunchCanvasEditor.Element.BUTTON)
+            panel.addView(tabs)
+            panel.addView(canvas, LinearLayout.LayoutParams(-1, ui.dp(390)).apply { topMargin = ui.dp(8); bottomMargin = ui.dp(8) })
+            val controls = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            fun action(label: String, click: () -> Unit) {
+                val b = android.widget.Button(host).apply { text = label; isAllCaps = false; textSize = 11f; setOnClickListener { click() } }
+                controls.addView(b, LinearLayout.LayoutParams(0, ui.dp(44), 1f).apply { marginEnd = ui.dp(3) })
+            }
+            action("Edit text") {
+                when (canvas.selected) {
+                    LaunchCanvasEditor.Element.TITLE -> editText("Main title", prefs.launchTitle, "Blank hides title") { prefs.launchTitle = it; canvas.invalidate() }
+                    LaunchCanvasEditor.Element.SUBTITLE -> editText("Subtitle", prefs.launchSubtitle, "Blank hides subtitle") { prefs.launchSubtitle = it; canvas.invalidate() }
+                    LaunchCanvasEditor.Element.BUTTON -> editText("Button label", prefs.launchButtonText, "Button text") { prefs.launchButtonText = it; canvas.invalidate() }
+                }
+            }
+            action("Font") {
+                android.app.AlertDialog.Builder(host, host.dialogTheme)
+                    .setTitle("Launch font").setItems(arrayOf("Use app font", "System", "Rounded", "Serif", "Monospace", "Condensed", "Import TTF / OTF")) { _, which ->
+                        val values = arrayOf("global", "system", "rounded", "serif", "mono", "condensed")
+                        if (which == 6) { host.pickLaunchCustomFont() }
+                        else { prefs.launchFont = values[which]; canvas.invalidate() }
+                    }.show()
+            }
+            action("Colour") {
+                val colors = intArrayOf(android.graphics.Color.WHITE, android.graphics.Color.BLACK, 0xFFFFD166.toInt(), 0xFF64C7FF.toInt(), 0xFFFF6B8A.toInt(), 0xFF8BE28B.toInt())
+                val labels = arrayOf("White", "Black", "Gold", "Sky blue", "Pink", "Mint")
+                android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle("Element colour").setItems(labels) { _, which ->
+                    if (canvas.selected == LaunchCanvasEditor.Element.BUTTON) prefs.launchButtonTextColor = colors[which]
+                    else prefs.launchTextColor = colors[which]
+                    canvas.invalidate()
+                }.show()
+            }
+            panel.addView(controls)
+            val buttonControls = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            fun buttonAction(label: String, click: () -> Unit) {
+                val b = android.widget.Button(host).apply { text = label; isAllCaps = false; textSize = 10f; setOnClickListener { click() } }
+                buttonControls.addView(b, LinearLayout.LayoutParams(0, ui.dp(42), 1f).apply { marginEnd = ui.dp(3) })
+            }
+            buttonAction("Button style") {
+                val choices = arrayOf("Glass dark", "Accent", "White", "Black", "Outline on", "Outline off")
+                android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle("Button appearance").setItems(choices) { _, which ->
+                    when (which) {
+                        0 -> prefs.launchButtonColor = 0xCC171D1A.toInt()
+                        1 -> prefs.launchButtonColor = Palette.ACCENT
+                        2 -> prefs.launchButtonColor = android.graphics.Color.WHITE
+                        3 -> prefs.launchButtonColor = android.graphics.Color.BLACK
+                        4 -> prefs.launchButtonOutline = true
+                        5 -> prefs.launchButtonOutline = false
+                    }
+                    canvas.invalidate()
+                }.show()
+            }
+            buttonAction("Button size") {
+                val seek = android.widget.SeekBar(host).apply { max = 74; progress = (prefs.launchButtonHeight-36f).toInt() }
+                android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle("Button height").setView(seek)
+                    .setPositiveButton("Apply") { _, _ -> prefs.launchButtonHeight = 36f+seek.progress; canvas.invalidate() }.show()
+            }
+            buttonAction("Animation") {
+                val labels = arrayOf("Fade", "Pulse", "Slide up", "Slide down", "None")
+                val keys = arrayOf("fade", "pulse", "slide_up", "slide_down", "none")
+                android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle("Launch animation")
+                    .setItems(labels) { _, which -> prefs.launchAnimation = keys[which] }.show()
+            }
+            panel.addView(buttonControls)
+            val hint = ui.text("Drag the selected item to move it. Pinch with two fingers to resize. Your layout is saved as you edit.", 12f, Palette.MUTED)
+            panel.addView(hint)
+            val dialog = android.app.AlertDialog.Builder(host, host.dialogTheme)
+                .setTitle("Launch Screen Canvas")
+                .setView(panel)
+                .setPositiveButton("Save design", null)
+                .setNegativeButton("Close", null)
+                .create()
+            dialog.setOnShowListener {
+                dialog.window?.setLayout((host.resources.displayMetrics.widthPixels * .96f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+            dialog.show()
+        }
+        return SettingsPage(host, "Launch Screen Studio", listOf(
+            ui.card(
+                ui.text("Design your launch screen visually", 17f, Palette.TEXT, Ui.Weight.BOLD),
+                ui.text("Move every element freely, pinch to resize, import fonts and style the launch button. Your design is saved automatically and used at the next launch.", 12f, Palette.MUTED),
+                ui.button("Open visual canvas editor", Ui.Btn.PRIMARY, 48) { editorDialog() },
+                ui.button(if (prefs.customThemeImage.isNullOrBlank()) "Choose background image" else "Change background image", Ui.Btn.SECONDARY, 44) { host.pickCustomThemeImage() },
+                ui.button("Edit title", Ui.Btn.SECONDARY, 42) { editText("Main title", prefs.launchTitle, "Blank hides title") { prefs.launchTitle = it } },
+                ui.button("Edit subtitle", Ui.Btn.SECONDARY, 42) { editText("Subtitle", prefs.launchSubtitle, "Blank hides subtitle") { prefs.launchSubtitle = it } },
+                ui.button("Edit button label", Ui.Btn.SECONDARY, 42) { editText("Button label", prefs.launchButtonText, "Let's ride") { prefs.launchButtonText = it } },
+                ui.button("Reset launch screen design", Ui.Btn.SECONDARY, 42) {
+                    prefs.launchTitle = "SuperAccess"; prefs.launchSubtitle = "by Mayuresh"
+                    prefs.launchButtonText = "LET'S RIDE   ›"
+                    prefs.launchTitleX = .5f; prefs.launchTitleY = .12f; prefs.launchTitleScale = 1f
+                    prefs.launchSubtitleX = .5f; prefs.launchSubtitleY = .22f; prefs.launchSubtitleScale = 1f
+                    prefs.launchButtonX = .5f; prefs.launchButtonY = .86f; prefs.launchButtonScale = 1f
+                    prefs.launchTextColor = android.graphics.Color.WHITE
+                    prefs.launchButtonColor = 0xCC171D1A.toInt()
+                    prefs.launchButtonTextColor = android.graphics.Color.WHITE
+                    prefs.launchButtonHeight = 60f; prefs.launchButtonRadius = 40f; prefs.launchButtonOutline = true
+                    prefs.launchFont = "global"; prefs.launchAnimation = "pulse"
+                    host.showSettingsPage(PAGE_LAUNCH)
+                },
+                gapDp = 12,
+            ),
+        ))
+    }
+
     private fun appearancePage(): SettingsPage {
         data class ThemeOpt(val id: Int, val label: String, val bg: Int, val card: Int, val dot: Int)
         val options = listOf(
@@ -837,6 +972,64 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             }
             themeGrid.addView(row)
         }
+        fun roleButton(label: String, role: String, selected: Int): View {
+            val swatches = prefs.customThemeColors.orEmpty().split(",")
+                .mapNotNull { it.toLongOrNull(16)?.toInt() }.take(6)
+            val choices = swatches.ifEmpty { listOf(Palette.ACCENT, Palette.ACCENT_MID, Palette.ACCENT_END) }
+            val shown = if (selected == 0) "Auto" else String.format(java.util.Locale.US, "#%06X", selected and 0xFFFFFF)
+            return ui.button("$label · $shown", Ui.Btn.SECONDARY, 42) {
+                val labels = choices.map { String.format(java.util.Locale.US, "#%06X", it and 0xFFFFFF) }.toTypedArray()
+                android.app.AlertDialog.Builder(host, host.dialogTheme)
+                    .setTitle("Choose $label colour")
+                    .setItems(labels) { _, which -> host.setCustomThemeColorRole(role, choices[which]) }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }
+        fun fontSlider(
+            label: String,
+            initial: Float,
+            minimum: Float,
+            maximum: Float,
+            suffix: String,
+            save: (Float) -> Unit,
+        ): View {
+            val valueText = ui.text("", 12f, Palette.ACCENT_SOFT, Ui.Weight.MEDIUM)
+            fun display(value: Float): String = when (suffix) {
+                "%" -> "${(value * 100).toInt()}%"
+                "em" -> String.format(java.util.Locale.US, "%.2f em", value)
+                else -> String.format(java.util.Locale.US, "%.2f%s", value, suffix)
+            }
+            valueText.text = display(initial)
+            val seek = android.widget.SeekBar(ui.ctx).apply {
+                max = 100
+                progress = (((initial - minimum) / (maximum - minimum)) * 100f).toInt().coerceIn(0, 100)
+                setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                    override fun onStartTrackingTouch(seekBar: android.widget.SeekBar?) = Unit
+                    override fun onProgressChanged(seekBar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                        if (!fromUser) return
+                        val value = minimum + (maximum - minimum) * progress / 100f
+                        save(value)
+                        valueText.text = display(value)
+                    }
+                    override fun onStopTrackingTouch(seekBar: android.widget.SeekBar?) {
+                        ui.refreshTypography()
+                    }
+                })
+            }
+            return LinearLayout(ui.ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(LinearLayout(ui.ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(ui.text(label, 13f, Palette.TEXT, Ui.Weight.MEDIUM),
+                        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    addView(valueText)
+                })
+                addView(seek, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            }
+        }
+
         return SettingsPage(
             host, "Appearance",
             listOf(
@@ -878,8 +1071,52 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                             }
                         }
                     } else ui.text("No custom image selected yet.", 12f, Palette.MUTED),
-                    ui.text("Text colour", 13f, Palette.TEXT, Ui.Weight.MEDIUM),
-                    ui.button(if (prefs.customThemeLightText) "Light text" else "Dark text", Ui.Btn.SECONDARY, 42) { host.setCustomThemeTextLight(!prefs.customThemeLightText) },
+                    ui.text("Colour roles", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
+                    ui.text("Set the background, secondary accent and highlight independently using colours detected in your image.", 12f, Palette.MUTED),
+                    *listOf(
+                        roleButton("Background", "background", prefs.customThemeBackground),
+                        roleButton("Secondary accent", "secondary", prefs.customThemeSecondary),
+                        roleButton("Highlight", "highlight", prefs.customThemeHighlight),
+                    ).toTypedArray(),
+                    ui.text("Typography", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
+                    ui.text("Control the typeface and how every screen reads. Imported fonts stay on this phone.", 12f, Palette.MUTED),
+                    ui.button("Font style · " + when (prefs.fontStyle) {
+                        "custom" -> "Imported"
+                        "rounded" -> "Rounded"
+                        "serif" -> "Serif"
+                        "mono" -> "Monospace"
+                        "condensed" -> "Condensed"
+                        else -> "System"
+                    }, Ui.Btn.SECONDARY, 42) {
+                        val choices = if (prefs.customFontPath.isNullOrBlank()) {
+                            arrayOf("System", "Rounded", "Serif", "Monospace", "Condensed")
+                        } else {
+                            arrayOf("System", "Rounded", "Serif", "Monospace", "Condensed", "Imported font")
+                        }
+                        val keys = if (prefs.customFontPath.isNullOrBlank()) {
+                            arrayOf("system", "rounded", "serif", "mono", "condensed")
+                        } else {
+                            arrayOf("system", "rounded", "serif", "mono", "condensed", "custom")
+                        }
+                        android.app.AlertDialog.Builder(host, host.dialogTheme)
+                            .setTitle("Choose font style")
+                            .setItems(choices) { _, which -> host.chooseFontStyle(keys[which]) }
+                            .setNegativeButton("Cancel", null)
+                            .show()
+                    },
+                    ui.button(if (prefs.customFontPath.isNullOrBlank()) "Import TTF / OTF font" else "Replace imported font", Ui.Btn.SECONDARY, 42) {
+                        host.pickCustomFont()
+                    },
+                    ui.button("Reset typography to System defaults", Ui.Btn.SECONDARY, 42) {
+                        host.resetTypography()
+                    },
+                    ui.text("Aa Bb 123 · Map search preview", 18f, Palette.TEXT, Ui.Weight.MEDIUM),
+                    fontSlider("Font size", prefs.fontSizeScale, 0.75f, 1.5f, "×") { prefs.fontSizeScale = it },
+                    fontSlider("Font opacity", prefs.fontOpacity, 0.35f, 1f, "%") { prefs.fontOpacity = it },
+                    fontSlider("Line spacing", prefs.fontLineSpacing, 0.9f, 1.6f, "×") { prefs.fontLineSpacing = it },
+                    fontSlider("Letter spacing", prefs.fontLetterSpacing, -0.05f, 0.2f, "em") { prefs.fontLetterSpacing = it },
+                    ui.text("Smart text contrast · Automatic", 13f, Palette.TEXT, Ui.Weight.MEDIUM),
+                    ui.text("Text switches between light and dark automatically using the selected background's brightness. No manual adjustment needed.", 12f, Palette.MUTED),
                     ui.text("Fuel and warning colours stay consistent across themes.", 12f, Palette.MUTED),
                     gapDp = 14,
                 ),
@@ -1047,6 +1284,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         const val PAGE_CALLS = SettingsKeys.CALLS
         const val PAGE_MESSAGES = SettingsKeys.MESSAGES
         const val PAGE_APPEARANCE = SettingsKeys.APPEARANCE
+        const val PAGE_LAUNCH = "launch_screen"
         const val PAGE_UPDATES = SettingsKeys.UPDATES
         const val PAGE_BACKUP = SettingsKeys.BACKUP
         const val PAGE_TROUBLESHOOTING = SettingsKeys.TROUBLESHOOTING

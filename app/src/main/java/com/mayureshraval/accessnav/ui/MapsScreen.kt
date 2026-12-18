@@ -36,6 +36,8 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
+import android.view.animation.RotateAnimation
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.ConsoleMessage
@@ -52,6 +54,7 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.mayureshraval.accessnav.fuel.E20PriceLookup
 import com.mayureshraval.accessnav.fuel.FuelBook
 import com.mayureshraval.accessnav.fuel.FuelStationFinder
 import com.mayureshraval.accessnav.fuel.FuelStore
@@ -186,6 +189,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var activeFuelRiskNote: String? = null
     private var fuelRiskWarnedKey: String? = null
     private var fuelCheckGen = 0
+    private var e20Price: E20PriceLookup.Price? = null
+    private var e20PriceFetchAtMs = 0L
+    private var e20PriceLoading = false
 
     private var navActive = false
     private var externalNavSnap: NavSnapshot? = null
@@ -371,6 +377,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         refreshMinimal()
         refresh3dHud()
     }
+    private val parkingListener: () -> Unit = {
+        if (screenVisible) {
+            refreshMinimal()
+            refresh3dHud()
+        }
+    }
 
     // Containers
     private val rootContainer = FrameLayout(ui.ctx)
@@ -429,7 +441,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val minFuelRiskText: TextView
     private val minFuelCard: LinearLayout
     private val minFuelSummaryText: TextView
-    private val minFuelBarsRow: LinearLayout
+    private val minFuelBarsRow: android.widget.ProgressBar
 
     // 3D API Map HUD widgets
     private val navTopWrap: LinearLayout
@@ -446,7 +458,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val fuelPlanText: TextView
     private val fuelEstimateToggleBtn: TextView
     private var fuelEstimateVisible: Boolean = true
-    private val fuelGaugeView: RouteFuelGaugeView
+    private val fuelGaugeView: android.widget.ProgressBar
     private val navTurnRing = TurnRingView(ui.ctx)
     private val navStatusBadge: TextView
     private val navDistText: TextView
@@ -654,13 +666,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             addView(minFuelRiskText)
         }
         minFuelSummaryText = ui.text("", 12f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM)
-        minFuelBarsRow = LinearLayout(ui.ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val minFuelBarsScroll = HorizontalScrollView(ui.ctx).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(minFuelBarsRow)
+        minFuelBarsRow = android.widget.ProgressBar(ui.ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 5
+            progress = 0
+            progressTintList = android.content.res.ColorStateList.valueOf(Palette.ACCENT)
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Palette.BORDER)
+            minHeight = ui.dp(8)
+            maxHeight = ui.dp(8)
         }
         minFuelCard = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -668,8 +680,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8))
             visibility = View.GONE
             addView(minFuelSummaryText)
-            addView(minFuelBarsScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = ui.dp(6)
+            addView(minFuelBarsRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(8)).apply {
+                topMargin = ui.dp(8)
+            })
+            addView(ui.text("Set / edit petrol rate", 11f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
+                setPadding(0, ui.dp(7), 0, 0)
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { showManualE20RateDialog() }
             })
         }
 
@@ -698,7 +716,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             hint = if (hasApiKey) "Search destination (Places + ETA)" else "Search place (0 API · Geocoder)"
             setHintTextColor(Palette.MUTED)
             setTextColor(Palette.TEXT)
-            textSize = 14f
+            ui.applyTypography(this, 14f)
             isSingleLine = true
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             background = null
@@ -1000,7 +1018,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             hint = "Search destination or drop pin"
             setHintTextColor(Palette.MUTED)
             setTextColor(Palette.TEXT)
-            textSize = 15f
+            ui.applyTypography(this, 15f)
             isSingleLine = true
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             background = null
@@ -1554,7 +1572,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 pushFuelMarkersToJs()
             }
         }
-        fuelGaugeView = RouteFuelGaugeView(ui.ctx, ui::dp)
+        fuelGaugeView = android.widget.ProgressBar(ui.ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 5
+            progressTintList = android.content.res.ColorStateList.valueOf(Palette.ACCENT)
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Palette.BORDER)
+            minHeight = ui.dp(8)
+            maxHeight = ui.dp(8)
+        }
         fuelSummaryBox = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
             background = ui.rounded(Palette.INSET, 12, Palette.BORDER)
@@ -1566,8 +1590,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 addView(fuelPlanText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 addView(fuelEstimateToggleBtn)
             })
-            addView(fuelGaugeView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = ui.dp(4)
+            addView(fuelGaugeView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(8)).apply {
+                topMargin = ui.dp(8)
+            })
+            addView(ui.text("Set / edit petrol rate", 11f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
+                setPadding(0, ui.dp(7), 0, 0)
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { showManualE20RateDialog() }
             })
         }
 
@@ -1706,6 +1736,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         NavRepository.addExternalListener(externalNavListener)
         DashService.addStateListener(dashListener)
         FuelStore.addListener(dashListener)
+        Parking.addListener(parkingListener)
+        Parking.retryName(host)
         MusicControl.startListening(host, musicStrip.listener)
         MusicControl.startListening(host, minMusicStrip.listener)
         MapsNavListener.refreshActive(host)
@@ -1746,6 +1778,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         NavRepository.removeExternalListener(externalNavListener)
         DashService.removeStateListener(dashListener)
         FuelStore.removeListener(dashListener)
+        Parking.removeListener(parkingListener)
         MusicControl.stopListening(musicStrip.listener)
         MusicControl.stopListening(minMusicStrip.listener)
         cancelGmapsDestPrompt()
@@ -2029,12 +2062,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                             val nextKey = rotateKeyAndNotify(loadedWithKey.ifEmpty { apiKey }, "Server HTTP 429 (Maps JS OverQuota)")
                             if (nextKey != null) return true
                         }
-                        val authFailure = listOf("BillingNotEnabledMapError", "RefererNotAllowedMapError", "InvalidKeyMapError", "MissingKeyMapError", "ExpiredKeyMapError", "ApiNotActivatedMapError", "ApiTargetBlockedMapError", "ApiProjectMapError").any { text.contains(it) }
+                        val legacyPlacesFailure = text.contains("LegacyApiNotActivatedMapError")
+                        val authFailure = legacyPlacesFailure || listOf("BillingNotEnabledMapError", "RefererNotAllowedMapError", "InvalidKeyMapError", "MissingKeyMapError", "ExpiredKeyMapError", "ApiNotActivatedMapError", "ApiTargetBlockedMapError", "ApiProjectMapError").any { text.contains(it) }
                         if (authFailure) {
                             val friendly = parseGoogleMapsConsoleError(text)
                             host.runOnUiThread {
-                                mapAuthError = true
-                                routeStatusNote = "Maps JavaScript API: $friendly"
+                                mapAuthError = !legacyPlacesFailure
+                                routeStatusNote = if (legacyPlacesFailure) "Places search warning" else "3D map setup issue"
+                                showMapIssueDialog(friendly, critical = !legacyPlacesFailure)
                                 refresh3dHud()
                             }
                         } else {
@@ -2198,7 +2233,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             host.runOnUiThread {
                 if (authFailure) {
                     mapAuthError = true
-                    routeStatusNote = "Maps JavaScript API: ${parseGoogleMapsConsoleError(msg)}"
+                    routeStatusNote = "3D map setup issue"
+                    showMapIssueDialog(parseGoogleMapsConsoleError(msg), critical = true)
                     refresh3dHud()
                 } else {
                     AppLog.d("Maps", "Map warning (not an API-key rejection): ${msg.take(180)}")
@@ -2588,12 +2624,23 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val tMode = prefs.travelMode
         val modeBadge = "${travelModeIcon(tMode)} ${travelModeBadge(tMode)}"
         minListenerBanner.visibility = if (host.hasListenerAccess()) View.GONE else View.VISIBLE
-        val parkedOrigin = Parking.get(host)?.place
+        val parkedInfo = Parking.get(host)
+        val parkedOrigin = parkedInfo?.place
+        val resolvingParkedName = parkedInfo != null && parkedOrigin.isNullOrBlank()
+        minOriginLabel.clearAnimation()
         minOriginLabel.text = when {
             !hasLocationPermission() -> "🔵 Your location · Tap to allow GPS"
             currentPos != null && !parkedOrigin.isNullOrBlank() -> "🔵 Your location · Near $parkedOrigin"
+            resolvingParkedName -> "↻ Finding parked building name…"
             currentPos != null -> "🔵 Your location · ${String.format(Locale.US, "%.4f, %.4f", currentPos!!.latitude, currentPos!!.longitude)}"
             else -> "🔵 Your location · Tap to locate GPS"
+        }
+        if (resolvingParkedName) {
+            minOriginLabel.startAnimation(RotateAnimation(0f, 360f, android.view.animation.Animation.RELATIVE_TO_SELF, 0.5f, android.view.animation.Animation.RELATIVE_TO_SELF, 0.5f).apply {
+                duration = 1100L
+                repeatCount = android.view.animation.Animation.INFINITE
+                interpolator = LinearInterpolator()
+            })
         }
         minSearchInput.hint = if (hasApiKey) "Search destination (Places + ETA)" else "Search place (0 API · Geocoder)"
 
@@ -2945,6 +2992,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (externalReroutePending && externalNavSnap != null && isGps && acc <= 25f) {
             maybeAutoRerouteSyncedRoute(externalNavSnap!!, distanceIncreased = false, freshGpsFix = true)
         }
+        if (destPos != null || activeFuelPlan != null) refreshE20PriceIfNeeded()
     }
 
     private fun togglePinDropMode() {
@@ -3941,7 +3989,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             val distM = cur?.let { distanceMeters(it, parkedPt).toInt() }
             out += SearchSuggestion(
                 title = "🅿️ ${parked.place ?: "Parked Access 125"}",
-                subtitle = "Last parked location",
+                subtitle = if (parked.place.isNullOrBlank()) "↻ Resolving nearby building name…" else "Last parked location",
                 placeId = null,
                 point = parkedPt,
                 distanceMeters = distM,
@@ -5327,6 +5375,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         if (guidance.arrived || arrivedParked) {
             parkedNearDestSinceMs = 0L
+            // A confirmed destination arrival is the best available parking landmark. Save it
+            // immediately so the parked card says the actual building, not only the locality.
+            dest?.let { Parking.recordArrival(host, it.latitude, it.longitude, label) }
             routeStatusNote = "Arrived at $label"
             host.toast("Arrived at $label")
             navActive = false
@@ -5492,10 +5543,21 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         previewRouteIndex = idx
     }
 
+    private fun currentE20Rate(): Double? =
+        prefs.manualE20Price.takeIf { it > 0f }?.toDouble() ?: e20Price?.rupeesPerLitre
+
     private fun computeRouteTiers(): List<RouteTrafficLogic.RouteTier> {
         if (routeOptions.isEmpty()) return emptyList()
-        val costs = routeOptions.map { r ->
-            RouteFuelPredictor.estimateE20Cost(r.distanceMeters, r.durationSeconds, r.trafficIntervals, r.points.size).expectedCostInr
+        val rate = currentE20Rate()
+        val costs = if (rate == null) {
+            routeOptions.map { 0.0 }
+        } else {
+            routeOptions.map { r ->
+                RouteFuelPredictor.estimateE20Cost(
+                    r.distanceMeters, r.durationSeconds, r.trafficIntervals, r.points.size,
+                    rate,
+                ).expectedCostInr
+            }
         }
         val durs = routeOptions.map { it.durationSeconds }
         val dists = routeOptions.map { it.distanceMeters }
@@ -6223,6 +6285,28 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
     }
 
+    private var lastMapIssueDialogKey: String? = null
+
+    private fun showMapIssueDialog(details: String, critical: Boolean) {
+        val key = "${critical}:$details"
+        if (lastMapIssueDialogKey == key) return
+        lastMapIssueDialogKey = key
+        val message = if (critical) {
+            "CRITICAL FOR 3D MAP\n$details\n\nThis stops the in-app 3D map from loading. Your saved routes, Minimal HUD and opening Google Maps can still work. Fix the Google Maps JavaScript API key/billing/API enablement to restore 3D."
+        } else {
+            "WARNING · CAN USUALLY BE IGNORED\n$details\n\nIf the map and route are working normally, you can ignore this message."
+        }
+        val builder = AlertDialog.Builder(host, host.dialogTheme)
+            .setTitle(if (critical) "Map needs attention" else "Map warning")
+            .setMessage(message)
+            .setNegativeButton("Ignore for now", null)
+        if (critical) {
+            builder.setPositiveButton("Edit API key") { _, _ -> askApiKeyDialog() }
+                .setNeutralButton("Use Minimal HUD") { _, _ -> switchToMinimal() }
+        }
+        builder.show()
+    }
+
     private fun refresh3dHud() {
         val liveSpeed = DashService.liveBike?.speedKmh ?: currentSpeedKmh
         speedChip.text = "$liveSpeed km/h"
@@ -6362,16 +6446,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             applyDestPhotos(emptyList())
             etaTitle.setTextColor(Palette.TEXT)
             etaTitle.textSize = 16f
-            etaTitle.text = if (mapAuthError) "Maps JavaScript API Warning" else (note ?: Parking.get(host)?.place?.let { "Near $it" } ?: "Ready (${travelModeShortLabel(tMode)})")
+            etaTitle.text = if (mapAuthError) "3D map needs attention" else (note ?: Parking.get(host)?.place?.let { "Near $it" } ?: "Ready (${travelModeShortLabel(tMode)})")
             peekSubText.text = if (mapAuthError) {
-                "Map renderer reports a key issue; Places search or Routes may still work."
+                "See the map alert for details. Minimal HUD is still available."
             } else if (sheetExpanded) {
                 "Search destination, tap map, or drop 📍 Pin"
             } else {
                 "Tap any place on map or search"
             }
             metaText.text = if (mapAuthError) {
-                note ?: "Only the Maps JavaScript renderer reported a key issue. Check its API restrictions separately from Places and Routes."
+                "3D map issue · Tap Edit Key or switch to Minimal HUD. Other navigation options may still work."
             } else {
                 currentPos?.let {
                     "GPS ${String.format(Locale.US, "%.4f, %.4f", it.latitude, it.longitude)} · Search or tap map"
@@ -6396,9 +6480,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (navActive && secs != null && dist != null) {
             val mins = (secs / 60).coerceAtLeast(1)
             val etaClock = LocalTime.now().plusSeconds(secs.toLong()).format(clockFmt)
-            val costTag = if (tMode == Prefs.TRAVEL_WALK) null else {
-                val est = RouteFuelPredictor.estimateE20Cost(dist, secs, activeTrafficIntervals, activeRoutePoints.size)
-                RouteFuelPredictor.formatCostRupees(est.expectedCostInr)
+            val rate = currentE20Rate()
+            val costTag = if (tMode == Prefs.TRAVEL_WALK || rate == null) null else {
+                val est = RouteFuelPredictor.estimateE20Cost(
+                    dist, secs, activeTrafficIntervals, activeRoutePoints.size,
+                    rate,
+                )
+                "Fuel ~" + RouteFuelPredictor.formatCostRupees(est.expectedCostInr)
             }
             etaTitle.text = "$mins min"
             etaTitle.setTextColor(0xFF4ADE80.toInt())
@@ -6654,6 +6742,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             pushFuelMarkersToJs()
             return
         }
+        refreshE20PriceIfNeeded()
         val fuelState = FuelStore.state(host)
         val spec = FuelStore.spec(host) ?: com.mayureshraval.accessnav.fuel.FuelSpec(5.3, 1.0, 50.0)
         val mileage = FuelStore.mileage(host)
@@ -6750,8 +6839,76 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
     }
 
+    private fun showManualE20RateDialog() {
+        val priceInput = android.widget.EditText(host).apply {
+            hint = "e.g. 111.38"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setSingleLine(true)
+            setText(currentE20Rate()?.let { String.format(Locale.US, "%.2f", it) } ?: "")
+            setSelectAllOnFocus(true)
+        }
+        val cityInput = android.widget.EditText(host).apply {
+            hint = "City / locality"
+            setSingleLine(true)
+            setText(prefs.manualE20City.ifBlank { e20Price?.city.orEmpty() })
+        }
+        val form = LinearLayout(host).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(ui.dp(22), ui.dp(8), ui.dp(22), 0)
+            addView(ui.text("Enter the regular petrol pump price shown at your local E20 pump.", 13f, Palette.TEXT_SOFT))
+            addView(priceInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(52)).apply { topMargin = ui.dp(8) })
+            addView(cityInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(52)).apply { topMargin = ui.dp(6) })
+        }
+        android.app.AlertDialog.Builder(host, host.dialogTheme)
+            .setTitle("Petrol price · Manual")
+            .setView(form)
+            .setPositiveButton("Save rate") { _, _ ->
+                val value = priceInput.text.toString().trim().toFloatOrNull()
+                if (value == null || value !in 50f..250f) {
+                    host.toast("Enter a valid pump rate between ₹50 and ₹250 per litre")
+                    return@setPositiveButton
+                }
+                prefs.manualE20Price = value
+                prefs.manualE20City = cityInput.text.toString().trim().ifBlank { "Local pump" }
+                prefs.manualE20UpdatedAt = System.currentTimeMillis()
+                refreshFuelUi()
+                if (mode == Mode.API_3D) refresh3dHud()
+                host.toast("Manual petrol rate saved")
+            }
+            .setNeutralButton("Use automatic rate") { _, _ ->
+                prefs.manualE20Price = 0f
+                prefs.manualE20City = ""
+                prefs.manualE20UpdatedAt = 0L
+                refreshFuelUi()
+                refreshE20PriceIfNeeded()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun refreshE20PriceIfNeeded() {
+        val point = currentPos ?: Parking.get(host)?.let { GeoPoint(it.lat, it.lng) } ?: return
+        val now = System.currentTimeMillis()
+        val retryDelay = if (e20Price == null) 60_000L else 30 * 60 * 1000L
+        if (e20PriceLoading || now - e20PriceFetchAtMs < retryDelay) return
+        e20PriceLoading = true
+        e20PriceFetchAtMs = now
+        Thread {
+            val result = E20PriceLookup.fetch(host, point.latitude, point.longitude)
+            host.runOnUiThread {
+                e20Price = result
+                e20PriceLoading = false
+                refreshFuelUi()
+                if (mode == Mode.API_3D) refresh3dHud()
+                if (result == null && screenVisible) {
+                    uiHandler.postDelayed({ refreshE20PriceIfNeeded() }, 60_000L)
+                }
+            }
+        }.start()
+    }
+
     private fun refreshFuelUi() {
-        fuelEstimateToggleBtn.text = if (fuelEstimateVisible) "Fuel estimate: ON" else "Fuel estimate: OFF"
+        fuelEstimateToggleBtn.text = if (fuelEstimateVisible) "Fuel markers" else "Markers off"
         val risk = activeFuelRiskNote
         if (!risk.isNullOrBlank()) {
             fuelRiskText.text = risk
@@ -6766,78 +6923,61 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val plan = activeFuelPlan
         if (plan == null || prefs.travelMode == Prefs.TRAVEL_WALK || (destPos == null && (routeDistanceM ?: 0) <= 0)) {
             fuelSummaryBox.visibility = View.GONE
-            fuelGaugeView.setLevels(null, null)
+            fuelGaugeView.progress = 0
+            fuelGaugeView.visibility = View.GONE
             minFuelCard.visibility = View.GONE
-            minFuelBarsRow.removeAllViews()
+            minFuelBarsRow.progress = 0
+            minFuelBarsRow.visibility = View.GONE
             return
         }
 
+        val currentBars = plan.startBars
+        val liveBike = DashService.liveBike
+        val fuelState = FuelStore.state(host)
+        val odoKm = liveBike?.odoKm ?: fuelState.lastOdoKm ?: 0
+        val range = FuelStore.range(host, odoKm, currentBars)
+        val rate = currentE20Rate()
         val cost = RouteFuelPredictor.estimateE20Cost(
             distanceMeters = routeDistanceM ?: 0,
             durationSeconds = routeDurationSec ?: 0,
             trafficIntervals = activeTrafficIntervals,
             pointCount = activeRoutePoints.size,
+            rateInrPerLitre = rate ?: 0.0,
         )
-        val litresStr = String.format(Locale.US, "%.2f L", cost.expectedLitres)
-        val costLow = RouteFuelPredictor.formatCostRupees(cost.minCostInr)
-        val costHigh = RouteFuelPredictor.formatCostRupees(cost.maxCostInr)
-        val costMid = RouteFuelPredictor.formatCostRupees(cost.expectedCostInr)
-        val costBand = if (costLow == costHigh) costMid else "$costLow–$costHigh"
-        val startB = plan.startBars
-        val tankTag = if (startB != null) {
-            val endStr = when (val endB = plan.projectedEndBars) {
-                null -> ""
-                0 -> "→Res"
-                else -> "→$endB/5"
-            }
-            "Tank $startB/5$endStr · "
+        val rangeText = range?.let { "~${it.km} km left" } ?: "Range unavailable"
+        val fuelText = currentBars?.let { "Fuel ${it}/5" } ?: "Fuel level unavailable"
+        val costText = if (rate != null) {
+            "Trip ${RouteFuelPredictor.formatCostRupees(cost.minCostInr)}–${RouteFuelPredictor.formatCostRupees(cost.maxCostInr)}"
         } else {
-            ""
+            "Trip cost unavailable"
         }
-        fuelPlanText.text = "⛽ ${tankTag}E20 $costBand ($litresStr) · 47–55 km/L @ ₹111.90/L"
-        if (startB != null) {
+        val rateText = when {
+            prefs.manualE20Price > 0f ->
+                "Petrol ₹${RouteFuelPredictor.formatCostRupees(prefs.manualE20Price.toDouble())}/L · ${prefs.manualE20City.ifBlank { "Manual" }} · Manual"
+            e20Price != null ->
+                "Petrol ₹${RouteFuelPredictor.formatCostRupees(e20Price!!.rupeesPerLitre)}/L · ${e20Price!!.city} · ${e20Price!!.source}" +
+                    (e20Price!!.sourceDate?.let { date -> " · $date" } ?: "")
+            e20PriceLoading -> "Petrol rate loading…"
+            else -> "Petrol rate not found · Add manually"
+        }
+        val simpleSummary = "$fuelText · $rangeText\n$costText · $rateText"
+        fuelPlanText.text = simpleSummary
+        fuelPlanText.maxLines = 3
+        if (currentBars != null) {
             fuelGaugeView.visibility = View.VISIBLE
-            fuelGaugeView.setLevels(startB, plan.projectedEndBars)
+            fuelGaugeView.progress = currentBars.coerceIn(0, 5)
         } else {
-            fuelGaugeView.setLevels(null, null)
+            fuelGaugeView.progress = 0
             fuelGaugeView.visibility = View.GONE
         }
-        val finishMinStr = when (val endB = plan.projectedEndBars) {
-            null -> "Connect Access 125 for bar markers"
-            0 -> "Finish: 0▮ RESERVE!"
-            else -> "Finish: $endB▮"
-        }
-        minFuelSummaryText.text = "⛽ E20 $costBand ($litresStr) · $finishMinStr"
+        minFuelSummaryText.text = simpleSummary
+        minFuelSummaryText.maxLines = 3
+        minFuelBarsRow.progress = currentBars?.coerceIn(0, 5) ?: 0
+        minFuelBarsRow.visibility = if (currentBars != null) View.VISIBLE else View.GONE
         val isNavNow = (navActive && destPos != null) || (!navActive && externalNavSnap != null)
         fuelSummaryBox.visibility = if (!isNavNow || sheetExpanded) View.VISIBLE else View.GONE
         minFuelCard.visibility = View.VISIBLE
 
-        fun populateChips(container: LinearLayout) {
-            container.removeAllViews()
-            fun addChip(text: String, barLevel: Int, idx: Int) {
-                val cInt = RouteFuelPredictor.colorIntForBars(barLevel)
-                val chip = ui.text(text, 10.5f, cInt, Ui.Weight.BOLD).apply {
-                    isSingleLine = true
-                    maxLines = 1
-                    setPadding(ui.dp(8), ui.dp(3), ui.dp(8), ui.dp(3))
-                    background = ui.rounded(withAlpha(cInt, 0x24), 8, withAlpha(cInt, 0x88))
-                }
-                container.addView(
-                    chip,
-                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        if (idx > 0) marginStart = ui.dp(6)
-                    },
-                )
-            }
-            if (startB != null) {
-                addChip("Now ${startB}▮", startB, 0)
-                plan.checkpoints.forEachIndexed { idx, cp ->
-                    addChip("${cp.barsRemaining}▮ @ ${String.format(Locale.US, "%.0f", cp.atKmFromOrigin)}km", cp.barsRemaining, idx + 1)
-                }
-            }
-            container.visibility = if (container.childCount == 0) View.GONE else View.VISIBLE
-        }
-        populateChips(minFuelBarsRow)
     }
 
     private data class ComputedRoute(
@@ -7022,6 +7162,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 "$code: Key invalid or mistyped — tap Edit Key to paste carefully."
             "ExpiredKeyMapError" ->
                 "ExpiredKeyMapError: Key expired/revoked — tap Edit Key with a fresh key."
+            "LegacyApiNotActivatedMapError" ->
+                "LegacyApiNotActivatedMapError: this is the retired PlacesService endpoint, not a base-map failure. The app now uses Places API (New) for place details and photos. If place details still fail, enable Places API (New) for this key; the map itself can continue working."
             "ApiNotActivatedMapError" ->
                 "ApiNotActivatedMapError: Enable Maps JavaScript API in Google Cloud Console."
             "ApiTargetBlockedMapError", "ApiProjectMapError" ->
@@ -7048,7 +7190,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
               <div id="map"></div>
               <script>
                 let map, scooterMarker, destMarker, inspectMarker, outerLine, innerLine, completedCasing, completedCore, trafficLayer;
-                let placesService = null;
+                let PlaceApi = null;
                 let trafficLines = [];
                 let altLines = [];
                 let fuelMarkers = new Map();
@@ -7184,11 +7326,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
                     try {
                       const placesLib = await google.maps.importLibrary('places');
-                      if (placesLib && placesLib.PlacesService) {
-                        placesService = new placesLib.PlacesService(map);
-                      } else if (google.maps.places && google.maps.places.PlacesService) {
-                        placesService = new google.maps.places.PlacesService(map);
-                      }
+                      if (placesLib && placesLib.Place) PlaceApi = placesLib.Place;
                     } catch (_) {}
 
                     trafficLayer = new google.maps.TrafficLayer();
@@ -7285,80 +7423,73 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       if (place.photos && place.photos.length) {
                         for (let i = 0; i < Math.min(place.photos.length, 10); i++) {
                           try {
-                            const u = place.photos[i].getUrl({ maxWidth: 640 });
+                            const u = place.photos[i].getURI({ maxWidth: 640 });
                             if (u) urls.push(u);
                           } catch (_) {}
                         }
                       }
-                      const loc = place.geometry && place.geometry.location;
+                      const loc = place.location;
                       AccessBridge.onJsPlaceDetails(JSON.stringify({
                         reqId: reqId,
                         inspectId: inspectId,
                         isInspect: !!isInspect,
-                        placeId: place.place_id || '',
-                        name: place.name || '',
-                        address: place.formatted_address || '',
-                        vicinity: place.vicinity || '',
+                        placeId: place.id || '',
+                        name: place.displayName ? place.displayName.text : '',
+                        address: place.formattedAddress || '',
+                        vicinity: place.shortFormattedAddress || '',
                         types: place.types || [],
                         rating: typeof place.rating === 'number' ? place.rating : null,
-                        ratingCount: typeof place.user_ratings_total === 'number' ? place.user_ratings_total : 0,
+                        ratingCount: typeof place.userRatingCount === 'number' ? place.userRatingCount : 0,
                         lat: loc ? loc.lat() : fallbackLat,
                         lng: loc ? loc.lng() : fallbackLng,
                         photoUrls: urls
                       }));
                     }
 
-                    window.fetchJsPlaceDetailsAndPhotos = function(reqId, inspectId, placeId, queryText, lat, lng, isInspect) {
-                      if (!placesService) return;
-                      const fields = ['place_id', 'name', 'formatted_address', 'vicinity', 'types', 'rating', 'user_ratings_total', 'geometry', 'photos'];
-                      if (placeId) {
-                        placesService.getDetails({ placeId: placeId, fields: fields }, (place, status) => {
-                          if (status === google.maps.places.PlacesServiceStatus.OK && place) {
-                            emitJsPlaceResult(reqId, inspectId, isInspect, place, lat, lng);
-                          } else if (queryText) {
-                            window.fetchJsPlaceDetailsAndPhotos(reqId, inspectId, '', queryText, lat, lng, isInspect);
-                          }
-                        });
-                        return;
+                    async function fetchNewPlaceDetails(placeId, reqId, inspectId, isInspect, fallbackLat, fallbackLng) {
+                      if (!PlaceApi || !placeId) return null;
+                      try {
+                        const place = new PlaceApi({ id: placeId });
+                        await place.fetchFields({ fields: ['id', 'displayName', 'formattedAddress', 'shortFormattedAddress', 'types', 'rating', 'userRatingCount', 'location', 'photos'] });
+                        emitJsPlaceResult(reqId, inspectId, isInspect, place, fallbackLat, fallbackLng);
+                        return place;
+                      } catch (error) {
+                        console.warn('Places API (New) details unavailable: ' + (error && error.message ? error.message : error));
+                        return null;
                       }
-                      if (queryText) {
-                        placesService.findPlaceFromQuery({
-                          query: queryText,
-                          locationBias: { radius: 25000, center: { lat: lat, lng: lng } },
-                          fields: ['place_id', 'name', 'formatted_address', 'geometry', 'photos']
-                        }, (results, status) => {
-                          if (status === google.maps.places.PlacesServiceStatus.OK && results && results[0]) {
-                            const first = results[0];
-                            if (first.place_id) {
-                              placesService.getDetails({ placeId: first.place_id, fields: fields }, (fullPlace, dStatus) => {
-                                if (dStatus === google.maps.places.PlacesServiceStatus.OK && fullPlace) {
-                                  emitJsPlaceResult(reqId, inspectId, isInspect, fullPlace, lat, lng);
-                                } else {
-                                  emitJsPlaceResult(reqId, inspectId, isInspect, first, lat, lng);
-                                }
-                              });
-                            } else {
-                              emitJsPlaceResult(reqId, inspectId, isInspect, first, lat, lng);
-                            }
-                          }
-                        });
-                        return;
-                      }
-                      if (isInspect) {
-                        placesService.nearbySearch({ location: { lat: lat, lng: lng }, radius: 130 }, (results, status) => {
-                          if (status === google.maps.places.PlacesServiceStatus.OK && results && results.length) {
-                            const pick = results.find(r => r && r.place_id && r.name && !(r.types || []).includes('locality')) || results[0];
-                            if (pick && pick.place_id) {
-                              placesService.getDetails({ placeId: pick.place_id, fields: fields }, (fullPlace, dStatus) => {
-                                if (dStatus === google.maps.places.PlacesServiceStatus.OK && fullPlace) {
-                                  emitJsPlaceResult(reqId, inspectId, true, fullPlace, lat, lng);
-                                } else {
-                                  emitJsPlaceResult(reqId, inspectId, true, pick, lat, lng);
-                                }
-                              });
-                            }
-                          }
-                        });
+                    }
+
+                    window.fetchJsPlaceDetailsAndPhotos = async function(reqId, inspectId, placeId, queryText, lat, lng, isInspect) {
+                      if (!PlaceApi) return;
+                      try {
+                        if (placeId) {
+                          const detailed = await fetchNewPlaceDetails(placeId, reqId, inspectId, isInspect, lat, lng);
+                          if (detailed || !queryText) return;
+                        }
+                        if (queryText) {
+                          const result = await PlaceApi.searchByText({
+                            textQuery: queryText,
+                            fields: ['id', 'displayName', 'formattedAddress', 'shortFormattedAddress', 'types', 'rating', 'userRatingCount', 'location', 'photos'],
+                            locationBias: { lat: lat, lng: lng },
+                            region: 'IN',
+                            maxResultCount: 5
+                          });
+                          const first = result && result.places && result.places[0];
+                          if (first) emitJsPlaceResult(reqId, inspectId, isInspect, first, lat, lng);
+                          return;
+                        }
+                        if (isInspect) {
+                          const result = await PlaceApi.searchNearby({
+                            fields: ['id', 'displayName', 'formattedAddress', 'shortFormattedAddress', 'types', 'rating', 'userRatingCount', 'location', 'photos'],
+                            locationRestriction: { circle: { center: { lat: lat, lng: lng }, radius: 130 } },
+                            maxResultCount: 10
+                          });
+                          const places = result && result.places ? result.places : [];
+                          const pick = places.find(p => p && p.id && p.displayName && !(p.types || []).includes('locality')) || places[0];
+                          if (pick) emitJsPlaceResult(reqId, inspectId, true, pick, lat, lng);
+                        }
+                      } catch (error) {
+                        console.warn('Places API (New) search unavailable: ' + (error && error.message ? error.message : error));
                       }
                     };
 

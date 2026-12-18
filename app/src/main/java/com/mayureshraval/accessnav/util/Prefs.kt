@@ -404,6 +404,101 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("custom_theme_light_text", true)
         set(v) = sp.edit().putBoolean("custom_theme_light_text", v).apply()
 
+    /** Launcher icon colour: auto follows the active accent, or a named palette preset. */
+    var appIconColor: String
+        get() = sp.getString("app_icon_color", "auto") ?: "auto"
+        set(v) = sp.edit().putString("app_icon_color", v).apply()
+
+    /** Launch screen studio preferences. Empty text hides that line; defaults preserve branding. */
+    var launchTitle: String
+        get() = sp.getString("launch_title", "SuperAccess") ?: "SuperAccess"
+        set(v) = sp.edit().putString("launch_title", v.take(48)).apply()
+    var launchSubtitle: String
+        get() = sp.getString("launch_subtitle", "by Mayuresh") ?: "by Mayuresh"
+        set(v) = sp.edit().putString("launch_subtitle", v.take(64)).apply()
+    var launchButtonText: String
+        get() = sp.getString("launch_button_text", "LET'S RIDE   ›") ?: "LET'S RIDE   ›"
+        set(v) = sp.edit().putString("launch_button_text", v.take(32)).apply()
+    var launchTitlePosition: String
+        get() = sp.getString("launch_title_position", "top") ?: "top"
+        set(v) = sp.edit().putString("launch_title_position", v).apply()
+    var launchSubtitlePosition: String
+        get() = sp.getString("launch_subtitle_position", "top") ?: "top"
+        set(v) = sp.edit().putString("launch_subtitle_position", v).apply()
+    var launchFont: String
+        get() = sp.getString("launch_font", "global") ?: "global"
+        set(v) = sp.edit().putString("launch_font", v).apply()
+    /** Launch-only imported typeface; deliberately independent from the app-wide font. */
+    var launchCustomFontPath: String?
+        get() = sp.getString("launch_custom_font_path", null)
+        set(v) = sp.edit().putString("launch_custom_font_path", v).apply()
+    var launchAnimation: String
+        get() = sp.getString("launch_animation", "pulse") ?: "pulse"
+        set(v) = sp.edit().putString("launch_animation", v).apply()
+    var launchTitleSize: Float
+        get() = sp.getFloat("launch_title_size", 29f).coerceIn(16f, 48f)
+        set(v) = sp.edit().putFloat("launch_title_size", v.coerceIn(16f, 48f)).apply()
+
+    /** Normalized launch canvas coordinates (0..1) and independent zoom for title/subtitle/button. */
+    var launchTitleX: Float get() = sp.getFloat("launch_title_x", .5f).coerceIn(0f, 1f); set(v) = sp.edit().putFloat("launch_title_x", v.coerceIn(0f, 1f)).apply()
+    var launchTitleY: Float get() = sp.getFloat("launch_title_y", .12f).coerceIn(0f, 1f); set(v) = sp.edit().putFloat("launch_title_y", v.coerceIn(0f, 1f)).apply()
+    var launchTitleScale: Float get() = sp.getFloat("launch_title_scale", 1f).coerceIn(.5f, 3f); set(v) = sp.edit().putFloat("launch_title_scale", v.coerceIn(.5f, 3f)).apply()
+    var launchSubtitleX: Float get() = sp.getFloat("launch_subtitle_x", .5f).coerceIn(0f, 1f); set(v) = sp.edit().putFloat("launch_subtitle_x", v.coerceIn(0f, 1f)).apply()
+    var launchSubtitleY: Float get() = sp.getFloat("launch_subtitle_y", .22f).coerceIn(0f, 1f); set(v) = sp.edit().putFloat("launch_subtitle_y", v.coerceIn(0f, 1f)).apply()
+    var launchSubtitleScale: Float get() = sp.getFloat("launch_subtitle_scale", 1f).coerceIn(.5f, 3f); set(v) = sp.edit().putFloat("launch_subtitle_scale", v.coerceIn(.5f, 3f)).apply()
+    var launchButtonX: Float get() = sp.getFloat("launch_button_x", .5f).coerceIn(0f, 1f); set(v) = sp.edit().putFloat("launch_button_x", v.coerceIn(0f, 1f)).apply()
+    var launchButtonY: Float get() = sp.getFloat("launch_button_y", .86f).coerceIn(0f, 1f); set(v) = sp.edit().putFloat("launch_button_y", v.coerceIn(0f, 1f)).apply()
+    var launchButtonScale: Float get() = sp.getFloat("launch_button_scale", 1f).coerceIn(.5f, 2f); set(v) = sp.edit().putFloat("launch_button_scale", v.coerceIn(.5f, 2f)).apply()
+    var launchTextColor: Int get() = sp.getInt("launch_text_color", android.graphics.Color.WHITE); set(v) = sp.edit().putInt("launch_text_color", v).apply()
+    var launchButtonColor: Int get() = sp.getInt("launch_button_color", 0xCC171D1A.toInt()); set(v) = sp.edit().putInt("launch_button_color", v).apply()
+    var launchButtonTextColor: Int get() = sp.getInt("launch_button_text_color", android.graphics.Color.WHITE); set(v) = sp.edit().putInt("launch_button_text_color", v).apply()
+    var launchButtonRadius: Float get() = sp.getFloat("launch_button_radius", 40f).coerceIn(0f, 60f); set(v) = sp.edit().putFloat("launch_button_radius", v.coerceIn(0f, 60f)).apply()
+    var launchButtonHeight: Float get() = sp.getFloat("launch_button_height", 60f).coerceIn(36f, 110f); set(v) = sp.edit().putFloat("launch_button_height", v.coerceIn(36f, 110f)).apply()
+    var launchButtonOutline: Boolean get() = sp.getBoolean("launch_button_outline", true); set(v) = sp.edit().putBoolean("launch_button_outline", v).apply()
+    /** Optional rider-entered local pump price, retained until explicitly cleared. */
+    var manualE20Price: Float
+        get() = sp.getFloat("manual_e20_price", 0f).coerceIn(0f, 250f)
+        set(v) = sp.edit().putFloat("manual_e20_price", v.coerceIn(0f, 250f)).apply()
+    var manualE20City: String
+        get() = sp.getString("manual_e20_city", "") ?: ""
+        set(v) = sp.edit().putString("manual_e20_city", v.take(80)).apply()
+    var manualE20UpdatedAt: Long
+        get() = sp.getLong("manual_e20_updated_at", 0L)
+        set(v) = sp.edit().putLong("manual_e20_updated_at", v).apply()
+
+    /** Independent colour roles selected from the extracted image palette. */
+    var customThemeBackground: Int
+        get() = sp.getInt("custom_theme_background", 0)
+        set(v) = sp.edit().putInt("custom_theme_background", v).apply()
+    var customThemeSecondary: Int
+        get() = sp.getInt("custom_theme_secondary", 0)
+        set(v) = sp.edit().putInt("custom_theme_secondary", v).apply()
+    var customThemeHighlight: Int
+        get() = sp.getInt("custom_theme_highlight", 0)
+        set(v) = sp.edit().putInt("custom_theme_highlight", v).apply()
+
+    /** Typeface choice: system, rounded, serif, mono, condensed, or imported. */
+    var fontStyle: String
+        get() = sp.getString("font_style", "system") ?: "system"
+        set(v) = sp.edit().putString("font_style", v).apply()
+    var customFontPath: String?
+        get() = sp.getString("custom_font_path", null)
+        set(v) = sp.edit().putString("custom_font_path", v).apply()
+
+    /** Global typography controls. Size is a multiplier; spacing values are Android text units. */
+    var fontSizeScale: Float
+        get() = sp.getFloat("font_size_scale", 1f).coerceIn(0.75f, 1.5f)
+        set(v) = sp.edit().putFloat("font_size_scale", v.coerceIn(0.75f, 1.5f)).apply()
+    var fontOpacity: Float
+        get() = sp.getFloat("font_opacity", 1f).coerceIn(0.35f, 1f)
+        set(v) = sp.edit().putFloat("font_opacity", v.coerceIn(0.35f, 1f)).apply()
+    var fontLineSpacing: Float
+        get() = sp.getFloat("font_line_spacing", 1.15f).coerceIn(0.9f, 1.6f)
+        set(v) = sp.edit().putFloat("font_line_spacing", v.coerceIn(0.9f, 1.6f)).apply()
+    var fontLetterSpacing: Float
+        get() = sp.getFloat("font_letter_spacing", 0f).coerceIn(-0.05f, 0.2f)
+        set(v) = sp.edit().putFloat("font_letter_spacing", v.coerceIn(-0.05f, 0.2f)).apply()
+
     /** Look for a new release when the app opens, at most once a day. */
     var checkUpdatesOnLaunch: Boolean
         get() = sp.getBoolean(K_UPDATE_AUTO, true)

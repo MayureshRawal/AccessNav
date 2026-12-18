@@ -259,10 +259,37 @@ object Palette {
                 ACCENT_GLOW = if (light) 0 else Accents.withAlpha(ACCENT_MID, 0x8C)
                 ON_ACCENT = if (Accents.luminance(ACCENT) > 0.42) Color.BLACK else Color.WHITE
             }
-            val lightText = Prefs(ctx).customThemeLightText
-            TEXT = if (lightText) 0xFFF2F5F4.toInt() else 0xFF101411.toInt()
-            TEXT_SOFT = if (lightText) 0xFFD8E1DC.toInt() else 0xFF303A34.toInt()
-            MUTED = if (lightText) 0xFF9AA9A1.toInt() else 0xFF647168.toInt()
+            val customPrefs = Prefs(ctx)
+            if (customPrefs.customThemeBackground != 0) BG = customPrefs.customThemeBackground
+            if (customPrefs.customThemeSecondary != 0) ACCENT_MID = customPrefs.customThemeSecondary
+            if (customPrefs.customThemeHighlight != 0) {
+                ACCENT_END = customPrefs.customThemeHighlight
+                BUTTON_END = Accents.blend(ACCENT, ACCENT_END, 0.45f)
+            }
+            // Automatically choose readable text from the actual custom background.
+            // This avoids forcing riders to manually flip light/dark text after each palette edit.
+            val bgLuminance = Accents.luminance(BG)
+            val useLightText = bgLuminance < 0.46f
+            val foreground = if (useLightText) 0xFFF7F9FC.toInt() else 0xFF101820.toInt()
+            val softForeground = if (useLightText) 0xFFE0E7EF.toInt() else 0xFF303B49.toInt()
+            val mutedForeground = if (useLightText) 0xFFB3C0CE.toInt() else 0xFF566474.toInt()
+            // Keep cards, sheets and inputs in the same tonal family as the chosen background,
+            // so automatically selected text also remains readable on every themed surface.
+            val surfaceTint = if (useLightText) Color.WHITE else Color.BLACK
+            SURFACE = Accents.blend(BG, surfaceTint, 0.09f)
+            SHEET = Accents.blend(BG, surfaceTint, 0.13f)
+            INSET = Accents.blend(BG, surfaceTint, 0.06f)
+            NAV_BG = Accents.blend(BG, surfaceTint, 0.04f)
+            PANEL_TOP = SURFACE
+            PANEL_BOTTOM = SHEET
+            GLASS = Accents.withAlpha(surfaceTint, 0x18)
+            GLASS_BORDER = Accents.withAlpha(foreground, 0x32)
+            BORDER = Accents.withAlpha(foreground, 0x25)
+            INPUT_BORDER = Accents.withAlpha(foreground, 0x35)
+            DIVIDER = Accents.withAlpha(foreground, 0x20)
+            TEXT = foreground
+            TEXT_SOFT = softForeground
+            MUTED = mutedForeground
         }
     }
 
@@ -277,7 +304,51 @@ class Ui(val ctx: Context) {
     enum class Btn { PRIMARY, SECONDARY, DANGER, OK, WARN }
 
     private val density = ctx.resources.displayMetrics.density
-    private val medium: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    private val fontPrefs = Prefs(ctx)
+
+    private fun selectedTypeface(style: Int): Typeface {
+        // An imported face is active only when the rider explicitly selected it.
+        // Built-in System/Rounded/Serif/etc. must never be shadowed by a stale file.
+        val imported = if (fontPrefs.fontStyle == "custom") {
+            fontPrefs.customFontPath?.let { path ->
+                try { Typeface.createFromFile(path) } catch (_: Exception) { null }
+            }
+        } else null
+        val family = when (fontPrefs.fontStyle) {
+            "rounded" -> "sans-serif-rounded"
+            "serif" -> "serif"
+            "mono" -> "monospace"
+            "condensed" -> "sans-serif-condensed"
+            else -> "sans-serif"
+        }
+        return Typeface.create(imported ?: Typeface.create(family, Typeface.NORMAL), style)
+    }
+
+    private fun withFontOpacity(color: Int): Int {
+        val alpha = (android.graphics.Color.alpha(color) * fontPrefs.fontOpacity).toInt().coerceIn(0, 255)
+        return (color and 0x00FFFFFF) or (alpha shl 24)
+    }
+
+    private data class TypographySpec(val sizeSp: Float, val style: Int, val color: Int)
+    private val typographySpecs = java.util.WeakHashMap<TextView, TypographySpec>()
+
+    /** Apply the rider's typography settings to any TextView, including native search fields. */
+    fun applyTypography(view: TextView, baseSizeSp: Float, style: Int = view.typeface?.style ?: Typeface.NORMAL) {
+        val originalColor = typographySpecs[view]?.color ?: view.currentTextColor
+        typographySpecs[view] = TypographySpec(baseSizeSp, style, originalColor)
+        view.textSize = baseSizeSp * fontPrefs.fontSizeScale
+        view.typeface = selectedTypeface(style)
+        view.setTextColor(withFontOpacity(originalColor))
+        view.setLineSpacing(0f, fontPrefs.fontLineSpacing)
+        view.letterSpacing = fontPrefs.fontLetterSpacing
+    }
+
+    /** Reapply live slider changes without leaving the current Settings sub-page. */
+    fun refreshTypography() {
+        typographySpecs.entries.toList().forEach { (view, spec) ->
+            applyTypography(view, spec.sizeSp, spec.style)
+        }
+    }
 
     fun dp(v: Int): Int = (v * density + 0.5f).toInt()
 
@@ -421,14 +492,12 @@ class Ui(val ctx: Context) {
         weight: Weight = Weight.REGULAR,
     ): TextView = TextView(ctx).apply {
         text = s
-        textSize = sizeSp
         setTextColor(color)
-        typeface = when (weight) {
-            Weight.REGULAR -> Typeface.DEFAULT
-            Weight.MEDIUM -> medium
-            Weight.BOLD -> Typeface.DEFAULT_BOLD
-        }
-        setLineSpacing(0f, 1.15f)
+        applyTypography(this, sizeSp, when (weight) {
+            Weight.REGULAR -> Typeface.NORMAL
+            Weight.MEDIUM -> Typeface.BOLD
+            Weight.BOLD -> Typeface.BOLD
+        })
     }
 
     fun title(s: String) = text(s, 26f, Palette.TEXT, Weight.BOLD).apply { letterSpacing = -0.01f }
@@ -571,8 +640,6 @@ class Ui(val ctx: Context) {
         Button(ctx).apply {
             text = label
             isAllCaps = false
-            textSize = 15f
-            typeface = medium
             stateListAnimator = null
             minHeight = dp(heightDp)
             minimumHeight = dp(heightDp)
@@ -586,6 +653,7 @@ class Ui(val ctx: Context) {
             }
             background = if (style == Btn.PRIMARY) accentPressable(16) else pressable(bg, 16, stroke)
             setTextColor(fg)
+            applyTypography(this, 15f, Typeface.BOLD)
             setOnClickListener { onClick() }
         }
 
@@ -641,9 +709,9 @@ class Ui(val ctx: Context) {
         EditText(ctx).apply {
             setText(value)
             this.hint = hint
-            textSize = 14f
             setTextColor(Palette.TEXT)
-            setHintTextColor(Palette.MUTED)
+            setHintTextColor(withFontOpacity(Palette.MUTED))
+            applyTypography(this, 14f)
             background = rounded(Palette.INSET, 10, Palette.INPUT_BORDER)
             setPadding(dp(10), dp(8), dp(10), dp(8))
             minWidth = dp(120)
