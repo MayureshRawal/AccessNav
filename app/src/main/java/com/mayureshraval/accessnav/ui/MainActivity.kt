@@ -83,6 +83,7 @@ class MainActivity : Activity() {
         // After a theme change the app reopens on the tab it was on.
         val reopen = savedInstanceState?.getString(STATE_TAB)?.let { n -> Tab.entries.firstOrNull { it.name == n } }
         showTab(reopen ?: Tab.RIDE)
+        if (savedInstanceState == null) LaunchExperience.show(this, prefs)
         checkForUpdateIfDue()
         openRefillFrom(intent)
         openMaintenanceFrom(intent)
