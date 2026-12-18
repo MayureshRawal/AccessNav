@@ -237,3 +237,30 @@ class SpaceStarfieldBackground : Drawable() {
     @Deprecated("Required by Drawable")
     override fun getOpacity(): Int = PixelFormat.OPAQUE
 }
+
+
+/** Image-led background with a strong dark scrim so text remains readable. */
+class CustomImageBackground(context: Context, imageUri: String) : Drawable() {
+    private val bitmap = try {
+        context.contentResolver.openInputStream(android.net.Uri.parse(imageUri))?.use { android.graphics.BitmapFactory.decodeStream(it) }
+    } catch (_: Exception) { null }
+    private val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xB8000000.toInt() }
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        canvas.drawColor(Palette.BG)
+        val image = bitmap ?: return
+        val scale = maxOf(b.width().toFloat() / image.width, b.height().toFloat() / image.height)
+        val w = image.width * scale
+        val h = image.height * scale
+        val left = b.left + (b.width() - w) / 2f
+        val top = b.top + (b.height() - h) / 2f
+        canvas.drawBitmap(image, null, android.graphics.RectF(left, top, left + w, top + h), imagePaint)
+        canvas.drawRect(b, scrimPaint)
+        val shade = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = RadialGradient(b.width() * 0.5f, b.height() * 0.35f, b.width() * 0.9f, intArrayOf(0x22000000, 0xA8000000.toInt()), null, Shader.TileMode.CLAMP) }
+        canvas.drawRect(b, shade)
+    }
+    override fun setAlpha(alpha: Int) { imagePaint.alpha = alpha }
+    override fun setColorFilter(colorFilter: ColorFilter?) { imagePaint.colorFilter = colorFilter }
+    @Deprecated("Required by Drawable") override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+}
