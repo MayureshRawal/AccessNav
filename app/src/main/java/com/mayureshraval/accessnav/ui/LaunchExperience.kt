@@ -22,6 +22,7 @@ object LaunchExperience {
         val decor = activity.window.decorView as? ViewGroup ?: return
         val density = activity.resources.displayMetrics.density
         fun dp(value: Int) = (value * density + .5f).toInt()
+        val typography = Ui(activity)
         val colors = prefs.customThemeColors.orEmpty().split(",")
             .mapNotNull { it.toLongOrNull(16)?.toInt() }
         val accent = colors.getOrNull(0) ?: 0xFF19D66B.toInt()
@@ -47,7 +48,7 @@ object LaunchExperience {
             letterSpacing = .28f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            typography.applyTypography(this, 13f, android.graphics.Typeface.BOLD)
             setShadowLayer(dp(5).toFloat(), 0f, dp(2).toFloat(), 0x99000000.toInt())
         }
         overlay.addView(brand, FrameLayout.LayoutParams(-1, dp(48), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
@@ -78,7 +79,7 @@ object LaunchExperience {
             letterSpacing = .12f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            typography.applyTypography(this, 14f, android.graphics.Typeface.BOLD)
             setShadowLayer(dp(3).toFloat(), 0f, dp(1).toFloat(), 0x99000000.toInt())
         }
         button.addView(label, FrameLayout.LayoutParams(-1, -1))
