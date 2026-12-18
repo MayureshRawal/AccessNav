@@ -7,6 +7,9 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.palette.graphics.Palette as ImagePalette
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -411,7 +414,7 @@ class MainActivity : Activity() {
         }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = SpaceStarfieldBackground()
+            background = prefs.customThemeImage?.let { CustomImageBackground(this@MainActivity, it) } ?: SpaceStarfieldBackground()
             addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             addView(tabDock, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
@@ -858,6 +861,40 @@ class MainActivity : Activity() {
     }
 
     /** Opens the system picture picker for the rider avatar. */
+    fun pickCustomThemeImage() {
+        val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        try { startActivityForResult(pick, REQ_CUSTOM_THEME) }
+        catch (_: Exception) { toast("No image picker found") }
+    }
+
+    private fun applyCustomThemeImage(uri: Uri) {
+        try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+        Thread {
+            val colors = try {
+                contentResolver.openInputStream(uri)?.use { stream ->
+                    val bitmap = BitmapFactory.decodeStream(stream)
+                    if (bitmap == null) null else {
+                        val p = ImagePalette.from(bitmap).maximumColorCount(16).generate()
+                        val selected = listOfNotNull(p.darkMutedSwatch?.rgb, p.darkVibrantSwatch?.rgb, p.vibrantSwatch?.rgb, p.lightMutedSwatch?.rgb, p.lightVibrantSwatch?.rgb, p.mutedSwatch?.rgb).distinct().take(6)
+                        val safe = if (selected.size >= 3) selected else listOf(0xFF080A0B.toInt(), 0xFF19E600.toInt(), 0xFF087C32.toInt(), 0xFFBFC5C8.toInt(), 0xFFF2F5F4.toInt())
+                        safe.joinToString(",") { String.format(java.util.Locale.US, "%08X", it) }
+                    }
+                }
+            } catch (_: Exception) { null }
+            runOnUiThread {
+                if (colors == null) { toast("Couldn't read that image"); return@runOnUiThread }
+                prefs.customThemeImage = uri.toString()
+                prefs.customThemeColors = colors
+                prefs.accent = "custom-image"
+                recreate()
+            }
+        }.start()
+    }
+
     fun pickAvatarPhoto() {
         val pick = if (Build.VERSION.SDK_INT >= 33) {
             Intent(android.provider.MediaStore.ACTION_PICK_IMAGES)
@@ -876,6 +913,7 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_CUSTOM_THEME && resultCode == RESULT_OK) { data?.data?.let(::applyCustomThemeImage); return }
         if (requestCode == REQ_WAKE) {
             val cb = wakeCallback
             wakeCallback = null
@@ -1077,6 +1115,7 @@ class MainActivity : Activity() {
         private const val REQ_LOCATION_BG = 3
         private const val STATE_TAB = "tab"
         private const val REQ_AVATAR = 4
+        private const val REQ_CUSTOM_THEME = 13
         private const val REQ_BACKUP_CREATE = 5
         private const val REQ_BACKUP_OPEN = 6
         private const val REQ_WAKE = 7
