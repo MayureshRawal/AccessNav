@@ -5506,11 +5506,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun computeRouteTiers(): List<RouteTrafficLogic.RouteTier> {
         if (routeOptions.isEmpty()) return emptyList()
-        val costs = routeOptions.map { r ->
-            RouteFuelPredictor.estimateE20Cost(
-                r.distanceMeters, r.durationSeconds, r.trafficIntervals, r.points.size,
-                e20Price?.rupeesPerLitre ?: RouteFuelPredictor.E20_PETROL_RATE_INR,
-            ).expectedCostInr
+        val costs = if (e20Price == null) {
+            routeOptions.map { 0.0 }
+        } else {
+            routeOptions.map { r ->
+                RouteFuelPredictor.estimateE20Cost(
+                    r.distanceMeters, r.durationSeconds, r.trafficIntervals, r.points.size,
+                    e20Price!!.rupeesPerLitre,
+                ).expectedCostInr
+            }
         }
         val durs = routeOptions.map { it.durationSeconds }
         val dists = routeOptions.map { it.distanceMeters }
@@ -6793,9 +6797,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun refreshE20PriceIfNeeded() {
         val point = currentPos ?: return
-        if (e20PriceLoading || System.currentTimeMillis() - e20PriceFetchAtMs < 30 * 60 * 1000L) return
+        val now = System.currentTimeMillis()
+        val retryDelay = if (e20Price == null) 60_000L else 30 * 60 * 1000L
+        if (e20PriceLoading || now - e20PriceFetchAtMs < retryDelay) return
         e20PriceLoading = true
-        e20PriceFetchAtMs = System.currentTimeMillis()
+        e20PriceFetchAtMs = now
         Thread {
             val result = E20PriceLookup.fetch(host, point.latitude, point.longitude)
             host.runOnUiThread {
@@ -6842,7 +6848,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             durationSeconds = routeDurationSec ?: 0,
             trafficIntervals = activeTrafficIntervals,
             pointCount = activeRoutePoints.size,
-            rateInrPerLitre = rate ?: RouteFuelPredictor.E20_PETROL_RATE_INR,
+            rateInrPerLitre = rate ?: 0.0,
         )
         val rangeText = range?.let { "~${it.km} km left" } ?: "Range unavailable"
         val fuelText = currentBars?.let { "Fuel ${it}/5" } ?: "Fuel level unavailable"
@@ -6852,7 +6858,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             "Trip cost unavailable"
         }
         val rateText = e20Price?.let {
-            "E20 ${RouteFuelPredictor.formatCostRupees(it.rupeesPerLitre)}/L · ${it.city}" +
+            "Petrol (E20) ${RouteFuelPredictor.formatCostRupees(it.rupeesPerLitre)}/L · ${it.city} · ${it.source}" +
                 (it.sourceDate?.let { date -> " · $date" } ?: "")
         } ?: if (e20PriceLoading) "E20 rate loading…" else "E20 rate unavailable"
         val simpleSummary = "$fuelText · $rangeText\n$costText · $rateText"
