@@ -593,7 +593,7 @@ class Ui(val ctx: Context) {
             text = label
             isAllCaps = false
             textSize = 15f
-            typeface = medium
+            typeface = selectedTypeface(Typeface.BOLD)
             stateListAnimator = null
             minHeight = dp(heightDp)
             minimumHeight = dp(heightDp)
