@@ -43,17 +43,34 @@ object LaunchExperience {
         overlay.addView(backdrop, FrameLayout.LayoutParams(-1, -1))
 
         val brand = TextView(activity).apply {
-            text = "ACCESSNAV"
-            textSize = 13f
-            letterSpacing = .28f
+            text = "SuperAccess"
+            textSize = 29f
+            letterSpacing = .08f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
-            typography.applyTypography(this, 13f, android.graphics.Typeface.BOLD)
+            typography.applyTypography(this, 29f, android.graphics.Typeface.BOLD)
             setShadowLayer(dp(5).toFloat(), 0f, dp(2).toFloat(), 0x99000000.toInt())
         }
-        overlay.addView(brand, FrameLayout.LayoutParams(-1, dp(48), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-            topMargin = dp(28)
+        overlay.addView(brand, FrameLayout.LayoutParams(-1, dp(58), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = dp(30)
         })
+        val byline = TextView(activity).apply {
+            text = "by Mayuresh"
+            textSize = 14f
+            letterSpacing = .16f
+            setTextColor(0xFFE8E8E8.toInt())
+            gravity = Gravity.CENTER
+            typography.applyTypography(this, 14f, android.graphics.Typeface.MEDIUM)
+            setShadowLayer(dp(4).toFloat(), 0f, dp(2).toFloat(), 0xAA000000.toInt())
+        }
+        overlay.addView(byline, FrameLayout.LayoutParams(-1, dp(30), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = dp(82)
+        })
+        brand.animate().alpha(.72f).scaleX(1.045f).scaleY(1.045f).setDuration(850L).withEndAction {
+            if (brand.parent != null) brand.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(850L).start()
+        }.start()
+        byline.alpha = 0f
+        byline.animate().alpha(1f).setStartDelay(280L).setDuration(900L).start()
 
         val button = FrameLayout(activity).apply {
             background = GradientDrawable().apply {
