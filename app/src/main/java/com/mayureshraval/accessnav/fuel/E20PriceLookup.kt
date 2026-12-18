@@ -56,11 +56,11 @@ object E20PriceLookup {
             // Prefer HT when both pages are available; accept the corroborating value when close.
             val primary = results.firstOrNull { it.source == "Hindustan Times" } ?: results.first()
             val corroborating = results.firstOrNull { it.source != primary.source }
-            val chosen = if (corroborating != null && kotlin.math.abs(primary.value - corroborating.value) <= 0.75) {
-                primary
-            } else {
-                primary
+            // If two live city pages disagree materially, do not display a guessed pump rate.
+            if (corroborating != null && kotlin.math.abs(primary.value - corroborating.value) > 0.75) {
+                continue
             }
+            val chosen = primary
             // Thane's posted regular-petrol rate is above ₹111/L; reject stale/bad
             // low values there. Do not apply that floor to other cities nationwide.
             val minExpected = if (city.contains("thane", ignoreCase = true)) 111.0 else 50.0
@@ -104,14 +104,16 @@ object E20PriceLookup {
             .replace("&#x20b9;", "₹", ignoreCase = true)
             .replace("&nbsp;", " ")
             .replace("\\u20b9", "₹")
+        // Strip markup first: publishers often put the rupee sign and value in separate spans.
+        val plain = normalized.replace(Regex("<[^>]*>"), " ").replace(Regex("\\s+"), " ")
         val pricePatterns = listOf(
-            Regex("(?is)CURRENT\\s+petrol\\s+PRICE.{0,2200}?(?:₹|Rs\\.?\\s*)([0-9]{2,3}(?:\\.[0-9]{2})?)"),
-            Regex("(?is)current.{0,120}petrol.{0,120}price.{0,2200}?([0-9]{2,3}\\.[0-9]{2})"),
-            Regex("(?is)PETROL\\s*\\(₹/L\\).{0,300}?([0-9]{2,3}\\.[0-9]{2})"),
+            Regex("(?is)CURRENT\\s+petrol\\s+PRICE.{0,5000}?(?:₹|Rs\\.?\\s*)([0-9]{2,3}(?:\\.[0-9]{2})?)"),
+            Regex("(?is)current.{0,160}petrol.{0,160}price.{0,5000}?([0-9]{2,3}\\.[0-9]{2})"),
+            Regex("(?is)PETROL\\s*\\(₹/L\\).{0,500}?([0-9]{2,3}\\.[0-9]{2})"),
         )
         var parsedValue: Double? = null
         for (pattern in pricePatterns) {
-            parsedValue = pattern.find(normalized)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+            parsedValue = pattern.find(plain)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
             if (parsedValue != null) break
         }
         val value = parsedValue?.takeIf { it in 50.0..250.0 } ?: return null
@@ -119,7 +121,7 @@ object E20PriceLookup {
         val datePattern = Regex(
             "(?i)(January|February|March|April|May|June|July|August|September|October|November|December)\\s+(\\d{1,2}),?\\s+(20\\d{2})",
         )
-        val date = datePattern.find(normalized)?.let { match ->
+        val date = datePattern.find(plain)?.let { match ->
             runCatching {
                 val parsed = SimpleDateFormat("MMMM d yyyy", Locale.US).parse(
                     "${match.groupValues[1]} ${match.groupValues[2]} ${match.groupValues[3]}",
