@@ -5362,6 +5362,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         if (guidance.arrived || arrivedParked) {
             parkedNearDestSinceMs = 0L
+            // A confirmed destination arrival is the best available parking landmark. Save it
+            // immediately so the parked card says the actual building, not only the locality.
+            dest?.let { Parking.recordArrival(host, it.latitude, it.longitude, label) }
             routeStatusNote = "Arrived at $label"
             host.toast("Arrived at $label")
             navActive = false
