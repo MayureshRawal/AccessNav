@@ -71,7 +71,6 @@ object Places {
                 val premises = a.premises?.trim()?.takeIf { it.isNotBlank() }
                 val street = a.thoroughfare?.trim()?.takeIf { it.isNotBlank() }
                 val area = a.subLocality?.trim()?.takeIf { it.isNotBlank() }
-                    ?: a.neighborhood?.trim()?.takeIf { it.isNotBlank() }
                 val locality = a.locality?.trim()?.takeIf { it.isNotBlank() }
                 val landmark = premises ?: feature
                 when {
