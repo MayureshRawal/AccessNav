@@ -79,6 +79,9 @@ object SettingsIndex {
         Entry("Show Rejected On Dash", "Show rejected calls on the dash message screen", "Settings › Calls", page(SettingsKeys.CALLS), "declined rejected call display"),
         Entry("Allow Repeat Callers", "Let a second call through within five minutes", "Settings › Calls", page(SettingsKeys.CALLS), "urgent emergency second call"),
         Entry("Auto-Reply Contacts Only", "Limit riding auto-replies to saved contacts", "Settings › Messages", page(SettingsKeys.MESSAGES), "whatsapp reply saved numbers filter"),
+        Entry("Reply Message", "Edit the message sent by riding auto-reply", "Settings › Messages", page(SettingsKeys.MESSAGES), "automatic response text custom message"),
+        Entry("Contacts Only", "Skip unsaved numbers and group chats for auto-reply", "Settings › Messages", page(SettingsKeys.MESSAGES), "reply whatsapp saved contacts"),
+        Entry("Reply Again After", "Choose how often an auto-reply can repeat", "Settings › Messages", page(SettingsKeys.MESSAGES), "once per chat minutes frequency repeat interval"),
         // Connection
         Entry("Connect Automatically", "On ignition and after the phone restarts", "Settings", page(SettingsKeys.MENU), "auto connect bluetooth boot start"),
         Entry("Wake On Ignition", "Sleeps while parked, wakes at switch-on", "Settings", page(SettingsKeys.MENU), "battery sleep companion parked ignition"),
