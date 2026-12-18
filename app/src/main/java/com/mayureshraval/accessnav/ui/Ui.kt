@@ -277,7 +277,21 @@ class Ui(val ctx: Context) {
     enum class Btn { PRIMARY, SECONDARY, DANGER, OK, WARN }
 
     private val density = ctx.resources.displayMetrics.density
-    private val medium: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    private val fontPrefs = Prefs(ctx)
+
+    private fun selectedTypeface(style: Int): Typeface {
+        val imported = fontPrefs.customFontPath?.let { path ->
+            try { Typeface.createFromFile(path) } catch (_: Exception) { null }
+        }
+        val family = when (fontPrefs.fontStyle) {
+            "rounded" -> "sans-serif-rounded"
+            "serif" -> "serif"
+            "mono" -> "monospace"
+            "condensed" -> "sans-serif-condensed"
+            else -> "sans-serif"
+        }
+        return Typeface.create(imported ?: Typeface.create(family, Typeface.NORMAL), style)
+    }
 
     fun dp(v: Int): Int = (v * density + 0.5f).toInt()
 
@@ -423,11 +437,11 @@ class Ui(val ctx: Context) {
         text = s
         textSize = sizeSp
         setTextColor(color)
-        typeface = when (weight) {
-            Weight.REGULAR -> Typeface.DEFAULT
-            Weight.MEDIUM -> medium
-            Weight.BOLD -> Typeface.DEFAULT_BOLD
-        }
+        typeface = selectedTypeface(when (weight) {
+            Weight.REGULAR -> Typeface.NORMAL
+            Weight.MEDIUM -> Typeface.BOLD
+            Weight.BOLD -> Typeface.BOLD
+        })
         setLineSpacing(0f, 1.15f)
     }
 
