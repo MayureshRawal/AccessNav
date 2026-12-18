@@ -205,6 +205,46 @@ class MainActivity : Activity() {
         recreate()
     }
 
+    /** Launch Studio font picker; app typography is not touched. */
+    fun pickLaunchCustomFont() {
+        val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        try { startActivityForResult(pick, REQ_LAUNCH_CUSTOM_FONT) }
+        catch (_: Exception) { toast("No font picker found") }
+    }
+
+    private fun saveLaunchCustomFont(uri: Uri) {
+        Thread {
+            val saved = try {
+                try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                catch (_: SecurityException) { }
+                val name = contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+                val extension = name?.substringAfterLast('.', "")?.lowercase()
+                if (extension != "ttf" && extension != "otf" && extension != "ttc")
+                    throw IllegalArgumentException("Select a TTF, OTF or TTC font file")
+                val target = java.io.File(filesDir, "launch-custom-font." + extension)
+                (contentResolver.openInputStream(uri) ?: throw IllegalArgumentException("Cannot read file")).use { input ->
+                    target.outputStream().use { output -> input.copyTo(output) }
+                }
+                Typeface.createFromFile(target)
+                target.absolutePath
+            } catch (_: Exception) { null }
+            runOnUiThread {
+                if (saved == null) toast("Select a valid .ttf, .otf or .ttc font file")
+                else {
+                    prefs.launchCustomFontPath = saved
+                    prefs.launchFont = "custom"
+                    toast("Launch screen font imported")
+                    current?.onShow()
+                }
+            }
+        }.start()
+    }
+
     fun pickCustomFont() {
         val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -1009,6 +1049,7 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_CUSTOM_THEME && resultCode == RESULT_OK) { data?.data?.let(::applyCustomThemeImage); return }
         if (requestCode == REQ_CUSTOM_FONT && resultCode == RESULT_OK) { data?.data?.let(::saveCustomFont); return }
+        if (requestCode == REQ_LAUNCH_CUSTOM_FONT && resultCode == RESULT_OK) { data?.data?.let(::saveLaunchCustomFont); return }
         if (requestCode == REQ_WAKE) {
             val cb = wakeCallback
             wakeCallback = null
@@ -1212,6 +1253,7 @@ class MainActivity : Activity() {
         private const val REQ_AVATAR = 4
         private const val REQ_CUSTOM_THEME = 13
         private const val REQ_CUSTOM_FONT = 14
+        private const val REQ_LAUNCH_CUSTOM_FONT = 15
         private const val REQ_BACKUP_CREATE = 5
         private const val REQ_BACKUP_OPEN = 6
         private const val REQ_WAKE = 7
