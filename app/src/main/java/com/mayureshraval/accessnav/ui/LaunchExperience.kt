@@ -60,7 +60,7 @@ object LaunchExperience {
             letterSpacing = .16f
             setTextColor(0xFFE8E8E8.toInt())
             gravity = Gravity.CENTER
-            typography.applyTypography(this, 14f, android.graphics.Typeface.MEDIUM)
+            typography.applyTypography(this, 14f, android.graphics.Typeface.NORMAL)
             setShadowLayer(dp(4).toFloat(), 0f, dp(2).toFloat(), 0xAA000000.toInt())
         }
         overlay.addView(byline, FrameLayout.LayoutParams(-1, dp(30), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
