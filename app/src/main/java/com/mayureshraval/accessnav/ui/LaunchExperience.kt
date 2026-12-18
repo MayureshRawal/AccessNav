@@ -114,7 +114,7 @@ object LaunchExperience {
             setShadowLayer(dp(3).toFloat(), 0f, dp(1).toFloat(), 0x99000000.toInt())
         }
         button.addView(label, FrameLayout.LayoutParams(-1, -1))
-        overlay.addView(button, FrameLayout.LayoutParams(-1, dp(prefs.launchButtonHeight * prefs.launchButtonScale), Gravity.TOP or Gravity.LEFT))
+        overlay.addView(button, FrameLayout.LayoutParams(-1, dp((prefs.launchButtonHeight * prefs.launchButtonScale).toInt()), Gravity.TOP or Gravity.LEFT))
         overlay.post {
             val targetWidth = (overlay.width * .82f * prefs.launchButtonScale).toInt().coerceAtMost(overlay.width)
             val params = button.layoutParams as FrameLayout.LayoutParams
