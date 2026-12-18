@@ -156,6 +156,16 @@ class MainActivity : Activity() {
         recreate()
     }
 
+    fun setCustomThemeAccent(color: Int) {
+        val colors = prefs.customThemeColors.orEmpty().split(",").mapNotNull { it.toLongOrNull(16)?.toInt() }
+        if (colors.isEmpty()) return
+        prefs.customThemeColors = (listOf(color) + colors.filterNot { it == color }).joinToString(",") {
+            String.format(java.util.Locale.US, "%08X", it)
+        }
+        prefs.accent = "custom-image"
+        recreate()
+    }
+
     @Suppress("DEPRECATION")
     private fun styleSystemBars(light: Boolean) {
         window.decorView.setBackgroundColor(Palette.BG)
@@ -879,7 +889,7 @@ class MainActivity : Activity() {
                     val bitmap = BitmapFactory.decodeStream(stream)
                     if (bitmap == null) null else {
                         val p = ImagePalette.from(bitmap).maximumColorCount(16).generate()
-                        val selected = listOfNotNull(p.darkMutedSwatch?.rgb, p.darkVibrantSwatch?.rgb, p.vibrantSwatch?.rgb, p.lightMutedSwatch?.rgb, p.lightVibrantSwatch?.rgb, p.mutedSwatch?.rgb).distinct().take(6)
+                        val selected = listOfNotNull(p.vibrantSwatch?.rgb, p.lightVibrantSwatch?.rgb, p.darkVibrantSwatch?.rgb, p.darkMutedSwatch?.rgb, p.lightMutedSwatch?.rgb, p.mutedSwatch?.rgb).distinct().take(6)
                         val safe = if (selected.size >= 3) selected else listOf(0xFF080A0B.toInt(), 0xFF19E600.toInt(), 0xFF087C32.toInt(), 0xFFBFC5C8.toInt(), 0xFFF2F5F4.toInt())
                         safe.joinToString(",") { String.format(java.util.Locale.US, "%08X", it) }
                     }
