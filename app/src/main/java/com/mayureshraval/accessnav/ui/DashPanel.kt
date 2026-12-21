@@ -280,8 +280,8 @@ class DashPanel(private val host: MainActivity) {
                 rangeText.visibility = if (showRange) View.VISIBLE else View.GONE
                 rangeUnit.visibility = rangeText.visibility
                 rangeText.text = range?.let { "≈ ${it.km}" } ?: ""
-                val inReserve = data.fuelBars == 0 || data.fuelBars == 1
-                reserveBanner.visibility = if (inReserve) View.VISIBLE else View.GONE
+                val lowFuel = data.fuelBars == 0 || data.fuelBars == 1
+                reserveBanner.visibility = if (lowFuel) View.VISIBLE else View.GONE
                 reserveBanner.text = "Last reading · Refuel now" + (range?.let { " · about ${it.km} km to reserve" } ?: "")
                 fuelRow.isClickable = true
             }
@@ -321,10 +321,9 @@ class DashPanel(private val host: MainActivity) {
             rangeText.visibility = if (showRange) View.VISIBLE else View.GONE
             rangeUnit.visibility = rangeText.visibility
             rangeText.text = range?.let { "≈ ${it.km}" } ?: ""
-            // The gauge's E bar is blinking: say so in words, not only with the pulse.
             // The gauge's E bar is blinking on the dash: say so in words, not only with the pulse.
-            val inReserve = data.fuelBars == 0 || data.fuelBars == 1
-            reserveBanner.visibility = if (inReserve) View.VISIBLE else View.GONE
+            val lowFuel = data.fuelBars == 0 || data.fuelBars == 1
+            reserveBanner.visibility = if (lowFuel) View.VISIBLE else View.GONE
             reserveBanner.text = "Low fuel · Refuel now" + (range?.let { " about ${it.km} km to reserve" } ?: "")
             fuelRow.isClickable = true
         }

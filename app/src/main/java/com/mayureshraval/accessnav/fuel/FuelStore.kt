@@ -49,11 +49,7 @@ object FuelStore {
     fun range(ctx: Context, odoKm: Int, liveBarsOverride: Int? = null): Range? {
         val spec = spec(ctx) ?: return null
         val raw = state(ctx)
-        val s = if (liveBarsOverride != null && liveBarsOverride != raw.gaugeBars) {
-            raw.copy(gaugeBars = liveBarsOverride)
-        } else {
-            raw
-        }
+        val s = raw.copy(gaugeBars = FuelBook.planningBars(raw, liveBarsOverride))
         return FuelBook.range(s, odoKm, spec, FuelBook.mileage(s.refills), maxBars(ctx))
     }
 

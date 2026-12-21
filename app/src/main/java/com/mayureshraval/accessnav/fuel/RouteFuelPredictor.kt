@@ -101,7 +101,7 @@ object RouteFuelPredictor {
         val totalKm = distanceMeters / 1000.0
         val expectedLitres = if (totalKm > 0.0) totalKm / effectiveKmpl else 0.0
 
-        val liveBars = currentBarsOverride ?: fuelState.gaugeBars
+        val liveBars = FuelBook.planningBars(fuelState, currentBarsOverride)?.coerceIn(0, maxBars)
         if (liveBars == null) {
             return RouteFuelPlan(
                 startBars = null,

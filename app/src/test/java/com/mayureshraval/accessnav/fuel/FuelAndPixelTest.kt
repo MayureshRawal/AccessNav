@@ -175,4 +175,16 @@ class FuelAndPixelTest {
         assertEquals(0, plan.projectedEndBars)
         assertEquals(0, FuelBook.range(state, 130, accessSpec, mileage)!!.km)
     }
+
+    @Test fun noisyRiseDoesNotRestoreRangeAndLongSamplesAreCapped() {
+        val state = FuelState(gaugeBars = 1, segBar = 1, segClean = true, segStartKm = 100,
+            bars = List(6) { BarStat(90.0, 1) })
+        val mileage = Mileage(40.0, null, emptyList(), null)
+        val plan = RouteFuelPredictor.predict(buildNorthLine(60.0), 40000, 3600,
+            emptyList(), state, accessSpec, mileage, 110, currentBarsOverride = 2)
+        assertEquals(1, plan.startBars)
+        assertEquals(24, FuelBook.range(state, 110, accessSpec, mileage)!!.km)
+        assertEquals(24.4, plan.checkpoints.single().atKmFromOrigin, 0.01)
+        assertEquals(0, plan.projectedEndBars)
+    }
 }

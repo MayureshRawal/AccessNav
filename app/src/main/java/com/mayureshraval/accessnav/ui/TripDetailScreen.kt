@@ -291,6 +291,11 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
                     .setItems(rows.toTypedArray(), null).setPositiveButton("Close", null).show()
             })
             grid.addView(ui.text(summary, 13f, Palette.MUTED))
+            val peak = t.jerks.maxOf { it.peak }
+            val rate = if (t.distanceKm > 0) String.format(java.util.Locale.US,
+                " · %.1f jerks/km", t.jerks.size / t.distanceKm) else ""
+            grid.addView(ui.text(String.format(java.util.Locale.US,
+                "Peak acceleration %.1f m/s²%s", peak, rate), 13f, Palette.MUTED))
         }
         val maxC = t.maxEngineC
         val avgC = t.avgEngineC

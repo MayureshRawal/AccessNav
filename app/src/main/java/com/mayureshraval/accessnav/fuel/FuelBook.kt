@@ -1,7 +1,5 @@
 package com.mayureshraval.accessnav.fuel
 
-import kotlin.math.max
-
 /**
  * A refill: the fuel bars went up (or the rider added one by hand).
  * [litres] and [amount] are what the rider typed in; both may be missing.
@@ -220,6 +218,12 @@ object FuelBook {
         return litres * kmpl
     }
 
+    /** Ignore an upward flicker until onReading confirms a refill. */
+    fun planningBars(state: FuelState, live: Int?): Int? {
+        val stable = state.gaugeBars ?: return live
+        return minOf(stable, live ?: stable)
+    }
+
     /** Planning distance to reserve. Never promise the unmeasured fuel below E. */
     data class Budget(val remaining: Double, val lowerBars: List<Double>, val estimated: Boolean) {
         val km = remaining + lowerBars.sum()
@@ -238,7 +242,9 @@ object FuelBook {
             else -> 0.5
         }
         val ridden = if (same) odoKm - s.segStartKm else 0
-        fun full(b: Int) = kmForBar(s, b, spec, kmpl, maxBars).coerceAtLeast(0.0)
+        // A long historical sample must not override poorer current mileage.
+        val nominal = (spec.tankLitres - spec.reserveLitres).coerceAtLeast(0.0) * kmpl / maxBars
+        fun full(b: Int) = kmForBar(s, b, spec, kmpl, maxBars).coerceIn(0.0, nominal)
         val remaining = (full(bars) * fraction - ridden).coerceAtLeast(0.0)
         val lower = (bars - 1 downTo 1).map { full(it) }
         return Budget(remaining, lower, !clean || mileage.average == null || (1..bars).any { s.bars[it].samples == 0 })
