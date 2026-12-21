@@ -4114,6 +4114,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                         Thread {
                             var google: List<SearchSuggestion>? = null
                             var unavailable = false
+                            var backup: List<SearchSuggestion>? = null
                             val (km, matches) = category.find { radiusKm ->
                                 if (generation.get() != request) return@find emptyList()
                                 host.runOnUiThread {
@@ -4135,7 +4136,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                                 if (local.isNotEmpty()) local else {
                                     val fallback = google ?: fetchPlacesTextSearch(category.searchQuery,
                                         origin, key, slow = true, radiusMeters = 30_000.0).also { google = it }
-                                    fallback.filter { (it.distanceMeters ?: Int.MAX_VALUE) <= radius }
+                                    val outsideOverpass = if (unavailable && fallback.isEmpty()) {
+                                        backup ?: fetchNominatimSuggestions(category.searchQuery, origin,
+                                            radiusKm = 30.0).also { backup = it }
+                                    } else fallback
+                                    outsideOverpass.filter { (it.distanceMeters ?: Int.MAX_VALUE) <= radius }
                                 }
                             }
                             host.runOnUiThread {
@@ -4242,12 +4247,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     /** Zero-API nearby POI search via OpenStreetMap Nominatim strictly biased within ~25 km around [origin], sorted closest-first. */
-    private fun fetchNominatimSuggestions(query: String, origin: GeoPoint?): List<SearchSuggestion> {
+    private fun fetchNominatimSuggestions(query: String, origin: GeoPoint?, radiusKm: Double? = null): List<SearchSuggestion> {
         return try {
             val q = URLEncoder.encode(query, "UTF-8")
             val biasParam = if (origin != null) {
-                val latPad = 0.23 // ~25 km
-                val lonPad = 0.25
+                val latPad = radiusKm?.div(110.5) ?: 0.23
+                val longitudeScale = kotlin.math.cos(Math.toRadians(origin.latitude)).coerceAtLeast(0.01)
+                val lonPad = radiusKm?.div(111.3 * longitudeScale) ?: 0.25
                 String.format(
                     Locale.US,
                     "&viewbox=%.4f,%.4f,%.4f,%.4f&bounded=1",
