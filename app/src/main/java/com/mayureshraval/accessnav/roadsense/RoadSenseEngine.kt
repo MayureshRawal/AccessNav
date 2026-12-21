@@ -65,3 +65,50 @@ class RoadSenseEngine {
         const val MIN_BASELINE = 0.08
     }
 }
+
+data class Jerk(val at: Long, val lat: Double, val lng: Double, val peak: Double, val speedKmh: Double) {
+    val severity get() = when {
+        peak >= 12 -> "Severe"
+        peak >= 7 -> "Moderate"
+        else -> "Mild"
+    }
+
+    companion object {
+        fun encode(events: List<Jerk>) = events.joinToString("|") {
+            "${it.at},${it.lat},${it.lng},${it.peak},${it.speedKmh}"
+        }
+
+        fun decode(raw: String?) = raw.orEmpty().split('|').mapNotNull {
+            val f = it.split(',')
+            if (f.size != 5) null else runCatching {
+                Jerk(f[0].toLong(), f[1].toDouble(), f[2].toDouble(), f[3].toDouble(), f[4].toDouble())
+            }.getOrNull()
+        }
+    }
+}
+
+/** Detect short acceleration pulses above the mount's running noise floor (m/s²). */
+class ImpactFilter {
+    private var noise = 0.5
+    private var previous = 0.0
+    private var lastSample = -1000L
+    private var lastImpact = -2000L
+    private var warmup = 40
+
+    fun sample(ms: Long, acceleration: Double, speedKmh: Double, ageMs: Long, accuracy: Float): Double? {
+        if (ms - lastSample > 200) warmup = 40
+        lastSample = ms
+        val threshold = maxOf(4.0, 4 * noise)
+        noise += 0.03 * (minOf(acceleration, threshold) - noise)
+        val peak = maxOf(previous, acceleration)
+        val pulse = previous >= threshold && acceleration >= threshold
+        previous = acceleration
+        if (warmup > 0) {
+            warmup--
+            return null
+        }
+        if (!pulse || speedKmh < 8 || ageMs !in 0..4500 || accuracy !in 0f..25f || ms - lastImpact < 1500) return null
+        lastImpact = ms
+        return peak
+    }
+}

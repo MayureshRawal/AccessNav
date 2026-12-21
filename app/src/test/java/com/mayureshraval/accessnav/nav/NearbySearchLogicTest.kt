@@ -80,3 +80,18 @@ class NearbySearchLogicTest {
         assertTrue(fastHighway < cloggedStreet)
     }
 }
+
+class HelpPlaceTest {
+    @Test fun expandsOnlyUntilFirstMatch() {
+        val seen = mutableListOf<Int>()
+        val result = HelpPlace.GARAGE.find { km ->
+            seen += km
+            if (km == 15) listOf("Repair") else emptyList()
+        }
+        assertEquals(listOf(5, 10, 15), seen)
+        assertEquals(15 to listOf("Repair"), result)
+        seen.clear()
+        HelpPlace.HOSPITAL.find { seen += it; emptyList<String>() }
+        assertEquals(listOf(5, 10, 15, 20, 25, 30), seen)
+    }
+}

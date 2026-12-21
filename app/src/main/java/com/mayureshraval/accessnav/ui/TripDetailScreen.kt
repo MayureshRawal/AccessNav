@@ -279,6 +279,19 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
         cells.chunked(2).forEach { pair ->
             grid.addView(ui.hstack(8, *pair.map { (k, v) -> cell(k, v) }.toTypedArray(), weighted = true))
         }
+        if (t.jerks.isNotEmpty()) {
+            val counts = t.jerks.groupingBy { it.severity }.eachCount()
+            val summary = counts.entries.joinToString(" · ") { "${it.value} ${it.key}" }
+            grid.addView(ui.button("RoadSense · ${t.jerks.size} jerks", Ui.Btn.SECONDARY) {
+                val rows = t.jerks.map {
+                    String.format(java.util.Locale.US, "%s · %.1f m/s² · %.0f km/h\n%.5f, %.5f",
+                        it.severity, it.peak, it.speedKmh, it.lat, it.lng)
+                }
+                android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle(summary)
+                    .setItems(rows.toTypedArray(), null).setPositiveButton("Close", null).show()
+            })
+            grid.addView(ui.text(summary, 13f, Palette.MUTED))
+        }
         val maxC = t.maxEngineC
         val avgC = t.avgEngineC
         if (maxC != null && avgC != null) {

@@ -1,5 +1,7 @@
 package com.mayureshraval.accessnav.trips
 
+import com.mayureshraval.accessnav.roadsense.RideSensor
+
 import android.annotation.SuppressLint
 import android.content.Context
 import android.location.Location
@@ -104,6 +106,7 @@ object RouteRecorder {
 
     private const val FLUSH_EVERY = 15
 
+    private var sensor: RideSensor? = null
     private var tripId: Long? = null
     private var appContext: Context? = null
     private var last: RoutePoint? = null
@@ -154,6 +157,10 @@ object RouteRecorder {
     @SuppressLint("MissingPermission")
     private fun listen(ctx: Context, mode: GpsPlan.Mode) {
         if (mode == listening) return
+        if (mode == GpsPlan.Mode.OFF) {
+            sensor?.stop()
+            sensor = null
+        }
         val lm = ctx.getSystemService(LocationManager::class.java) ?: return
         try {
             lm.removeUpdates(listener)
@@ -184,6 +191,9 @@ object RouteRecorder {
                 }
             }
             listening = mode
+            val id = tripId ?: return
+            val app = ctx.applicationContext
+            if (sensor == null) sensor = RideSensor(app) { TripLog.onJerk(app, id, it) }
         } catch (e: SecurityException) {
             AppLog.d("Route", "No location permission for the route")
         } catch (e: Exception) {
@@ -194,6 +204,7 @@ object RouteRecorder {
     private fun onLocation(loc: Location) {
         val ctx = appContext ?: return
         val id = tripId ?: return
+        sensor?.fix = loc
         fixes++
         if (fixes == 1) {
             val made = if (isMock(loc)) " (made up by a mock location app)" else ""

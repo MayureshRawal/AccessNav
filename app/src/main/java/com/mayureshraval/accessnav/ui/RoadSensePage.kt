@@ -73,7 +73,7 @@ object RoadSensePage {
         refreshReports?.invoke()
         return SettingsPage(
             host,
-            "RoadSense · Local Test",
+            "RoadSense",
             listOf(
                 ui.card(
                     ui.text("Experimental road-surface recorder", 17f, Palette.TEXT, Ui.Weight.BOLD),
@@ -92,7 +92,7 @@ object RoadSensePage {
                 reportsCard,
                 clearButton,
                 ui.text(
-                    "No cloud, no accounts and no sharing. Recording runs only while this page is open. Leaving this page stops it.",
+                    "The surface test stops when you leave this page. With route recording on, RoadSense also saves jerks with GPS position, speed and severity in trip history. These are estimates affected by phone mounting.",
                     12f, Palette.MUTED,
                 ),
             ),

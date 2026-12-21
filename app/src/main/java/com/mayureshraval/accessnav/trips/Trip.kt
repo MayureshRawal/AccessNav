@@ -1,5 +1,7 @@
 package com.mayureshraval.accessnav.trips
 
+import com.mayureshraval.accessnav.roadsense.Jerk
+
 /** One saved ride, from ignition on to ignition off. */
 data class Trip(
     /** Start time in ms; also the trip's id. */
@@ -39,6 +41,7 @@ data class Trip(
     /** Engine temperature at switch-on and when moving off, for the warm-up. */
     val warmFromC: Int? = null,
     val warmToC: Int? = null,
+    val jerks: List<Jerk> = emptyList(),
 ) {
     val id: Long get() = start
 
@@ -105,6 +108,7 @@ object TripMerge {
             topSpeedKmh = maxOf(first.topSpeedKmh, second.topSpeedKmh),
             endOdo = second.endOdo,
             name = first.name ?: second.name,
+            jerks = first.jerks + second.jerks,
             starred = first.starred || second.starred,
             startLat = first.startLat ?: second.startLat,
             startLng = first.startLng ?: second.startLng,
@@ -184,6 +188,7 @@ object TripMerge {
                 endOdo = nextOdo,
                 name = if (idx == 0) t.name else null,
                 starred = t.starred,
+                jerks = t.jerks.filter { it.at in leg.start..leg.end },
                 startLat = if (idx == 0) t.startLat else startStop?.lat,
                 startLng = if (idx == 0) t.startLng else startStop?.lng,
                 endLat = if (idx == lastIdx) t.endLat else endStop?.lat,

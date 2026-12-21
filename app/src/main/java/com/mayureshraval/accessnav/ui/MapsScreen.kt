@@ -3,6 +3,7 @@ package com.mayureshraval.accessnav.ui
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
+import com.mayureshraval.accessnav.nav.HelpPlace
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -1350,6 +1351,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         rightControlsCol = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.END
+            addView(Emergency.button(host) { showNearbyHelp() }.apply {
+                contentDescription = "Nearby emergency services"
+            }, LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)).apply { bottomMargin = ui.dp(8) })
             addView(compassBtn, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)).apply { bottomMargin = ui.dp(8) })
             addView(voiceFloatingRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = ui.dp(8) })
             addView(satelliteCircleBtn, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)).apply { bottomMargin = ui.dp(8) })
@@ -4057,6 +4061,53 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         return (prefix + merged).take(6)
     }
 
+    private fun showNearbyHelp() {
+        val categories = HelpPlace.values()
+        AlertDialog.Builder(host, host.dialogTheme).setTitle("Find help nearby")
+            .setItems(categories.map { it.title }.toTypedArray()) { _, i -> searchHelp(categories[i]) }
+            .setNeutralButton("Emergency numbers") { _, _ -> Emergency.show(host) }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun searchHelp(category: HelpPlace) {
+        val origin = currentPos ?: return host.toast("Waiting for your location")
+        val progress = AlertDialog.Builder(host, host.dialogTheme).setTitle(category.title)
+            .setMessage("Searching within 5 km…").setNegativeButton("Cancel", null).show()
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean()
+        progress.setOnDismissListener { cancelled.set(true) }
+        Thread {
+            val result = runCatching {
+                category.find { km ->
+                    if (cancelled.get()) throw InterruptedException()
+                    host.runOnUiThread { progress.setMessage("Searching within $km km…") }
+                    val radius = km * 1000
+                    val query = "[out:json][timeout:6];nwr${category.filter}" +
+                        "(around:$radius,${origin.latitude},${origin.longitude});out center;"
+                    overpassResults(query, origin, category.title)
+                        .filter { (it.distanceMeters ?: Int.MAX_VALUE) <= radius }.take(20)
+                }
+            }
+            host.runOnUiThread {
+                if (!progress.isShowing || host.isFinishing || host.isDestroyed) return@runOnUiThread
+                progress.dismiss()
+                val (km, places) = result.getOrElse {
+                    host.toast("Nearby search unavailable. Check your connection and retry.")
+                    return@runOnUiThread
+                }
+                if (places.isEmpty()) {
+                    host.toast("No results within 30 km")
+                    return@runOnUiThread
+                }
+                val labels = places.map {
+                    "${it.title} · ${it.distanceMeters} m\n${it.subtitle}"
+                }
+                AlertDialog.Builder(host, host.dialogTheme).setTitle("${category.title} within $km km")
+                    .setItems(labels.toTypedArray()) { _, i -> pickSuggestion(places[i]) }
+                    .setNegativeButton("Close", null).show()
+            }
+        }.start()
+    }
+
     /** Zero-API nearby POI finder via OpenStreetMap Overpass around [origin] (25 km radius, closest-first). */
     private fun fetchOverpassNearbyPois(query: String, origin: GeoPoint): List<SearchSuggestion> {
         val pattern = NearbySearchLogic.buildOsmNameRegex(query)
@@ -4069,6 +4120,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             pattern, origin.latitude, origin.longitude,
             pattern, origin.latitude, origin.longitude,
         )
+        return overpassResults(ql, origin)
+    }
+
+    private fun overpassResults(ql: String, origin: GeoPoint, fallback: String? = null): List<SearchSuggestion> {
         val endpoints = listOf(
             "https://overpass-api.de/api/interpreter",
             "https://overpass.kumi.systems/api/interpreter",
@@ -4078,7 +4133,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val conn = (URL(ep).openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     connectTimeout = 1_600
-                    readTimeout = 1_800
+                    readTimeout = if (fallback == null) 1_800 else 8_000
                     doOutput = true
                     setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
                     setRequestProperty("User-Agent", "MayureshAccessNav/1.0")
@@ -4086,7 +4141,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val body = "data=" + URLEncoder.encode(ql, "UTF-8")
                 conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
                 if (conn.responseCode !in 200..299) continue
-                val els = JSONObject(conn.inputStream.bufferedReader().use { it.readText() }).optJSONArray("elements") ?: continue
+                val response = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                if (response.has("remark")) continue
+                val els = response.optJSONArray("elements") ?: continue
                 val out = ArrayList<SearchSuggestion>(els.length())
                 for (i in 0 until els.length()) {
                     val el = els.optJSONObject(i) ?: continue
@@ -4095,7 +4152,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     val lon = if (el.has("lon")) el.optDouble("lon", Double.NaN) else center?.optDouble("lon", Double.NaN) ?: Double.NaN
                     if (lat.isNaN() || lon.isNaN()) continue
                     val tags = el.optJSONObject("tags") ?: continue
-                    val title = tags.optString("name").trim().ifBlank { tags.optString("brand").trim() }
+                    val title = tags.optString("name").trim().ifBlank { tags.optString("brand").trim() }.ifBlank { fallback.orEmpty() }
                     if (title.isBlank()) continue
                     val sub = listOfNotNull(
                         tags.optString("addr:street").trim().takeIf { it.isNotEmpty() },
@@ -4110,6 +4167,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             } catch (_: Exception) {
             }
         }
+        if (fallback != null) error("Overpass unavailable")
         return emptyList()
     }
 

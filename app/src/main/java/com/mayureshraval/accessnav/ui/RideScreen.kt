@@ -137,6 +137,7 @@ class RideScreen(host: MainActivity) : Screen(host) {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(ui.dp(4), 0, 0, 0)
             addView(ui.vstack(2, dateLine, titleRow), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(Emergency.button(host) { Emergency.show(host) }, LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)).apply { marginEnd = ui.dp(8) })
             addView(avatar, LinearLayout.LayoutParams(ui.dp(46), ui.dp(46)))
         }
 

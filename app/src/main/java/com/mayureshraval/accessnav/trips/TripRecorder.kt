@@ -1,5 +1,7 @@
 package com.mayureshraval.accessnav.trips
 
+import com.mayureshraval.accessnav.roadsense.Jerk
+
 import com.mayureshraval.accessnav.protocol.BikeData
 
 /**
@@ -68,6 +70,7 @@ class TripRecorder {
         val keyOnAt: Long? = null,
         val keyOnTemp: Int? = null,
         val restTemp: Int? = null,
+        val jerks: List<Jerk> = emptyList(),
     ) {
         /** Warmed up before moving off: long enough, and the engine got hotter. */
         val warmedUp: Boolean
@@ -82,6 +85,7 @@ class TripRecorder {
             }
             val warm = warmedUp
             return Trip(
+                jerks = jerks,
                 start = start,
                 end = lastAt,
                 distanceKm = Math.round(distanceKm * 10) / 10.0,
@@ -123,20 +127,21 @@ class TripRecorder {
             legs.joinToString("|") { "${it.start},${it.end},${it.distanceKm},${it.movingSeconds},${it.topSpeedKmh}" },
             stops.joinToString("|") { "${it.arrive},${it.depart},${it.lat ?: ""},${it.lng ?: ""},${it.warmUpSeconds}" },
             movedAt ?: "", tempStart ?: "", tempAtMove ?: "", keyOffStop,
-            keyOnAt ?: "", keyOnTemp ?: "", restTemp ?: "",
+            keyOnAt ?: "", keyOnTemp ?: "", restTemp ?: "", Jerk.encode(jerks),
         ).joinToString(";")
 
         companion object {
             fun decode(s: String?): Active? {
                 val p = s?.split(';') ?: return null
                 // 13 fields at first, 16 with engine temperature, 25 with stops, 32 with warm-ups.
-                if (p.size != 13 && p.size != 16 && p.size != 25 && p.size != 32) return null
+                if (p.size != 13 && p.size != 16 && p.size != 25 && p.size != 32 && p.size != 33) return null
                 return try {
                     val start = p[0].toLong()
                     Active(
                         start, p[1].toLong(), p[2].toInt(), p[3].toInt(), p[4].toDouble(),
                         p[5].toInt(), p[6].toDouble(), p[7].toLong(), p[8].toInt(),
                         p[9].toDoubleOrNull(), p[10].toDoubleOrNull(), p[11].toDoubleOrNull(), p[12].toDoubleOrNull(),
+                        jerks = Jerk.decode(p.getOrNull(32)),
                         engineMax = p.getOrNull(13)?.toIntOrNull(),
                         engineSum = p.getOrNull(14)?.toLongOrNull() ?: 0,
                         engineCount = p.getOrNull(15)?.toIntOrNull() ?: 0,
