@@ -3,6 +3,7 @@ package com.mayureshraval.accessnav.ui
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
+import com.mayureshraval.accessnav.nav.HelpPlace
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -189,6 +190,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var activeFuelRiskNote: String? = null
     private var fuelRiskWarnedKey: String? = null
     private var fuelCheckGen = 0
+    private var lastFuelUpdateMs = 0L
     private var e20Price: E20PriceLookup.Price? = null
     private var e20PriceFetchAtMs = 0L
     private var e20PriceLoading = false
@@ -441,7 +443,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val minFuelRiskText: TextView
     private val minFuelCard: LinearLayout
     private val minFuelSummaryText: TextView
-    private val minFuelBarsRow: android.widget.ProgressBar
+    private val minFuelBarsRow: RouteFuelGaugeView
 
     // 3D API Map HUD widgets
     private val navTopWrap: LinearLayout
@@ -458,7 +460,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val fuelPlanText: TextView
     private val fuelEstimateToggleBtn: TextView
     private var fuelEstimateVisible: Boolean = true
-    private val fuelGaugeView: android.widget.ProgressBar
+    private val fuelGaugeView: RouteFuelGaugeView
     private val navTurnRing = TurnRingView(ui.ctx)
     private val navStatusBadge: TextView
     private val navDistText: TextView
@@ -666,21 +668,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             addView(minFuelRiskText)
         }
         minFuelSummaryText = ui.text("", 12f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM)
-        minFuelBarsRow = android.widget.ProgressBar(ui.ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 5
-            progress = 0
-            progressTintList = android.content.res.ColorStateList.valueOf(Palette.ACCENT)
-            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Palette.BORDER)
-            minHeight = ui.dp(8)
-            maxHeight = ui.dp(8)
-        }
+        minFuelBarsRow = RouteFuelGaugeView(ui.ctx, ui::dp)
         minFuelCard = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
             background = ui.rounded(Palette.INSET, 12, Palette.BORDER)
             setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8))
             visibility = View.GONE
             addView(minFuelSummaryText)
-            addView(minFuelBarsRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(8)).apply {
+            addView(minFuelBarsRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(24)).apply {
                 topMargin = ui.dp(8)
             })
             addView(ui.text("Set / edit petrol rate", 11f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
@@ -1357,6 +1352,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         rightControlsCol = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.END
+            addView(Emergency.button(host) { showNearbyHelp() }.apply {
+                contentDescription = "Nearby emergency services"
+            }, LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)).apply { bottomMargin = ui.dp(8) })
             addView(compassBtn, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)).apply { bottomMargin = ui.dp(8) })
             addView(voiceFloatingRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = ui.dp(8) })
             addView(satelliteCircleBtn, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)).apply { bottomMargin = ui.dp(8) })
@@ -1572,13 +1570,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 pushFuelMarkersToJs()
             }
         }
-        fuelGaugeView = android.widget.ProgressBar(ui.ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 5
-            progressTintList = android.content.res.ColorStateList.valueOf(Palette.ACCENT)
-            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Palette.BORDER)
-            minHeight = ui.dp(8)
-            maxHeight = ui.dp(8)
-        }
+        fuelGaugeView = RouteFuelGaugeView(ui.ctx, ui::dp)
         fuelSummaryBox = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
             background = ui.rounded(Palette.INSET, 12, Palette.BORDER)
@@ -1590,7 +1582,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 addView(fuelPlanText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 addView(fuelEstimateToggleBtn)
             })
-            addView(fuelGaugeView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(8)).apply {
+            addView(fuelGaugeView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(24)).apply {
                 topMargin = ui.dp(8)
             })
             addView(ui.text("Set / edit petrol rate", 11f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
@@ -2992,7 +2984,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (externalReroutePending && externalNavSnap != null && isGps && acc <= 25f) {
             maybeAutoRerouteSyncedRoute(externalNavSnap!!, distanceIncreased = false, freshGpsFix = true)
         }
-        if (destPos != null || activeFuelPlan != null) refreshE20PriceIfNeeded()
+        if ((navActive || externalNavSnap != null) && nowMs - lastFuelUpdateMs >= 15_000L) {
+            updateFuelPredictionAndPumpCheck(checkPumps = false)
+        } else if (destPos != null || activeFuelPlan != null) refreshE20PriceIfNeeded()
     }
 
     private fun togglePinDropMode() {
@@ -4070,6 +4064,53 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         return (prefix + merged).take(6)
     }
 
+    private fun showNearbyHelp() {
+        val categories = HelpPlace.values()
+        AlertDialog.Builder(host, host.dialogTheme).setTitle("Find help nearby")
+            .setItems(categories.map { it.title }.toTypedArray()) { _, i -> searchHelp(categories[i]) }
+            .setNeutralButton("Emergency numbers") { _, _ -> Emergency.show(host) }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun searchHelp(category: HelpPlace) {
+        val origin = rawGpsPos ?: currentPos ?: return host.toast("Waiting for your location")
+        val progress = AlertDialog.Builder(host, host.dialogTheme).setTitle(category.title)
+            .setMessage("Searching within 5 km…").setNegativeButton("Cancel", null).show()
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean()
+        progress.setOnDismissListener { cancelled.set(true) }
+        Thread {
+            val result = runCatching {
+                category.find { km ->
+                    if (cancelled.get()) throw InterruptedException()
+                    host.runOnUiThread { progress.setMessage("Searching within $km km…") }
+                    val radius = km * 1000
+                    val query = "[out:json][timeout:6];nwr${category.filter}" +
+                        "(around:$radius,${origin.latitude},${origin.longitude});out center;"
+                    overpassResults(query, origin, category.title)
+                        .filter { (it.distanceMeters ?: Int.MAX_VALUE) <= radius }.take(20)
+                }
+            }
+            host.runOnUiThread {
+                if (!progress.isShowing || host.isFinishing || host.isDestroyed) return@runOnUiThread
+                progress.dismiss()
+                val (km, places) = result.getOrElse {
+                    host.toast("Nearby search unavailable. Check your connection and retry.")
+                    return@runOnUiThread
+                }
+                if (places.isEmpty()) {
+                    host.toast("No results within 30 km")
+                    return@runOnUiThread
+                }
+                val labels = places.map {
+                    "${it.title} · ${it.distanceMeters} m\n${it.subtitle}"
+                }
+                AlertDialog.Builder(host, host.dialogTheme).setTitle("${category.title} within $km km")
+                    .setItems(labels.toTypedArray()) { _, i -> pickSuggestion(places[i]) }
+                    .setNegativeButton("Close", null).show()
+            }
+        }.start()
+    }
+
     /** Zero-API nearby POI finder via OpenStreetMap Overpass around [origin] (25 km radius, closest-first). */
     private fun fetchOverpassNearbyPois(query: String, origin: GeoPoint): List<SearchSuggestion> {
         val pattern = NearbySearchLogic.buildOsmNameRegex(query)
@@ -4082,6 +4123,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             pattern, origin.latitude, origin.longitude,
             pattern, origin.latitude, origin.longitude,
         )
+        return overpassResults(ql, origin)
+    }
+
+    private fun overpassResults(ql: String, origin: GeoPoint, fallback: String? = null): List<SearchSuggestion> {
         val endpoints = listOf(
             "https://overpass-api.de/api/interpreter",
             "https://overpass.kumi.systems/api/interpreter",
@@ -4091,7 +4136,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val conn = (URL(ep).openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     connectTimeout = 1_600
-                    readTimeout = 1_800
+                    readTimeout = if (fallback == null) 1_800 else 8_000
                     doOutput = true
                     setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
                     setRequestProperty("User-Agent", "MayureshAccessNav/1.0")
@@ -4099,7 +4144,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val body = "data=" + URLEncoder.encode(ql, "UTF-8")
                 conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
                 if (conn.responseCode !in 200..299) continue
-                val els = JSONObject(conn.inputStream.bufferedReader().use { it.readText() }).optJSONArray("elements") ?: continue
+                val response = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                if (response.has("remark")) continue
+                val els = response.optJSONArray("elements") ?: continue
                 val out = ArrayList<SearchSuggestion>(els.length())
                 for (i in 0 until els.length()) {
                     val el = els.optJSONObject(i) ?: continue
@@ -4108,7 +4155,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     val lon = if (el.has("lon")) el.optDouble("lon", Double.NaN) else center?.optDouble("lon", Double.NaN) ?: Double.NaN
                     if (lat.isNaN() || lon.isNaN()) continue
                     val tags = el.optJSONObject("tags") ?: continue
-                    val title = tags.optString("name").trim().ifBlank { tags.optString("brand").trim() }
+                    val title = tags.optString("name").trim().ifBlank { tags.optString("brand").trim() }.ifBlank { fallback.orEmpty() }
                     if (title.isBlank()) continue
                     val sub = listOfNotNull(
                         tags.optString("addr:street").trim().takeIf { it.isNotEmpty() },
@@ -4123,6 +4170,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             } catch (_: Exception) {
             }
         }
+        if (fallback != null) error("Overpass unavailable")
         return emptyList()
     }
 
@@ -6748,7 +6796,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val mileage = FuelStore.mileage(host)
         val liveBike = DashService.liveBike
         val odoKm = liveBike?.odoKm ?: fuelState.lastOdoKm ?: 0
-        val currentBars = liveBike?.fuelBars ?: fuelState.gaugeBars
+        val currentBars = com.mayureshraval.accessnav.fuel.FuelBook.planningBars(fuelState, liveBike?.fuelBars)
         val distM = routeDistanceM ?: 0
         val durS = routeDurationSec ?: 0
 
@@ -6781,11 +6829,22 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             return
         }
 
+        lastFuelUpdateMs = System.currentTimeMillis()
+        // Remaining distance starts at the snapped position, even when the
+        // original route stays on the map for the travelled portion.
+        val here = lastProgressPoint
+        val seg = lastProgressSegIdx
+        val trim = (navActive || externalNavSnap != null) && here != null &&
+            seg >= 0 && seg < activeRoutePoints.lastIndex
+        val ahead = if (trim && here != null) listOf(here) + activeRoutePoints.drop(seg + 1) else activeRoutePoints
+        val traffic = if (!trim) activeTrafficIntervals else activeTrafficIntervals
+            .filter { it.endIdx > seg }
+            .map { it.copy(startIdx = (it.startIdx - seg).coerceAtLeast(0), endIdx = it.endIdx - seg) }
         val plan = RouteFuelPredictor.predict(
-            points = activeRoutePoints.map { it.toNav() },
+            points = ahead.map { it.toNav() },
             distanceMeters = distM,
             durationSeconds = durS,
-            trafficIntervals = activeTrafficIntervals,
+            trafficIntervals = traffic,
             fuelState = fuelState,
             spec = spec,
             mileage = mileage,
@@ -6793,7 +6852,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             maxBars = FuelStore.maxBars(host),
             currentBarsOverride = liveBike?.fuelBars,
         )
+        if (activeFuelPlan?.startBars != plan.startBars || plan.dropToTwoPoint == null) {
+            fuelCheckGen++
+            activeFuelRiskNote = null
+        }
         activeFuelPlan = plan
+        refreshFuelUi()
         pushFuelMarkersToJs()
 
         val barsNow = plan.startBars
@@ -6814,7 +6878,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val res = FuelStationFinder.checkPumpsWithin40Km(checkPt.latitude, checkPt.longitude)
                 host.runOnUiThread {
                     if (gen != fuelCheckGen) return@runOnUiThread
-                    if (res.checkSucceeded && res.pumpsFound == 0) {
+                    val nearest = res.nearestKm
+                    val available = (plan.rangeKm ?: 0) - (dropKm ?: 0.0)
+                    if (res.checkSucceeded && nearest != null && nearest > available && barsNow != null && barsNow <= 2) {
+                        activeFuelRiskNote = "Nearest known pump beyond estimated range to reserve · Seek assistance"
+                    } else if (res.checkSucceeded && res.pumpsFound == 0) {
                         val msg = if (barsNow != null && barsNow <= 2) {
                             "⚠ LOW FUEL ($barsNow▮) · No petrol pumps within 40 km!"
                         } else {
@@ -6923,31 +6991,20 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val plan = activeFuelPlan
         if (plan == null || prefs.travelMode == Prefs.TRAVEL_WALK || (destPos == null && (routeDistanceM ?: 0) <= 0)) {
             fuelSummaryBox.visibility = View.GONE
-            fuelGaugeView.progress = 0
+            fuelGaugeView.setLevels(null, null)
             fuelGaugeView.visibility = View.GONE
             minFuelCard.visibility = View.GONE
-            minFuelBarsRow.progress = 0
+            minFuelBarsRow.setLevels(null, null)
             minFuelBarsRow.visibility = View.GONE
             return
         }
 
         val currentBars = plan.startBars
-        val liveBike = DashService.liveBike
-        val fuelState = FuelStore.state(host)
-        val odoKm = liveBike?.odoKm ?: fuelState.lastOdoKm ?: 0
-        val range = FuelStore.range(host, odoKm, currentBars)
         val rate = currentE20Rate()
-        val cost = RouteFuelPredictor.estimateE20Cost(
-            distanceMeters = routeDistanceM ?: 0,
-            durationSeconds = routeDurationSec ?: 0,
-            trafficIntervals = activeTrafficIntervals,
-            pointCount = activeRoutePoints.size,
-            rateInrPerLitre = rate ?: 0.0,
-        )
-        val rangeText = range?.let { "~${it.km} km left" } ?: "Range unavailable"
+        val rangeText = plan.rangeKm?.let { "~$it km to reserve" } ?: "Range unavailable"
         val fuelText = currentBars?.let { "Fuel ${it}/5" } ?: "Fuel level unavailable"
         val costText = if (rate != null) {
-            "Trip ${RouteFuelPredictor.formatCostRupees(cost.minCostInr)}–${RouteFuelPredictor.formatCostRupees(cost.maxCostInr)}"
+            "Trip ≈ ${RouteFuelPredictor.formatCostRupees(plan.expectedLitresUsed * rate)}"
         } else {
             "Trip cost unavailable"
         }
@@ -6960,19 +7017,25 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             e20PriceLoading -> "Petrol rate loading…"
             else -> "Petrol rate not found · Add manually"
         }
-        val simpleSummary = "$fuelText · $rangeText\n$costText · $rateText"
+        val advice = when {
+            currentBars == null -> ""
+            currentBars <= 1 || plan.projectedEndBars == 0 -> " · Refuel now"
+            plan.projectedEndBars == 1 -> " · Plan a fuel stop"
+            else -> ""
+        }
+        val simpleSummary = "$fuelText · $rangeText$advice\n$costText · $rateText"
         fuelPlanText.text = simpleSummary
         fuelPlanText.maxLines = 3
         if (currentBars != null) {
             fuelGaugeView.visibility = View.VISIBLE
-            fuelGaugeView.progress = currentBars.coerceIn(0, 5)
+            fuelGaugeView.setLevels(currentBars, plan.projectedEndBars)
         } else {
-            fuelGaugeView.progress = 0
+            fuelGaugeView.setLevels(null, null)
             fuelGaugeView.visibility = View.GONE
         }
         minFuelSummaryText.text = simpleSummary
         minFuelSummaryText.maxLines = 3
-        minFuelBarsRow.progress = currentBars?.coerceIn(0, 5) ?: 0
+        minFuelBarsRow.setLevels(currentBars, plan.projectedEndBars)
         minFuelBarsRow.visibility = if (currentBars != null) View.VISIBLE else View.GONE
         val isNavNow = (navActive && destPos != null) || (!navActive && externalNavSnap != null)
         fuelSummaryBox.visibility = if (!isNavNow || sheetExpanded) View.VISIBLE else View.GONE
@@ -7518,7 +7581,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
                 function fuelPinSvg(bars, kmText, colorHex) {
                   // Larger, clearer petrol markers so remaining bars are readable along the route.
-                  const barLabel = (bars <= 0 ? 'Refill' : (bars + '/5'));
+                  const barLabel = (bars <= 0 ? 'Reserve' : (bars + '/5'));
                   const textStr = barLabel + ' · ' + kmText;
                   let segs = '';
                   for (let i = 0; i < 5; i++) {
@@ -7580,7 +7643,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       marker = new google.maps.Marker({
                         position: position,
                         map: map,
-                        title: (f.bars <= 0 ? 'Refill here' : ('Fuel ' + f.bars + '/5 bars')) + ' · ' + f.km,
+                        title: (f.bars <= 0 ? 'Reserve starts' : ('Fuel ' + f.bars + '/5 bars')) + ' · ' + f.km,
                         zIndex: 55,
                         clickable: false,
                         optimized: false,
@@ -7593,7 +7656,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       fuelMarkers.set(key, marker);
                     } else {
                       marker.setPosition(position);
-                      marker.setTitle((f.bars <= 0 ? 'Refill here' : ('Fuel ' + f.bars + '/5 bars')) + ' · ' + f.km);
+                      marker.setTitle((f.bars <= 0 ? 'Reserve starts' : ('Fuel ' + f.bars + '/5 bars')) + ' · ' + f.km);
                       marker.setIcon({
                         url: iconUrl,
                         scaledSize: new google.maps.Size(132, 44),

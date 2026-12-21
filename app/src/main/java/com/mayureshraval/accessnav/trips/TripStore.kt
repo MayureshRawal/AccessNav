@@ -1,5 +1,7 @@
 package com.mayureshraval.accessnav.trips
 
+import com.mayureshraval.accessnav.roadsense.Jerk
+
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -208,6 +210,7 @@ object TripStore {
         put("odo0", t.startOdo)
         put("odo1", t.endOdo)
         put("starred", t.starred)
+        if (t.jerks.isNotEmpty()) put("jerks", Jerk.encode(t.jerks))
         t.name?.let { put("name", it) }
         t.startLat?.let { put("lat0", it) }
         t.startLng?.let { put("lng0", it) }
@@ -259,6 +262,7 @@ object TripStore {
             startOdo = o.getInt("odo0"),
             endOdo = o.getInt("odo1"),
             name = s("name"),
+            jerks = Jerk.decode(o.optString("jerks")),
             starred = o.optBoolean("starred"),
             startLat = d("lat0"),
             startLng = d("lng0"),

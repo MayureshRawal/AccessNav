@@ -49,6 +49,8 @@ class RouteFuelGaugeView(
         val clampedStart = start?.coerceIn(0, 5)
         val clampedEnd = projectedEnd?.coerceIn(0, 5)
         if (clampedStart == startBars && clampedEnd == endBars) return
+        contentDescription = if (clampedStart == null || clampedEnd == null) "Fuel unavailable"
+            else "Fuel $clampedStart of 5 bars, expected $clampedEnd at destination"
         startBars = clampedStart
         endBars = clampedEnd
         updateAnimator()
@@ -62,7 +64,7 @@ class RouteFuelGaugeView(
     }
 
     private fun updateAnimator() {
-        if (shouldBlink() && isAttachedToWindow) {
+        if (shouldBlink() && isAttachedToWindow && isShown && windowVisibility == VISIBLE) {
             if (animator == null) {
                 animator = ValueAnimator.ofFloat(1f, 0.20f).apply {
                     duration = 720L
@@ -85,6 +87,11 @@ class RouteFuelGaugeView(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        updateAnimator()
+    }
+
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
         updateAnimator()
     }
 

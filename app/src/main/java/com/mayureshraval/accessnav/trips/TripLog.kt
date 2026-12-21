@@ -1,5 +1,7 @@
 package com.mayureshraval.accessnav.trips
 
+import com.mayureshraval.accessnav.roadsense.Jerk
+
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -257,6 +259,13 @@ object TripLog {
         recorder.active = TripRecorder.Active.decode(Prefs(ctx).activeTrip)
         // Started with a ride open and no word from the dash for a while: the bike is off.
         bikeOff = !keyOn && recorder.active?.let { Clock.now() - it.lastAt > 45_000L } == true
+    }
+
+    internal fun onJerk(ctx: Context, id: Long, jerk: Jerk) {
+        val active = recorder.active ?: return
+        if (active.start != id || jerk.at < id) return
+        recorder.active = active.copy(jerks = active.jerks + jerk)
+        persist(ctx)
     }
 
     private fun persist(ctx: Context) {

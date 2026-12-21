@@ -156,3 +156,20 @@ object NearbySearchLogic {
         return false
     }
 }
+
+enum class HelpPlace(val title: String, val filter: String) {
+    GARAGE("Garages", """["shop"~"^(car_repair|motorcycle_repair|motorcycle|tyres)$"]"""),
+    HOSPITAL("Hospitals", """["amenity"="hospital"]"""),
+    TOILET("Toilets", """["amenity"="toilets"]"""),
+    FOOD("Restaurants", """["amenity"="restaurant"]"""),
+    PHARMACY("Pharmacies", """["amenity"="pharmacy"]"""),
+    PETROL("Petrol pumps", """["amenity"="fuel"]""");
+
+    fun <T> find(search: (Int) -> List<T>): Pair<Int, List<T>> {
+        for (km in 5..30 step 5) {
+            val results = search(km)
+            if (results.isNotEmpty()) return km to results
+        }
+        return 30 to emptyList()
+    }
+}
