@@ -281,6 +281,12 @@ class TripsScreen(host: MainActivity) : Screen(host) {
         ui.vstack(0, value, cap(label).apply { gravity = Gravity.CENTER }).apply { gravity = Gravity.CENTER_HORIZONTAL }
 
     private fun row(t: Trip): View {
+        val thumbPoints = if (RouteStore.has(host, t.id)) RouteStore.thumb(host, t) else emptyList()
+        val routeStatus = when {
+            thumbPoints.size >= 2 -> null
+            t.startLat != null && t.startLng != null && t.endLat != null && t.endLng != null -> "Start and end only"
+            else -> "No GPS route"
+        }
         val is24 = DateFormat.is24HourFormat(host)
         val title = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -293,13 +299,13 @@ class TripsScreen(host: MainActivity) : Screen(host) {
                 },
                 ui.text(
                     TripFormat.time(t.rideStart, is24) + " – " + TripFormat.time(t.end, is24) +
-                        (TripFormat.stops(t)?.let { " · $it" } ?: ""),
+                        (TripFormat.stops(t)?.let { " · $it" } ?: "") +
+                        (routeStatus?.let { " · $it" } ?: ""),
                     12f, Palette.MUTED,
                 ),
             ), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             if (t.starred) addView(ui.text("★", 18f, Palette.WARN))
         }
-        val thumbPoints = if (RouteStore.has(host, t.id)) RouteStore.thumb(host, t) else emptyList()
         val isZeroStationary = com.mayureshraval.accessnav.trips.Route.isStationary(
             thumbPoints, t.distanceKm, t.topSpeedKmh, t.movingSeconds,
         )

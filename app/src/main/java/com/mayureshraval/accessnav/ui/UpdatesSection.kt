@@ -35,7 +35,7 @@ class UpdatesSection(private val host: MainActivity) {
     val views: List<View> = listOf(
         ui.listCard(
             checkRow,
-            ui.switchRow("Check On Launch", "Once a day, when the app opens", prefs.checkUpdatesOnLaunch) {
+            ui.switchRow("Check On Launch", "Check for a release when the app starts", prefs.checkUpdatesOnLaunch) {
                 prefs.checkUpdatesOnLaunch = it
             },
         ),

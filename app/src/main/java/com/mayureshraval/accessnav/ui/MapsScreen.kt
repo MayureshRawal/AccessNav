@@ -4072,6 +4072,19 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val categories = HelpPlace.entries
         val icons = listOf("⚒", "✚", "🚻", "🍴", "✚", "⛽")
         val status = ui.text("Choose a service to search within 5 km.", 13f, Palette.TEXT_SOFT)
+        val radii = (5..30 step 5).map { km ->
+            ui.text("$km km", 11f, Palette.MUTED, Ui.Weight.BOLD).apply {
+                gravity = Gravity.CENTER
+                minHeight = ui.dp(28)
+            }
+        }
+        fun showRadius(km: Int) {
+            radii.forEachIndexed { index, chip ->
+                chip.background = if ((index + 1) * 5 == km) ui.rounded(Palette.INSET, 12) else null
+                chip.setTextColor(if ((index + 1) * 5 == km) Palette.TEXT else Palette.MUTED)
+            }
+        }
+        showRadius(5)
         val results = ui.vstack(5)
         val tiles = mutableListOf<TextView>()
         val generation = java.util.concurrent.atomic.AtomicInteger()
@@ -4096,6 +4109,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                         }
                         val request = generation.incrementAndGet()
                         results.removeAllViews()
+                        showRadius(5)
                         status.text = "Searching within 5 km…"
                         val key = if (prefs.isMapsManualLimitReached() || prefs.allMapsKeysExhaustedToday()) "" else apiKey
                         Thread {
@@ -4104,7 +4118,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                             val (km, matches) = category.find { radiusKm ->
                                 if (generation.get() != request) return@find emptyList()
                                 host.runOnUiThread {
-                                    if (generation.get() == request) status.text = "Searching within $radiusKm km…"
+                                    if (generation.get() == request) {
+                                        showRadius(radiusKm)
+                                        status.text = "Searching within $radiusKm km…"
+                                    }
                                 }
                                 val radius = radiusKm * 1000
                                 val query = "[out:json][timeout:5];nwr${category.filter}" +
@@ -4154,7 +4171,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         sheet = ui.sheet(
             ui.text("Nearby assistance", 20f, Palette.TEXT, Ui.Weight.BOLD),
-            *rows.toTypedArray(), status, results,
+            *rows.toTypedArray(),
+            ui.hstack(3, *radii.toTypedArray(), weighted = true), status, results,
             ui.button("Emergency numbers", Ui.Btn.SECONDARY, 44) { Emergency.show(host) },
         )
         sheet?.setOnDismissListener { generation.incrementAndGet() }
@@ -4178,7 +4196,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun overpassResults(ql: String, origin: GeoPoint, fallback: String? = null): List<SearchSuggestion> {
         val endpoints = listOf(
             "https://overpass-api.de/api/interpreter",
-            "https://overpass.private.coffee/api/interpreter",
+            if (fallback == null) "https://overpass.kumi.systems/api/interpreter"
+            else "https://overpass.private.coffee/api/interpreter",
         )
         for (ep in endpoints) {
             try {
