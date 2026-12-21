@@ -6584,8 +6584,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             applyDestPhotos(emptyList())
             val etaClock = ext.eta?.format(clockFmt)
             val hint = ext.destinationHint ?: destLabel ?: ext.roadHint
-            val minOnly = ext.remainingSeconds?.let { "${(it / 60).coerceAtLeast(1)} min" }
-            etaTitle.text = minOnly ?: hint ?: "Google Maps Active"
+            val remaining = ext.remainingSeconds?.let(::formatNavigationDuration)
+            etaTitle.text = remaining ?: hint ?: "Google Maps Active"
             etaTitle.setTextColor(0xFF4ADE80.toInt())
             etaTitle.textSize = 19f
             val distClock = listOfNotNull(
@@ -6656,7 +6656,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val secs = routeDurationSec
         val dist = routeDistanceM
         if (navActive && secs != null && dist != null) {
-            val mins = (secs / 60).coerceAtLeast(1)
             val etaClock = LocalTime.now().plusSeconds(secs.toLong()).format(clockFmt)
             val rate = currentE20Rate()
             val costTag = if (tMode == Prefs.TRAVEL_WALK || rate == null) null else {
@@ -6666,7 +6665,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 )
                 "Fuel ~" + RouteFuelPredictor.formatCostRupees(est.expectedCostInr)
             }
-            etaTitle.text = "$mins min"
+            etaTitle.text = formatNavigationDuration(secs)
             etaTitle.setTextColor(0xFF4ADE80.toInt())
             etaTitle.textSize = 19f
             peekSubText.text = listOfNotNull(formatDist(dist.toDouble()), etaClock, costTag).joinToString(" · ")
@@ -8653,6 +8652,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
         internal fun formatDist(m: Double): String =
             if (m < 1000) "${(m / 10).toInt() * 10} m" else String.format(Locale.US, "%.1f km", m / 1000.0)
+
+        internal fun formatNavigationDuration(seconds: Int): String =
+            com.mayureshraval.accessnav.trips.TripFormat.duration(seconds.toLong().coerceAtLeast(60))
 
         internal fun formatCompactEtaLine(
             durationSeconds: Int?,

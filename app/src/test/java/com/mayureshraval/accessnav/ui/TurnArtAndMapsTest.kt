@@ -10,6 +10,12 @@ import java.time.LocalTime
 
 class TurnArtAndMapsTest {
 
+    @Test fun activeNavigationShowsHoursAndMinutes() {
+        assertEquals("2 h 11 min", MapsScreen.formatNavigationDuration(131 * 60))
+        assertEquals("38 min", MapsScreen.formatNavigationDuration(38 * 60))
+        assertEquals("1 min", MapsScreen.formatNavigationDuration(30))
+    }
+
     @Test fun icon38IsNamedTakeLeftRamp() {
         assertEquals("Take Left Ramp", ClusterIcon.TAKE_RAMP.label)
     }
