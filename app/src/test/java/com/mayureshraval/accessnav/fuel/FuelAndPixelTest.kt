@@ -78,7 +78,7 @@ class FuelAndPixelTest {
     }
 
     @Test
-    fun unknownCurrentBarDoesNotAssumeHalfOfItWasAlreadyConsumed() {
+    fun unknownCurrentBarBudgetsHalf() {
         val pts = buildNorthLine(50.0, steps = 50)
         val plan = RouteFuelPredictor.predict(
             points = pts,
@@ -93,8 +93,8 @@ class FuelAndPixelTest {
 
         assertTrue(plan.startBarsEstimated)
         // A modelled bar is (5.3L - 1.0L) / 5 * 50 km/L = 43 km.
-        // With no clean segment start, do not invent a half-used bar / 21 km drop.
-        assertEquals(43.0, plan.checkpoints.first { it.barsRemaining == 1 }.atKmFromOrigin, 1.0)
+        // With no clean segment start, budget half.
+        assertEquals(21.5, plan.checkpoints.first { it.barsRemaining == 1 }.atKmFromOrigin, 1.0)
     }
 
     @Test
@@ -164,5 +164,15 @@ class FuelAndPixelTest {
         assertTrue(est.expectedCostInr in est.minCostInr..est.maxCostInr)
         assertEquals("₹21.9", RouteFuelPredictor.formatCostRupees(21.94))
         assertEquals("₹112", RouteFuelPredictor.formatCostRupees(111.9))
+    }
+
+    @Test fun lastBarDeductsDistanceEvenWhenStartUnknown() {
+        val state = FuelState(gaugeBars = 1, segBar = 1, segStartKm = 100)
+        val mileage = Mileage(40.0, null, emptyList(), null)
+        val plan = RouteFuelPredictor.predict(emptyList(), 6000, 300, emptyList(), state, accessSpec, mileage, 103)
+        assertEquals(5, FuelBook.range(state, 103, accessSpec, mileage)!!.km)
+        assertEquals(5, plan.rangeKm)
+        assertEquals(0, plan.projectedEndBars)
+        assertEquals(0, FuelBook.range(state, 130, accessSpec, mileage)!!.km)
     }
 }

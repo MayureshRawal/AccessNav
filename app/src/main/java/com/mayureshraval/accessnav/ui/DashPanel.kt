@@ -275,14 +275,14 @@ class DashPanel(private val host: MainActivity) {
                 fuelIcon.setImageResource(R.drawable.ic_fuel)
                 fuelIcon.setColorFilter(fuel.levelColor)
                 fuelRow.contentDescription =
-                    "Last fuel $filled of $maxBars bars" + (range?.let { ", about ${it.km} km left. Opens Fuel." } ?: "")
+                    "Last fuel $filled of $maxBars bars" + (range?.let { ", about ${it.km} km to reserve. Opens Fuel." } ?: "")
                 val showRange = range != null
                 rangeText.visibility = if (showRange) View.VISIBLE else View.GONE
                 rangeUnit.visibility = rangeText.visibility
                 rangeText.text = range?.let { "≈ ${it.km}" } ?: ""
-                val inReserve = data.fuelBars == 0
+                val inReserve = data.fuelBars == 0 || data.fuelBars == 1
                 reserveBanner.visibility = if (inReserve) View.VISIBLE else View.GONE
-                reserveBanner.text = "Last Reading On Reserve" + (range?.let { " · about ${it.km} km left" } ?: "")
+                reserveBanner.text = "Last reading · Refuel now" + (range?.let { " · about ${it.km} km to reserve" } ?: "")
                 fuelRow.isClickable = true
             }
             renderEngine(data?.engineTempC, false)
@@ -316,16 +316,16 @@ class DashPanel(private val host: MainActivity) {
             fuelIcon.setImageResource(R.drawable.ic_fuel)
             fuelIcon.setColorFilter(fuel.levelColor)
             fuelRow.contentDescription =
-                "Fuel $filled of $maxBars bars" + (range?.let { ", about ${it.km} km left. Opens Fuel." } ?: "")
+                "Fuel $filled of $maxBars bars" + (range?.let { ", about ${it.km} km to reserve. Opens Fuel." } ?: "")
             val showRange = range != null
             rangeText.visibility = if (showRange) View.VISIBLE else View.GONE
             rangeUnit.visibility = rangeText.visibility
             rangeText.text = range?.let { "≈ ${it.km}" } ?: ""
             // The gauge's E bar is blinking: say so in words, not only with the pulse.
             // The gauge's E bar is blinking on the dash: say so in words, not only with the pulse.
-            val inReserve = data.fuelBars == 0
+            val inReserve = data.fuelBars == 0 || data.fuelBars == 1
             reserveBanner.visibility = if (inReserve) View.VISIBLE else View.GONE
-            reserveBanner.text = "Scooter On Reserve · Refuel Soon" + (range?.let { " about ${it.km} km left" } ?: "")
+            reserveBanner.text = "Low fuel · Refuel now" + (range?.let { " about ${it.km} km to reserve" } ?: "")
             fuelRow.isClickable = true
         }
 

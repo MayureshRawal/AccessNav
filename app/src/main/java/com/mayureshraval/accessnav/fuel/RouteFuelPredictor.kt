@@ -31,6 +31,7 @@ object RouteFuelPredictor {
         val dropToTwoPoint: LatLngPoint?,
         val dropToTwoKm: Double?,
         val dropToOnePoint: LatLngPoint?,
+        val rangeKm: Int? = null,
     )
 
     fun colorHexForBars(bars: Int): String = when {
@@ -94,18 +95,9 @@ object RouteFuelPredictor {
         maxBars: Int = FuelBook.MAX_BARS,
         currentBarsOverride: Int? = null,
     ): RouteFuelPlan {
-        val baseKmpl = mileage.average ?: ACCESS_KMPL_MID
+        val baseKmpl = mileage.average ?: spec.defaultKmpl
         val effMult = trafficEfficiencyMultiplier(distanceMeters, durationSeconds, trafficIntervals, points.size)
-        val effectiveKmpl = if (mileage.average != null) {
-            (baseKmpl * effMult).coerceAtLeast(15.0)
-        } else {
-            (ACCESS_KMPL_MID * effMult).coerceIn(ACCESS_KMPL_LOW, ACCESS_KMPL_HIGH)
-        }
-        val barScaleKmpl = if (mileage.average != null) {
-            effectiveKmpl
-        } else {
-            (spec.defaultKmpl * effMult).coerceIn(ACCESS_KMPL_LOW, ACCESS_KMPL_HIGH)
-        }
+        val effectiveKmpl = baseKmpl * effMult
         val totalKm = distanceMeters / 1000.0
         val expectedLitres = if (totalKm > 0.0) totalKm / effectiveKmpl else 0.0
 
@@ -125,82 +117,34 @@ object RouteFuelPredictor {
         }
 
         val effState = if (fuelState.gaugeBars != liveBars) fuelState.copy(gaugeBars = liveBars) else fuelState
-        val isEst = liveBars == 0 || mileage.average == null || (1..liveBars).any { effState.bars[it].samples == 0 }
-
-        // Compute remaining km thresholds where gauge transitions from liveBars down to 4, 3, 2, 1, 0.
-        fun kmPerScaledBar(b: Int): Double = FuelBook.kmForBar(effState, b, spec, barScaleKmpl, maxBars)
-
-        val curBarFullKm = kmPerScaledBar(liveBars)
-        // If the start of the current bar was not observed, its consumed fraction is
-        // unknown. Assuming 50% used creates a false-precision checkpoint (e.g. ~21 km
-        // into a 43 km bar). Start from a full modelled bar and keep startBarsEstimated
-        // true until a clean live transition teaches the actual segment length.
-        val curUsedKm = if (effState.segClean && effState.segBar == liveBars) {
-            (odoKm - effState.segStartKm).coerceAtLeast(0).toDouble().coerceAtMost(curBarFullKm * 0.9)
-        } else {
-            0.0
-        }
-        val remInCurrentBarKm = (curBarFullKm - curUsedKm).coerceAtLeast(curBarFullKm * 0.1)
-
-        // Cumulative route km required to drop to each targetBar (nextBar = liveBars - 1 down to 0)
-        val dropMilestones = ArrayList<Pair<Int, Double>>()
-        var accumKm = remInCurrentBarKm
-        for (targetBar in (liveBars - 1) downTo 0) {
-            dropMilestones += targetBar to accumKm
-            accumKm += kmPerScaledBar(targetBar)
-        }
-        val totalRangeKm = accumKm
-
-        // Map route geometry with local traffic slowdown weighting per polyline segment
+        val budget = requireNotNull(FuelBook.budget(effState, odoKm, spec, mileage, maxBars))
+        val totalRangeKm = budget.km * effMult
         val checkpoints = ArrayList<FuelBarCheckpoint>()
-        if (points.size >= 2 && dropMilestones.isNotEmpty()) {
-            val spans = RouteTrafficLogic.buildColoredSpans(points.size, trafficIntervals)
-            val segWeight = DoubleArray(points.size - 1) { 1.0 }
-            for (sp in spans) {
-                val w = when (sp.speed) {
-                    TrafficSpeed.TRAFFIC_JAM -> 1.18
-                    TrafficSpeed.SLOW -> 1.08
-                    TrafficSpeed.NORMAL -> 1.0
+        // Scale geometry to the provider's road distance. Traffic is already
+        // included in the budget and must not shorten the route a second time.
+        val lengths = points.zipWithNext { a, b -> RouteNavigator.haversineMeters(a, b) }
+        val length = lengths.sum()
+        var segment = 0
+        var offset = 0.0
+        var endBars = liveBars
+        var dropKm = budget.remaining * effMult
+        for (target in liveBars - 1 downTo 0) {
+            if (dropKm > totalKm || totalKm <= 0) break
+            endBars = target
+            if (length > 0) {
+                val at = length * dropKm / totalKm
+                while (segment < lengths.lastIndex && offset + lengths[segment] < at) {
+                    offset += lengths[segment++]
                 }
-                for (seg in sp.startIdx until sp.endIdx.coerceAtMost(segWeight.size)) {
-                    segWeight[seg] = w
-                }
+                val f = ((at - offset) / lengths[segment].coerceAtLeast(1e-9)).coerceIn(0.0, 1.0)
+                val a = points[segment]
+                val b = points[segment + 1]
+                val point = LatLngPoint(a.latitude + f * (b.latitude - a.latitude),
+                    a.longitude + f * (b.longitude - a.longitude))
+                checkpoints += FuelBarCheckpoint(target, dropKm, point, colorHexForBars(target))
             }
-
-            var geomKm = 0.0
-            var fuelEquivKm = 0.0
-            var mIdx = 0
-            for (i in 0 until points.lastIndex) {
-                val segDistKm = RouteNavigator.haversineMeters(points[i], points[i + 1]) / 1000.0
-                val segFuelKm = segDistKm * segWeight[i]
-                while (mIdx < dropMilestones.size) {
-                    val (targetBar, reqFuelKm) = dropMilestones[mIdx]
-                    if (reqFuelKm <= fuelEquivKm + segFuelKm) {
-                        val frac = if (segFuelKm > 1e-6) ((reqFuelKm - fuelEquivKm) / segFuelKm).coerceIn(0.0, 1.0) else 0.0
-                        val pt = LatLngPoint(
-                            points[i].latitude + (points[i + 1].latitude - points[i].latitude) * frac,
-                            points[i].longitude + (points[i + 1].longitude - points[i].longitude) * frac,
-                        )
-                        val exactRouteKm = geomKm + segDistKm * frac
-                        checkpoints += FuelBarCheckpoint(
-                            barsRemaining = targetBar,
-                            atKmFromOrigin = exactRouteKm,
-                            point = pt,
-                            colorHex = colorHexForBars(targetBar),
-                        )
-                        mIdx++
-                    } else {
-                        break
-                    }
-                }
-                geomKm += segDistKm
-                fuelEquivKm += segFuelKm
-            }
-
-
+            if (target > 0) dropKm += budget.lowerBars[liveBars - target - 1] * effMult
         }
-
-        val endBars = checkpoints.lastOrNull()?.barsRemaining ?: liveBars
         val drop2 = checkpoints.firstOrNull { it.barsRemaining == 2 }
         val drop2Pt = when {
             liveBars <= 2 -> points.firstOrNull()
@@ -217,7 +161,8 @@ object RouteFuelPredictor {
 
         return RouteFuelPlan(
             startBars = liveBars,
-            startBarsEstimated = isEst,
+            startBarsEstimated = budget.estimated,
+            rangeKm = totalRangeKm.toInt(),
             expectedLitresUsed = expectedLitres,
             projectedEndBars = projectedEnd,
             effectiveKmpl = effectiveKmpl,

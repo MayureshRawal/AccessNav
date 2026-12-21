@@ -106,7 +106,7 @@ object FuelBook {
         if (shown == null || lastOdo == null) {
             return s.copy(gaugeBars = bars, lastOdoKm = odoKm, segBar = bars, segStartKm = odoKm, segClean = false) to null
         }
-        val live = odoKm - lastOdo <= LIVE_GAP_KM
+        val live = odoKm - lastOdo in 0..LIVE_GAP_KM
         if (bars == shown) {
             return s.copy(lastOdoKm = odoKm, pendingBars = null, pendingCount = 0) to null
         }
@@ -129,7 +129,7 @@ object FuelBook {
                 gaugeBars = bars,
                 segBar = bars,
                 segStartKm = odoKm,
-                segClean = live,
+                segClean = live && bars == maxBars,
             ) to r
         }
 
@@ -220,19 +220,30 @@ object FuelBook {
         return litres * kmpl
     }
 
-    /**
-     * Km left before the tank is empty. [estimate] is true while it still
-     * leans on the tank size instead of what the bike has shown.
-     */
-    fun range(s: FuelState, odoKm: Int, spec: FuelSpec, mileage: Mileage, maxBars: Int = MAX_BARS): Range? {
-        val bars = s.gaugeBars ?: return null
-        val kmpl = mileage.average ?: spec.defaultKmpl
-        val current = kmForBar(s, bars, spec, kmpl, maxBars)
-        val used = if (s.segClean && s.segBar == bars) (odoKm - s.segStartKm).toDouble() else current / 2
-        var km = max(current - used, current * 0.1)
-        for (b in 0 until bars) km += kmForBar(s, b, spec, kmpl, maxBars)
-        // The reserve (bar 0) is always an estimate, so only the bars above it count here.
-        val estimate = bars == 0 || mileage.average == null || (1..bars).any { s.bars[it].samples == 0 }
-        return Range(km.toInt(), estimate)
+    /** Planning distance to reserve. Never promise the unmeasured fuel below E. */
+    data class Budget(val remaining: Double, val lowerBars: List<Double>, val estimated: Boolean) {
+        val km = remaining + lowerBars.sum()
     }
+
+    fun budget(s: FuelState, odoKm: Int, spec: FuelSpec, mileage: Mileage, maxBars: Int = MAX_BARS): Budget? {
+        val bars = s.gaugeBars?.coerceIn(0, maxBars) ?: return null
+        if (bars == 0) return Budget(0.0, emptyList(), true)
+        val kmpl = mileage.average ?: spec.defaultKmpl
+        val same = s.segBar == bars && odoKm >= s.segStartKm
+        val clean = same && s.segClean
+        // With no observed drop, budget half a bar, or a quarter on the last bar.
+        val fraction = when {
+            clean -> 1.0
+            bars == 1 -> 0.25
+            else -> 0.5
+        }
+        val ridden = if (same) odoKm - s.segStartKm else 0
+        fun full(b: Int) = kmForBar(s, b, spec, kmpl, maxBars).coerceAtLeast(0.0)
+        val remaining = (full(bars) * fraction - ridden).coerceAtLeast(0.0)
+        val lower = (bars - 1 downTo 1).map { full(it) }
+        return Budget(remaining, lower, !clean || mileage.average == null || (1..bars).any { s.bars[it].samples == 0 })
+    }
+
+    fun range(s: FuelState, odoKm: Int, spec: FuelSpec, mileage: Mileage, maxBars: Int = MAX_BARS): Range? =
+        budget(s, odoKm, spec, mileage, maxBars)?.let { Range(it.km.toInt(), it.estimated) }
 }

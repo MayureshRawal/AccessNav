@@ -101,6 +101,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             setupBanner,
             ui.listCard(
                 menuRow(PAGE_DASH, R.drawable.ic_turn_right, "Navigation & Voice"),
+                menuRow(PAGE_ROADSENSE, R.drawable.ic_avatar_road, "RoadSense · Local Test"),
                 menuRow(PAGE_CALLS, R.drawable.ic_set_dialer, "Calls"),
                 menuRow(PAGE_MESSAGES, R.drawable.ic_sec_message, "Messages"),
             ),
@@ -195,6 +196,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         riderName.text = prefs.riderName.ifBlank { "Rider" }
         val bike = prefs.clusterName
         riderDetail.text = if (bike == null) "No bike chosen · tap to set up" else ClusterModels.fromBleName(bike).displayName
+        summaries[PAGE_ROADSENSE]?.text = "Experimental · local only · no cloud"
         summaries[PAGE_DASH]?.text = listOfNotNull(
             prefs.speedAlertKmh.takeIf { it > 0 }?.let { "Speed alert $it" } ?: "Speed alert off",
             "animation".takeIf { prefs.startupAnimation },
@@ -352,6 +354,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
     fun makePage(key: String): SettingsPage = when (key) {
         PAGE_RIDER -> riderPage()
         PAGE_DASH -> dashPage()
+        PAGE_ROADSENSE -> RoadSensePage.create(host)
         PAGE_CALLS -> callsPage()
         PAGE_MESSAGES -> messagesPage()
         PAGE_APPEARANCE -> appearancePage()
@@ -1281,6 +1284,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
     companion object {
         const val PAGE_RIDER = SettingsKeys.RIDER
         const val PAGE_DASH = SettingsKeys.DASH
+        const val PAGE_ROADSENSE = "roadsense"
         const val PAGE_CALLS = SettingsKeys.CALLS
         const val PAGE_MESSAGES = SettingsKeys.MESSAGES
         const val PAGE_APPEARANCE = SettingsKeys.APPEARANCE

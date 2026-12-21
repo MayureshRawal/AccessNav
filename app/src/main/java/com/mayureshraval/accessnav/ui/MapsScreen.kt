@@ -441,7 +441,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val minFuelRiskText: TextView
     private val minFuelCard: LinearLayout
     private val minFuelSummaryText: TextView
-    private val minFuelBarsRow: android.widget.ProgressBar
+    private val minFuelBarsRow: RouteFuelGaugeView
 
     // 3D API Map HUD widgets
     private val navTopWrap: LinearLayout
@@ -458,7 +458,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val fuelPlanText: TextView
     private val fuelEstimateToggleBtn: TextView
     private var fuelEstimateVisible: Boolean = true
-    private val fuelGaugeView: android.widget.ProgressBar
+    private val fuelGaugeView: RouteFuelGaugeView
     private val navTurnRing = TurnRingView(ui.ctx)
     private val navStatusBadge: TextView
     private val navDistText: TextView
@@ -666,21 +666,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             addView(minFuelRiskText)
         }
         minFuelSummaryText = ui.text("", 12f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM)
-        minFuelBarsRow = android.widget.ProgressBar(ui.ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 5
-            progress = 0
-            progressTintList = android.content.res.ColorStateList.valueOf(Palette.ACCENT)
-            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Palette.BORDER)
-            minHeight = ui.dp(8)
-            maxHeight = ui.dp(8)
-        }
+        minFuelBarsRow = RouteFuelGaugeView(ui.ctx, ui::dp)
         minFuelCard = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
             background = ui.rounded(Palette.INSET, 12, Palette.BORDER)
             setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8))
             visibility = View.GONE
             addView(minFuelSummaryText)
-            addView(minFuelBarsRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(8)).apply {
+            addView(minFuelBarsRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(24)).apply {
                 topMargin = ui.dp(8)
             })
             addView(ui.text("Set / edit petrol rate", 11f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
@@ -1572,13 +1565,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 pushFuelMarkersToJs()
             }
         }
-        fuelGaugeView = android.widget.ProgressBar(ui.ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 5
-            progressTintList = android.content.res.ColorStateList.valueOf(Palette.ACCENT)
-            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Palette.BORDER)
-            minHeight = ui.dp(8)
-            maxHeight = ui.dp(8)
-        }
+        fuelGaugeView = RouteFuelGaugeView(ui.ctx, ui::dp)
         fuelSummaryBox = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
             background = ui.rounded(Palette.INSET, 12, Palette.BORDER)
@@ -1590,7 +1577,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 addView(fuelPlanText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 addView(fuelEstimateToggleBtn)
             })
-            addView(fuelGaugeView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(8)).apply {
+            addView(fuelGaugeView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(24)).apply {
                 topMargin = ui.dp(8)
             })
             addView(ui.text("Set / edit petrol rate", 11f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
@@ -6923,19 +6910,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val plan = activeFuelPlan
         if (plan == null || prefs.travelMode == Prefs.TRAVEL_WALK || (destPos == null && (routeDistanceM ?: 0) <= 0)) {
             fuelSummaryBox.visibility = View.GONE
-            fuelGaugeView.progress = 0
+            fuelGaugeView.setLevels(null, null)
             fuelGaugeView.visibility = View.GONE
             minFuelCard.visibility = View.GONE
-            minFuelBarsRow.progress = 0
+            minFuelBarsRow.setLevels(null, null)
             minFuelBarsRow.visibility = View.GONE
             return
         }
 
         val currentBars = plan.startBars
-        val liveBike = DashService.liveBike
-        val fuelState = FuelStore.state(host)
-        val odoKm = liveBike?.odoKm ?: fuelState.lastOdoKm ?: 0
-        val range = FuelStore.range(host, odoKm, currentBars)
         val rate = currentE20Rate()
         val cost = RouteFuelPredictor.estimateE20Cost(
             distanceMeters = routeDistanceM ?: 0,
@@ -6944,7 +6927,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             pointCount = activeRoutePoints.size,
             rateInrPerLitre = rate ?: 0.0,
         )
-        val rangeText = range?.let { "~${it.km} km left" } ?: "Range unavailable"
+        val rangeText = plan.rangeKm?.let { "~$it km to reserve" } ?: "Range unavailable"
         val fuelText = currentBars?.let { "Fuel ${it}/5" } ?: "Fuel level unavailable"
         val costText = if (rate != null) {
             "Trip ${RouteFuelPredictor.formatCostRupees(cost.minCostInr)}–${RouteFuelPredictor.formatCostRupees(cost.maxCostInr)}"
@@ -6960,19 +6943,25 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             e20PriceLoading -> "Petrol rate loading…"
             else -> "Petrol rate not found · Add manually"
         }
-        val simpleSummary = "$fuelText · $rangeText\n$costText · $rateText"
+        val advice = when {
+            currentBars == null -> ""
+            currentBars <= 1 || plan.projectedEndBars == 0 -> " · Refuel now"
+            plan.projectedEndBars == 1 -> " · Plan a fuel stop"
+            else -> ""
+        }
+        val simpleSummary = "$fuelText · $rangeText$advice\n$costText · $rateText"
         fuelPlanText.text = simpleSummary
         fuelPlanText.maxLines = 3
         if (currentBars != null) {
             fuelGaugeView.visibility = View.VISIBLE
-            fuelGaugeView.progress = currentBars.coerceIn(0, 5)
+            fuelGaugeView.setLevels(currentBars, plan.projectedEndBars)
         } else {
-            fuelGaugeView.progress = 0
+            fuelGaugeView.setLevels(null, null)
             fuelGaugeView.visibility = View.GONE
         }
         minFuelSummaryText.text = simpleSummary
         minFuelSummaryText.maxLines = 3
-        minFuelBarsRow.progress = currentBars?.coerceIn(0, 5) ?: 0
+        minFuelBarsRow.setLevels(currentBars, plan.projectedEndBars)
         minFuelBarsRow.visibility = if (currentBars != null) View.VISIBLE else View.GONE
         val isNavNow = (navActive && destPos != null) || (!navActive && externalNavSnap != null)
         fuelSummaryBox.visibility = if (!isNavNow || sheetExpanded) View.VISIBLE else View.GONE

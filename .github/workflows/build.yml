@@ -76,7 +76,10 @@ jobs:
             cp app/build/outputs/apk/release/app-release.apk "dist/AccessNav-Launch-Canvas-Studio-${{ github.run_number }}-${{ github.sha }}.apk"
             rm -f "$RUNNER_TEMP/release.jks"
             APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1 || true)"
-            [ -n "$APKSIGNER" ] && "$APKSIGNER" verify --print-certs "dist/superaccess-${{ steps.version.outputs.name }}.apk" || true
+            "$APKSIGNER" verify --print-certs dist/*.apk
+          elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            echo "::error::Release signing key missing"
+            exit 1
           else
             echo "::warning::No release key set: building the debug APK"
             ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug $VERSION_ARGS

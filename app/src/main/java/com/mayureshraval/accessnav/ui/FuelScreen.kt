@@ -77,7 +77,7 @@ class FuelScreen(host: MainActivity) : Screen(host) {
 
     init {
         val header = host.bikeHeader(MainActivity.BIKE_FUEL)
-        val hero = ui.card(cap("Range Left").apply { gravity = Gravity.CENTER }, rangeText, rangeNote, gapDp = 4, padDp = 18)
+        val hero = ui.card(cap("Range to Reserve").apply { gravity = Gravity.CENTER }, rangeText, rangeNote, gapDp = 4, padDp = 18)
         val stats = ui.hstack(
             8,
             stat("Average", average, "km/l"),
@@ -162,7 +162,8 @@ class FuelScreen(host: MainActivity) : Screen(host) {
         val learnedBars = (1..maxBars).count { state.bars[it].samples > 0 }
         rangeNote.text = when {
             bars == null -> "Turn the ignition on with the app connected to read the fuel gauge"
-            bars == 0 -> "0 of $maxBars bars"
+            bars == 0 -> "On reserve · Refuel now"
+            bars == 1 -> "Last bar · Refuel now"
             range?.estimate == true -> "$bars of $maxBars bars · Estimate, still learning"
             else -> "$bars of $maxBars bars · learned from $learnedBars bars"
         }
@@ -176,7 +177,7 @@ class FuelScreen(host: MainActivity) : Screen(host) {
         segCells[0].reserve = FuelBook.reserveLit(bars)
         // The E bar is blinking on the dash: say so in words under the strip.
         reserveBanner.visibility = if (FuelBook.reserveLit(bars)) View.VISIBLE else View.GONE
-        reserveBanner.text = "Bike On Reserve • Refuel Soon" + (range?.let { " about ${it.km} km left" } ?: "")
+        reserveBanner.text = "On reserve • Refuel now" + (range?.let { " about ${it.km} km to reserve" } ?: "")
         for (i in 0 until FuelBook.MAX_BARS) {
             barCols[i].visibility = if (i < maxBars) View.VISIBLE else View.GONE
             val bar = i + 1

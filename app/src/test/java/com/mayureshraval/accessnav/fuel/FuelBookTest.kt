@@ -104,8 +104,8 @@ class FuelBookTest {
     @Test fun rangeFromTankSizeUntilLearned() {
         val s = FuelState(gaugeBars = 5, lastOdoKm = 1000, segBar = 5, segStartKm = 1000, segClean = true)
         val r = FuelBook.range(s, 1000, access, FuelBook.mileage(emptyList()))!!
-        // 5.3 L at 50 km/l with clean top bar at start: full 265 km (4 bars x 43 + top bar 43 + 50 reserve).
-        assertEquals(265, r.km)
+        // 5.3 L at 50 km/l with clean top bar at start: 215 km before reserve.
+        assertEquals(215, r.km)
         assertTrue(r.estimate)
     }
 
@@ -115,7 +115,7 @@ class FuelBookTest {
         val m = FuelBook.mileage(listOf(Refill(1, 0, 1, 5, litres = 4.0, full = true), Refill(2, 200, 1, 5, litres = 4.0, full = true)))
         val r = FuelBook.range(s, 1000, access, m)!!
         // 20 km left on bar 3, 40 each on bars 2 and 1, reserve 1 L x 50 km/l at E.
-        assertEquals(20 + 40 + 40 + 50, r.km)
+        assertEquals(20 + 40 + 40, r.km)
         assertFalse(r.estimate)
         assertNotNull(m.average)
     }
@@ -127,13 +127,13 @@ class FuelBookTest {
         assertEquals(0, s.gaugeBars)
         // Just reached E: the whole reserve is left, 1 L x 50 km/l.
         val m = FuelBook.mileage(emptyList())
-        assertEquals(50, FuelBook.range(s, 1100, access, m)!!.km)
-        // 20 km into it: 30 km left, and always an estimate.
+        assertEquals(0, FuelBook.range(s, 1100, access, m)!!.km)
+        // 20 km into it: no planning distance, and always an estimate.
         val r = FuelBook.range(s, 1120, access, m)!!
-        assertEquals(30, r.km)
+        assertEquals(0, r.km)
         assertTrue(r.estimate)
-        // Never shows nothing while the bike is still running on the reserve.
-        assertTrue(FuelBook.range(s, 1500, access, m)!!.km > 0)
+        // No artificial positive floor.
+        assertTrue(FuelBook.range(s, 1500, access, m)!!.km == 0)
     }
 
     @Test fun refillFromBlinkingEIsDetected() {
