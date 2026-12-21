@@ -6,6 +6,17 @@ import org.junit.Test
 
 class NearbySearchLogicTest {
 
+    @Test fun exactDamRanksAheadOfCloserRoadAndPartialNames() {
+        val candidates = listOf("Owe Dam" to 21_900, "Chota Morbe Dam" to 32_400,
+            "Morbe Dam Road" to 32_800, "Morbe Dam" to 47_000)
+        val ranked = candidates.map { (title, distance) ->
+            NearbySearchLogic.RankedItem(title, "", null, null, distance, title)
+        }
+        val sorted = NearbySearchLogic.mergeAndSortClosestFirst(ranked, emptyList(), query = "morbe dam")
+        assertEquals("Morbe Dam", sorted.first().title)
+        assertEquals("Owe Dam", sorted[1].title)
+    }
+
     @Test
     fun buildOsmNameRegexMatchesVariantsOfDmart() {
         val pat = NearbySearchLogic.buildOsmNameRegex("dmart")

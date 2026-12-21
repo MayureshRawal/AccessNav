@@ -26,7 +26,7 @@ The project is still actively being developed. Features are improved as they are
 
 - **Google Maps turn guidance on the Ride Connect console:** receives navigation guidance and forwards supported turn arrows, distance and trip information to the compatible Suzuki display.
 - **In-app route search and navigation:** search for destinations, inspect route choices and start navigation from AccessNav.
-- **Route alternatives and distinction:** route options are presented with clearer visual distinction, including markers at route divergence points and tappable route paths.
+- **Route alternatives:** compare distance, time, estimated fuel use, cost and predicted arrival bars in the route picker. Map markers identify where alternatives diverge.
 - **Route preview:** inspect a selected route and its path before riding; navigation focuses on the active route.
 - **Bike-restricted road awareness:** identifies mapped motorcycle restrictions such as selected expressways, sea links and restricted flyovers using OpenStreetMap data. Coverage may be incomplete; always follow actual road signs.
 - **Navigation guidance and rerouting:** designed to support turn guidance and route updates while riding. Map rendering and route behaviour continue to receive testing and improvements.
@@ -43,7 +43,8 @@ The project is still actively being developed. Features are improved as they are
 
 - Tracks the scooter's fuel-bar readings alongside odometer information.
 - Learns approximate distance per fuel bar from recorded riding data.
-- Provides estimated remaining range and mileage information.
+- Estimates distance to reserve from learned mileage, confirmed fuel-bar changes and the odometer. Uncertain readings get a smaller allowance, especially on the last bar.
+- The route preview shows a five-bar gauge with pulsing bars for predicted fuel consumption. Refuelling advice uses the same reserve budget.
 - Tracks refuelling and fuel-related corrections, including an **“I didn't refuel”** correction for mistaken fuel updates.
 - Includes fuel-estimate controls so riders can choose whether to use the estimate.
 
@@ -56,12 +57,27 @@ Fuel range and mileage are estimates, not instrument-certified measurements. Act
 - Keeps ride records and related information locally on the device.
 - Supports trip sharing and route-poster exports where available in the app.
 - Includes saved parking information and walking directions back where location data is available.
+- With route recording enabled, **RoadSense** uses phone motion and GPS to count likely impacts. Trip details show severity, location, speed and per-ride statistics. Detection depends on GPS quality and a firmly mounted phone.
+- Trip history indicates when a ride has only saved endpoints or no recorded GPS path.
 
 ### ⭐ Personal search conveniences
 
 - Local search history, with a compact recent-search list.
 - Saved favourite destinations.
 - Quick access to frequently used routes and places.
+- Exact multi-word destination names rank ahead of closer partial matches. Morbe Dam in Raigad has a local entry sourced from [OpenStreetMap](https://www.openstreetmap.org/?mlat=18.9108577&mlon=73.2621651#map=16/18.9108577/73.2621651).
+- While parked, Figure-8 compass calibration vibrates once when the sensor settles at usable accuracy. Calibration prompts are suppressed during rides and navigation.
+
+### Emergency assistance
+
+- The Ride tab opens a bottom sheet with 112, 108 and ICICI Lombard assistance. Tap a row to open the phone dialler. Optional roadside contacts and notes stay on the device.
+- Copy a current location link and open insurance pages already saved in Bike Papers.
+- The red map button finds garages, hospitals, toilets, restaurants, pharmacies and petrol pumps. Searches start at 5 km and expand by 5 km up to 30 km. Opening the sheet keeps the current route in place.
+
+### Launch Studio and app updates
+
+- Launch Studio uses the same layout as the launch screen for wallpaper, text and button sizing.
+- AccessNav can check GitHub for a signed update at startup and prompt to install it. After installation Android may reopen AccessNav directly or offer an update notification to reopen it.
 
 ### 🔔 Rider alerts and privacy
 
@@ -77,8 +93,7 @@ Fuel range and mileage are estimates, not instrument-certified measurements. Act
 AccessNav is an ongoing project, not a finished product. Current development areas include:
 
 - **Map reliability:** improving in-app map rendering and route display, including investigating cases where route guidance is available but the map view appears blank.
-- **RoadSense (experimental):** a local-only road-surface research prototype using phone motion sensors and GPS to record relative vibration/roughness samples. It is intended to assess road conditions, not the comfort or suspension of a particular motorcycle. It is not yet a released, validated hazard-detection feature.
-- **RoadSense cloud sharing:** not implemented. The initial prototype is deliberately offline and local-only; any future sharing will be opt-in and anonymous.
+- **RoadSense calibration:** refine how the local jerk detector handles different phone mounts, surfaces and speeds.
 - **Navigation quality:** continued improvements to route presentation, route selection, guidance and map behaviour.
 - **Voice guidance:** natural-sounding voice and pronunciation improvements are being evaluated; experimental approaches are not considered production-ready.
 - **Ride and fuel intelligence:** ongoing refinement based on real-world use and feedback.
@@ -93,7 +108,7 @@ Experimental features may be developed on separate branches or draft pull reques
 - **Notification filtering:** notification handling uses package filtering so unrelated notifications are not intended to be processed as ride alerts.
 - **Local-first records:** trip history, saved places and fuel information are designed to remain on the phone.
 - **No mandatory account:** core navigation and ride features do not require an AccessNav cloud account.
-- **No automatic RoadSense sharing:** the current RoadSense prototype has no cloud upload or rider-sharing backend.
+- **No automatic RoadSense sharing:** RoadSense readings stay in local trip history.
 - **Private release signing:** release builds use the project's configured signing process. Keep signing credentials private.
 
 Review Android permissions and the current source code for the exact behaviour of each release. Location, Bluetooth and notification access are used only for features that need them.

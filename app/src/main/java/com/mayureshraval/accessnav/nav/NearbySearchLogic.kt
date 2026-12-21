@@ -49,11 +49,17 @@ object NearbySearchLogic {
         val payload: T,
     )
 
+    /** Match the place name itself before considering distance or an address match. */
+    fun isExactName(query: String, title: String): Boolean {
+        val name = compactAlphaNum(query)
+        return name.isNotEmpty() && name == compactAlphaNum(title.substringBefore(','))
+    }
+
     /**
      * Merges nearby POI hits cleanly, deduplicating both within `primary` and across
      * `primary`/`secondary` (same place title or overlapping same-brand complex within 380 m
      * unless distinguished by qualifiers like "Ready", "Block A/B", "Security", "Studio"), and
-     * sorts strictly nearest-first (`distanceMeters` ascending, unknowns last).
+     * sorts exact place names first, then by distance.
      */
     fun <T> mergeAndSortClosestFirst(
         primary: List<RankedItem<T>>,
@@ -62,7 +68,8 @@ object NearbySearchLogic {
     ): List<RankedItem<T>> {
         val qBrand = compactAlphaNum(query).takeIf { it.length >= 3 }
         val sortedPool = (primary + secondary).sortedWith(
-            compareBy<RankedItem<T>> { if (it.lat != null && it.lng != null) 0 else 1 }
+            compareBy<RankedItem<T>> { query.trim().none(Char::isWhitespace) || !isExactName(query, it.title) }
+                .thenBy { if (it.lat != null && it.lng != null) 0 else 1 }
                 .thenBy {
                     val comp = compactAlphaNum(it.title)
                     if (qBrand != null && comp.startsWith(qBrand)) 0 else 1
@@ -76,7 +83,8 @@ object NearbySearchLogic {
             if (!dup) out += cand
         }
         return out.sortedWith(
-            compareBy<RankedItem<T>> { it.distanceMeters ?: Int.MAX_VALUE }
+            compareBy<RankedItem<T>> { query.trim().none(Char::isWhitespace) || !isExactName(query, it.title) }
+                .thenBy { it.distanceMeters ?: Int.MAX_VALUE }
                 .thenBy { it.title.lowercase(Locale.US) },
         )
     }

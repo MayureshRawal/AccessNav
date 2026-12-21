@@ -266,6 +266,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var calFigView: Figure8CalibrationView? = null
     private var calibrationCompletionArmed = false
     private var calibrationFeedbackSent = false
+    private var accurateSince = 0L
     private val suggestCache = object : LinkedHashMap<String, List<SearchSuggestion>>(40, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<SearchSuggestion>>?): Boolean = size > 36
     }
@@ -289,6 +290,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         override fun onSensorChanged(event: SensorEvent?) {
             val ev = event ?: return
             if (ev.sensor.type == Sensor.TYPE_MAGNETIC_FIELD) {
+                if (ev.accuracy >= SensorManager.SENSOR_STATUS_UNRELIABLE) compassAccuracy = ev.accuracy
                 val magUt = OrientationMath.magneticFieldMicroTesla(ev.values[0], ev.values[1], ev.values[2])
                 lastMagUt = magUt
                 val nowMs = System.currentTimeMillis()
@@ -297,10 +299,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     if (nowMs - lowMagStartMs > 2_500L) {
                         uiHandler.post {
                             refreshCompassCalUi()
-                            if (screenVisible && mode == Mode.API_3D && !lowAccuracyPrompted && calDialog?.isShowing != true) {
-                                lowAccuracyPrompted = true
-                                showCompassCalibrationDialog()
-                            }
+                            maybePromptCompassCalibration()
                         }
                     }
                 } else {
@@ -344,15 +343,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
 
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+            if (sensor?.type != Sensor.TYPE_MAGNETIC_FIELD) return
             compassAccuracy = accuracy
             uiHandler.post {
                 refreshCompassCalUi()
-                if (OrientationMath.needsFigure8Calibration(compassAccuracy, lastMagUt) &&
-                    screenVisible && mode == Mode.API_3D && !lowAccuracyPrompted && calDialog?.isShowing != true
-                ) {
-                    lowAccuracyPrompted = true
-                    showCompassCalibrationDialog()
-                }
+                maybePromptCompassCalibration()
             }
         }
     }
@@ -1768,6 +1763,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     override fun onHide() {
         screenVisible = false
+        calDialog?.dismiss()
         NavRepository.setAppForeground(false)
         NavRepository.removeListener(navListener)
         NavRepository.removeExternalListener(externalNavListener)
@@ -2804,11 +2800,28 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         runCatching { sm.unregisterListener(compassListener) }
     }
 
+    private fun rideInProgress(): Boolean =
+        navActive || externalNavSnap != null || currentSpeedKmh >= 4 ||
+            DashService.liveBike != null || com.mayureshraval.accessnav.trips.TripLog.isRiding(host)
+
+    private fun maybePromptCompassCalibration() {
+        if (!viewsReady || !screenVisible || mode != Mode.API_3D || lowAccuracyPrompted ||
+            calDialog?.isShowing == true || rideInProgress() || searchInput.hasFocus()) return
+        if (!OrientationMath.needsFigure8Calibration(compassAccuracy, lastMagUt)) return
+        lowAccuracyPrompted = true
+        showCompassCalibrationDialog()
+    }
+
     private fun refreshCompassCalUi() {
         if (!viewsReady) return
         val low = OrientationMath.needsFigure8Calibration(compassAccuracy, lastMagUt)
-        compassCalPill.visibility = if (low) View.VISIBLE else View.GONE
+        val riding = rideInProgress()
+        compassCalPill.visibility = if (low && !riding) View.VISIBLE else View.GONE
         val stView = calStatusView ?: return
+        if (riding) {
+            calDialog?.dismiss()
+            return
+        }
         val accText = when (compassAccuracy) {
             SensorManager.SENSOR_STATUS_ACCURACY_HIGH -> "High ✓"
             SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM -> "Medium"
@@ -2819,13 +2832,20 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val magStr = lastMagUt?.let { "${it.toInt()} µT" } ?: "-- µT"
         stView.text = "Accuracy: $accText\nOrientation: $mountMode\nField: $magStr · Offset: ${compassBiasDeg.toInt()}°"
         stView.setTextColor(if (compassAccuracy >= SensorManager.SENSOR_STATUS_ACCURACY_HIGH) 0xFF4ADE80.toInt() else Palette.WARN)
-        val calibrated = compassAccuracy >= SensorManager.SENSOR_STATUS_ACCURACY_HIGH && !low
+        val usable = compassAccuracy >= SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM && !low && lastMagUt != null
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!usable) accurateSince = 0L
+        else if (accurateSince == 0L) accurateSince = now
+        val calibrated = usable && now - accurateSince >= 650L
         calFigView?.setCalibrated(calibrated)
         if (calibrationCompletionArmed && !calibrationFeedbackSent && calibrated && calDialog?.isShowing == true) {
             calibrationFeedbackSent = true
             calibrationCompletionArmed = false
-            stView.text = "Compass calibrated ✓\nOrientation: $mountMode\nField: $magStr · Offset: ${compassBiasDeg.toInt()}°"
             vibrateCalibrationComplete()
+        }
+        if (calibrated) {
+            stView.text = "Compass ready ✓\nOrientation: $mountMode\nField: $magStr · Offset: ${compassBiasDeg.toInt()}°"
+            stView.setTextColor(0xFF4ADE80.toInt())
         }
     }
 
@@ -2843,6 +2863,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun showCompassCalibrationDialog() {
         if (calDialog?.isShowing == true) return
+        if (rideInProgress()) {
+            host.toast("Park and end the ride before calibrating the compass")
+            return
+        }
+        accurateSince = 0L
         val figView = Figure8CalibrationView(ui.ctx, ui::dp)
         calibrationCompletionArmed = OrientationMath.needsFigure8Calibration(compassAccuracy, lastMagUt)
         calibrationFeedbackSent = false
@@ -4013,58 +4038,74 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val qLower = query.lowercase(Locale.US)
         val isLocationQuery = qLower.startsWith("my") || qLower.startsWith("your") || qLower.contains("loc") || qLower.contains("park")
         val prefix = if (isLocationQuery) quickLocationSuggestions() else emptyList()
+        // OSM's named dam feature at Chowk, Raigad. Keep the exact destination usable
+        // when nearby providers return only roads or the smaller Chota Morbe dam.
+        val localLandmark = if (NearbySearchLogic.isExactName(query, "Morbe Dam")) {
+            val point = GeoPoint(18.9108577, 73.2621651)
+            listOf(SearchSuggestion("Morbe Dam", "Chowk, Raigad · OpenStreetMap", null, point,
+                effOrigin?.let { distanceMeters(it, point).toInt() }))
+        } else emptyList()
         val toRanked: (SearchSuggestion) -> NearbySearchLogic.RankedItem<SearchSuggestion> = { s ->
             NearbySearchLogic.RankedItem(s.title, s.subtitle, s.point?.latitude, s.point?.longitude, s.distanceMeters, s)
         }
 
         // Run Google Places + 0-API Overpass in parallel, and stream Places results to UI immediately without blocking on Overpass/Nominatim.
         val k = apiKey
-        var placesItems: List<SearchSuggestion> = emptyList()
-        var osmItems: List<SearchSuggestion> = emptyList()
+        val places = java.util.concurrent.atomic.AtomicReference<List<SearchSuggestion>>(emptyList())
+        val osm = java.util.concurrent.atomic.AtomicReference<List<SearchSuggestion>>(emptyList())
         val placesThread = if (k.isNotEmpty()) {
             Thread {
-                val distRanked = if (effOrigin != null) fetchPlacesTextSearch(query, effOrigin, k) else emptyList()
-                placesItems = if (distRanked.isNotEmpty()) distRanked else fetchPlacesAutocomplete(query, effOrigin, k)
+                val textMatches = if (effOrigin != null) fetchPlacesTextSearch(query, effOrigin, k,
+                    radiusMeters = 50_000.0, preferRelevance = true) else emptyList()
+                places.set(textMatches)
+                if (textMatches.none { NearbySearchLogic.isExactName(query, it.title) }) {
+                    places.set(textMatches + fetchPlacesAutocomplete(query, effOrigin, k))
+                }
             }.also { it.start() }
         } else {
             null
         }
         val osmThread = if (effOrigin != null && query.length >= 2) {
-            Thread { osmItems = fetchOverpassNearbyPois(query, effOrigin) }.also { it.start() }
+            Thread { osm.set(fetchOverpassNearbyPois(query, effOrigin)) }.also { it.start() }
         } else {
             null
         }
 
         placesThread?.let { runCatching { it.join(2_200L) } }
-        if (placesItems.isNotEmpty() && onPartial != null) {
+        val initialPlaces = places.get()
+        if ((initialPlaces.isNotEmpty() || localLandmark.isNotEmpty()) && onPartial != null) {
             val fast = NearbySearchLogic.mergeAndSortClosestFirst(
-                placesItems.map(toRanked),
+                (localLandmark + initialPlaces).map(toRanked),
                 emptyList(),
                 query = query,
             ).map { it.payload }
-            onPartial.invoke((prefix + fast).take(6))
+            onPartial.invoke((prefix + localLandmark + fast.filterNot { it in localLandmark }).take(6))
         }
 
-        osmThread?.let { runCatching { it.join(if (placesItems.isNotEmpty()) 700L else 1_800L) } }
+        osmThread?.let { runCatching { it.join(if (initialPlaces.isNotEmpty()) 700L else 1_800L) } }
 
         var merged = NearbySearchLogic.mergeAndSortClosestFirst(
-            placesItems.map(toRanked),
-            osmItems.map(toRanked),
+            (localLandmark + places.get()).map(toRanked),
+            osm.get().map(toRanked),
             query = query,
         ).map { it.payload }
 
-        if (merged.size < 2 && placesItems.isEmpty()) {
-            val nomItems = fetchNominatimSuggestions(query, effOrigin)
+        if (onPartial == null && merged.none { NearbySearchLogic.isExactName(query, it.title) }) {
+            // Named destinations can sit outside the nearby providers' search area.
+            val nomItems = fetchNominatimSuggestions(query, effOrigin, radiusKm = 50.0, bounded = false)
             merged = NearbySearchLogic.mergeAndSortClosestFirst(
                 merged.map(toRanked),
                 nomItems.map(toRanked),
                 query = query,
             ).map { it.payload }
         }
-        if (merged.isEmpty()) {
-            merged = fetchGeocoderSuggestions(query, effOrigin)
+        if (merged.none { NearbySearchLogic.isExactName(query, it.title) }) {
+            val geocoded = fetchGeocoderSuggestions(query, effOrigin)
+            merged = NearbySearchLogic.mergeAndSortClosestFirst(
+                merged.map(toRanked), geocoded.map(toRanked), query,
+            ).map { it.payload }
         }
-        return (prefix + merged).take(6)
+        return (prefix + localLandmark + merged.filterNot { it in localLandmark }).take(6)
     }
 
     private fun showNearbyHelp() {
@@ -4247,7 +4288,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     /** Zero-API nearby POI search via OpenStreetMap Nominatim strictly biased within ~25 km around [origin], sorted closest-first. */
-    private fun fetchNominatimSuggestions(query: String, origin: GeoPoint?, radiusKm: Double? = null): List<SearchSuggestion> {
+    private fun fetchNominatimSuggestions(query: String, origin: GeoPoint?, radiusKm: Double? = null, bounded: Boolean = true): List<SearchSuggestion> {
         return try {
             val q = URLEncoder.encode(query, "UTF-8")
             val biasParam = if (origin != null) {
@@ -4256,11 +4297,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val lonPad = radiusKm?.div(111.3 * longitudeScale) ?: 0.25
                 String.format(
                     Locale.US,
-                    "&viewbox=%.4f,%.4f,%.4f,%.4f&bounded=1",
+                    "&viewbox=%.4f,%.4f,%.4f,%.4f&bounded=%d",
                     origin.longitude - lonPad,
                     origin.latitude + latPad,
                     origin.longitude + lonPad,
                     origin.latitude - latPad,
+                    if (bounded) 1 else 0,
                 )
             } else {
                 ""
@@ -4821,8 +4863,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }.start()
     }
 
-    /** Google Places API v1 Text Search ranked strictly by shortest distance (`rankPreference: DISTANCE`). */
-    private fun fetchPlacesTextSearch(query: String, origin: GeoPoint, key: String, slow: Boolean = false, radiusMeters: Double = 15_000.0): List<SearchSuggestion> {
+    /** Google Places text search supports name relevance for destinations and distance for nearby services. */
+    private fun fetchPlacesTextSearch(query: String, origin: GeoPoint, key: String, slow: Boolean = false, radiusMeters: Double = 15_000.0, preferRelevance: Boolean = false): List<SearchSuggestion> {
         var curKey = key.trim()
         val maxAttempts = prefs.mapsApiKeys.size.coerceAtLeast(1)
         for (attempt in 0 until maxAttempts) {
@@ -4830,7 +4872,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             try {
                 val body = JSONObject().apply {
                     put("textQuery", query)
-                    put("rankPreference", "DISTANCE")
+                    put("rankPreference", if (preferRelevance) "RELEVANCE" else "DISTANCE")
                     put("maxResultCount", 6)
                     put("languageCode", "en")
                     put("regionCode", "IN")
@@ -5045,7 +5087,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             seedInitialLocation()
             rawGpsPos ?: currentPos
         }
-        // Check closest local match across Google Text Search (DISTANCE), Places Autocomplete, & 0-API Overpass simultaneously.
+        // Use the same name-first ranking as the suggestion list.
         val closest = querySuggestions(query, effOrigin).firstOrNull { !it.isYourLocationAction }
         if (closest != null) {
             if (closest.point != null) {

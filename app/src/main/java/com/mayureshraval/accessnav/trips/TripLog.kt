@@ -75,6 +75,9 @@ object TripLog {
         return recorder.active
     }
 
+    /** Includes a manual ride and a temporary dash dropout, but excludes a confirmed key-off stop. */
+    fun isRiding(ctx: Context): Boolean = keyOn || dashLost || (!bikeOff && active(ctx) != null)
+
     /** When the ride will end by itself if the key stays off; null while riding or with no ride. */
     fun endsAt(ctx: Context): Long? {
         val a = active(ctx) ?: return null
