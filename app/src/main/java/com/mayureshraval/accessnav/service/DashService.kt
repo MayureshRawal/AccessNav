@@ -359,6 +359,8 @@ class DashService : Service(), ClusterLink.Listener {
                         DropWatch.start(this, last.speedKmh.takeIf { fresh }) { onDropJudged(it) }
                     }
                     bike = null
+                    thermalPayload = null
+                    lastFrame7Hex = null
                     main.removeCallbacks(loop)
                     main.removeCallbacks(connectTimeout)
                     if (bluetoothOff) {
@@ -523,14 +525,21 @@ class DashService : Service(), ClusterLink.Listener {
             SimHooks.onSimFrame?.invoke(value)
             return
         }
-        if (value.size == SuzukiFrames.FRAME_SIZE && value[1] == '7'.code.toByte()) {
-            lastFrame7Hex = SuzukiFrames.hex(value)
-        }
         val data = BikeData.parse(value) ?: return
-        main.post { onBikeData(data) }
+        val thermal = BikeData.thermalPayload(value)
+        val hex = SuzukiFrames.hex(value)
+        main.post {
+            if (link.state != ClusterLink.State.READY) return@post
+            val thermalChanged = thermal != thermalPayload
+            thermalPayload = thermal
+            lastFrame7Hex = hex
+            onBikeData(data, thermalChanged)
+        }
     }
 
-    private fun onBikeData(data: BikeData) {
+    private var thermalPayload: com.mayureshraval.accessnav.protocol.ThermalPayload? = null
+
+    private fun onBikeData(data: BikeData, thermalChanged: Boolean) {
         // Link health runs on real time, not ride time (which Mayuresh Sim can skip ahead).
         lastReadingAt = SystemClock.elapsedRealtime()
         TripLog.onReading(this, data)
@@ -560,7 +569,7 @@ class DashService : Service(), ClusterLink.Listener {
                 (data.engineTempC?.let { ", engine $it" + if (prefs.engineBarMode) " (${EngineState.chBars(it)}/6 C-H)" else "°C" } ?: ""))
             notifyState()
             RangeWidget.refresh(this)
-        } else if (speedChanged) {
+        } else if (speedChanged || thermalChanged) {
             // The Ride tab's speedometer follows the bike.
             notifyState()
         }
@@ -1113,6 +1122,9 @@ class DashService : Service(), ClusterLink.Listener {
         /** Live readings from the dash, or null when not connected or none yet. */
         val liveBike: BikeData?
             get() = instance?.bike
+
+        val liveThermalPayload: com.mayureshraval.accessnav.protocol.ThermalPayload?
+            get() = instance?.thermalPayload?.takeIf { linkState == ClusterLink.State.READY }
 
         /** Latest raw 30-byte "'7'" telemetry frame hex from the dash, for diagnostics. */
         @Volatile var lastFrame7Hex: String? = null

@@ -84,9 +84,10 @@ class MainActivity : Activity() {
         // After a theme change the app reopens on the tab it was on.
         val reopen = savedInstanceState?.getString(STATE_TAB)?.let { n -> Tab.entries.firstOrNull { it.name == n } }
         showTab(reopen ?: Tab.RIDE)
-        if (savedInstanceState == null) LaunchExperience.show(this, prefs)
+        val afterUpdate = com.mayureshraval.accessnav.update.PostUpdate.consumeFirstLaunch(this, intent)
+        if (savedInstanceState == null && !afterUpdate) LaunchExperience.show(this, prefs)
         getSystemService(android.app.NotificationManager::class.java)
-            ?.cancel(com.mayureshraval.accessnav.update.InstallReceiver.REOPEN_NOTIFICATION)
+            ?.cancel(com.mayureshraval.accessnav.update.PostUpdate.NOTIFICATION)
         if (savedInstanceState == null) checkForUpdateOnLaunch()
         openRefillFrom(intent)
         openMaintenanceFrom(intent)
@@ -102,6 +103,8 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        getSystemService(android.app.NotificationManager::class.java)
+            ?.cancel(com.mayureshraval.accessnav.update.PostUpdate.NOTIFICATION)
         openRefillFrom(intent)
         openMaintenanceFrom(intent)
         if (intent.getBooleanExtra(EXTRA_OPEN_RIDE, false) && setupComplete()) showTab(Tab.RIDE)
@@ -545,17 +548,18 @@ class MainActivity : Activity() {
 
     private fun buildRoot(): View {
         content = FrameLayout(this)
-        // Spaceflight-style navigation: a clean, flat dock with no pill/oval shell.
+        val glass = Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM
         tabBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(android.graphics.Color.TRANSPARENT)
-            setPadding(0, ui.dp(5), 0, ui.dp(3))
+            if (glass) background = ui.cardSurface(Palette.NAV_BG, 22, Palette.GLASS_BORDER)
+            else setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            setPadding(ui.dp(if (glass) 4 else 0), ui.dp(5), ui.dp(if (glass) 4 else 0), ui.dp(3))
         }
         tabDock = FrameLayout(this).apply {
             setPadding(ui.dp(8), ui.dp(5), ui.dp(8), ui.dp(8))
             clipToPadding = false
             setBackgroundColor(android.graphics.Color.TRANSPARENT)
-            addView(View(this@MainActivity).apply {
+            if (!glass) addView(View(this@MainActivity).apply {
                 setBackgroundColor(Palette.DIVIDER)
             }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(1), Gravity.TOP))
             addView(tabBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -583,17 +587,35 @@ class MainActivity : Activity() {
             tabBar.addView(item, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             tabViews += tab to item
         }
-        val root = LinearLayout(this).apply {
+        val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = prefs.customThemeImage?.let { CustomImageBackground(this@MainActivity, it) } ?: SpaceStarfieldBackground()
             addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             addView(tabDock, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
+        val wallpaper = prefs.customThemeImage
+        val root = FrameLayout(this).apply {
+            if (glass) {
+                addView(View(this@MainActivity).apply {
+                    background = wallpaper?.let { CustomImageBackground(this@MainActivity, it) }
+                        ?: GlassBackdrop()
+                    if (wallpaper != null && Build.VERSION.SDK_INT >= 31) {
+                        val blur = ui.dp(24).toFloat()
+                        setRenderEffect(android.graphics.RenderEffect.createBlurEffect(blur, blur, android.graphics.Shader.TileMode.CLAMP))
+                    }
+                }, FrameLayout.LayoutParams(-1, -1))
+                if (wallpaper != null) addView(View(this@MainActivity).apply {
+                    setBackgroundColor(0xAD090C17.toInt())
+                }, FrameLayout.LayoutParams(-1, -1))
+            } else {
+                background = wallpaper?.let { CustomImageBackground(this@MainActivity, it) } ?: SpaceStarfieldBackground()
+            }
+            addView(layout, FrameLayout.LayoutParams(-1, -1))
+        }
         // Android 15 draws apps edge to edge: keep content clear of the system bars.
         if (Build.VERSION.SDK_INT >= 30) {
-            root.setOnApplyWindowInsetsListener { v, insets ->
+            root.setOnApplyWindowInsetsListener { _, insets ->
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
-                v.setPadding(bars.left, bars.top, bars.right, 0)
+                layout.setPadding(bars.left, bars.top, bars.right, 0)
                 tabDock.setPadding(ui.dp(8), ui.dp(5), ui.dp(8), ui.dp(8) + bars.bottom)
                 navInset = bars.bottom
                 padContent()
@@ -641,6 +663,10 @@ class MainActivity : Activity() {
             (item.getChildAt(1) as TextView).apply {
                 setTextColor(color)
                 typeface = if (t == tab) Typeface.DEFAULT_BOLD else Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            }
+            if (Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM) {
+                item.background = ui.pressable(if (t == tab) Palette.ACCENT_BG else android.graphics.Color.TRANSPARENT,
+                    15, if (t == tab) Palette.GLASS_BORDER else android.graphics.Color.TRANSPARENT)
             }
             item.isSelected = t == tab
         }
@@ -719,8 +745,11 @@ class MainActivity : Activity() {
 
     /** Dialog style that matches the app. */
     val dialogTheme: Int
-        get() = if (Palette.isLight) android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
-        else android.R.style.Theme_DeviceDefault_Dialog_Alert
+        get() = when {
+            Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM -> R.style.Theme_MayureshNav_GlassDialog
+            Palette.isLight -> android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+            else -> android.R.style.Theme_DeviceDefault_Dialog_Alert
+        }
 
     fun showSetup() {
         currentTab = null

@@ -162,11 +162,11 @@ object Palette {
         ),
         Mode.GLASSMORPHIC to ThemeSpec(
             light = false, amoled = false,
-            bg = 0xFF0A0F24, surface = 0x29FFFFFF, border = 0x4DFFFFFF, inset = 0x19FFFFFF,
-            inputBorder = 0x3DFFFFFF, sheet = 0xEB111A36, navBg = 0xCC162040,
-            text = 0xFFF4F7FF, textSoft = 0xFFD4DFF7, muted = 0xFF9FB2D4,
-            tile = 0x22FFFFFF, divider = 0x26FFFFFF, glass = 0x2EFFFFFF, glassBorder = 0x52FFFFFF, track = 0x24FFFFFF,
-            glow1Alpha = 0x7A, glow2Alpha = 0x54,
+            bg = 0xFF0B0D15, surface = 0x16FFFFFF, border = 0x30FFFFFF, inset = 0x11FFFFFF,
+            inputBorder = 0x36FFFFFF, sheet = 0xE01A1D2C, navBg = 0xD71A1D2C,
+            text = 0xFFF6F7FF, textSoft = 0xFFDADDEA, muted = 0xFFADB3C8,
+            tile = 0x1CFFFFFF, divider = 0x1AFFFFFF, glass = 0x20FFFFFF, glassBorder = 0x40FFFFFF, track = 0x24FFFFFF,
+            glow1Alpha = 0x48, glow2Alpha = 0x38,
             style = SurfaceStyle.GLASSMORPHISM,
         ),
         Mode.SKEUOMORPHIC to ThemeSpec(
@@ -390,18 +390,7 @@ class Ui(val ctx: Context) {
                 }
             }
             Palette.SurfaceStyle.GLASSMORPHISM -> {
-                val sheen = GradientDrawable(
-                    GradientDrawable.Orientation.TL_BR,
-                    intArrayOf(
-                        Accents.withAlpha(0xFFFFFFFF.toInt(), 0x3A),
-                        color,
-                        Accents.withAlpha(Palette.ACCENT, 0x1C),
-                    ),
-                ).apply {
-                    cornerRadius = r
-                    setStroke(dp(1), 0x54FFFFFF)
-                }
-                sheen
+                glassSurface(color, radiusDp, stroke)
             }
             Palette.SurfaceStyle.SKEUOMORPHISM -> {
                 val topBevel = Accents.blend(color, 0xFFFFFFFF.toInt(), 0.18f)
@@ -443,6 +432,30 @@ class Ui(val ctx: Context) {
                 }
             }
             Palette.SurfaceStyle.FLAT -> rounded(color, radiusDp, stroke)
+        }
+    }
+
+    private fun glassSurface(color: Int, radiusDp: Int, stroke: Int?): GradientDrawable =
+        GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(
+                Accents.blend(color, Color.WHITE, 0.09f),
+                color,
+                Accents.blend(color, Accents.withAlpha(Palette.ACCENT_END, Color.alpha(color)), 0.12f),
+            ),
+        ).apply {
+            cornerRadius = dp(radiusDp).toFloat()
+            setStroke(dp(1), stroke ?: Palette.GLASS_BORDER)
+        }
+
+    /** A dark backing keeps floating controls readable over a bright map or photo. */
+    fun floatingPanel(color: Int, radiusDp: Int, stroke: Int = Palette.BORDER): Drawable =
+        if (Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM) glassSurface(Palette.SHEET, radiusDp, stroke)
+        else rounded(color, radiusDp, stroke)
+
+    fun blurGlassWindow(window: android.view.Window?) {
+        if (Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM && android.os.Build.VERSION.SDK_INT >= 31) {
+            window?.setBackgroundBlurRadius(dp(24))
         }
     }
 
@@ -712,7 +725,9 @@ class Ui(val ctx: Context) {
             setTextColor(Palette.TEXT)
             setHintTextColor(withFontOpacity(Palette.MUTED))
             applyTypography(this, 14f)
-            background = rounded(Palette.INSET, 10, Palette.INPUT_BORDER)
+            background = if (Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM) {
+                glassSurface(Palette.INSET, 10, Palette.INPUT_BORDER)
+            } else rounded(Palette.INSET, 10, Palette.INPUT_BORDER)
             setPadding(dp(10), dp(8), dp(10), dp(8))
             minWidth = dp(120)
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
@@ -771,7 +786,9 @@ class Ui(val ctx: Context) {
     fun segmented(labels: List<String>, selected: Int, padDp: Int = 14, fill: Boolean = false, stay: Boolean = true, onPick: (Int) -> Unit): LinearLayout {
         val box = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = rounded(Palette.INSET, 12, Palette.INPUT_BORDER)
+            background = if (Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM) {
+                glassSurface(Palette.INSET, 12, Palette.INPUT_BORDER)
+            } else rounded(Palette.INSET, 12, Palette.INPUT_BORDER)
             setPadding(dp(4), dp(4), dp(4), dp(4))
         }
         val buttons = labels.map { label ->
@@ -861,7 +878,12 @@ class Ui(val ctx: Context) {
         dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
         val body = vstack(14, *views).apply {
             setPadding(dp(20), dp(10), dp(20), dp(20))
-            background = GradientDrawable().apply {
+            background = if (Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM) {
+                glassSurface(Palette.SHEET, 26, Palette.GLASS_BORDER).apply {
+                    val r = dp(26).toFloat()
+                    cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+                }
+            } else GradientDrawable().apply {
                 setColor(Palette.SHEET)
                 val r = dp(26).toFloat()
                 cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
@@ -877,6 +899,7 @@ class Ui(val ctx: Context) {
             setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
         dialog.show()
+        blurGlassWindow(dialog.window)
         return dialog
     }
 }

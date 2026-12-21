@@ -31,10 +31,8 @@ class ThermalsScreen(host: MainActivity) : Screen(host) {
     private val tripBars = TripHeatBarsView(ui.ctx)
     private val tripsCard: LinearLayout
     private var barTrips: List<Trip> = emptyList()
-    private val noReading = ui.text(
-        "Your Suzuki Access 125 dash shows C–H on the scooter LCD, but its BLE Frame '7' sends a 24-bit fuel consumption counter in bytes [25..27] instead of engine temperature — so C–H cannot be read over Bluetooth.",
-        13f, Palette.MUTED,
-    )
+    private val sharingStatus = ui.text("", 15f, Palette.TEXT, Ui.Weight.BOLD)
+    private val sharingDetail = ui.text("", 13f, Palette.TEXT_SOFT)
     private val rawDiagText = ui.text("", 11f, Palette.MUTED).apply {
         typeface = android.graphics.Typeface.MONOSPACE
     }
@@ -82,7 +80,7 @@ class ThermalsScreen(host: MainActivity) : Screen(host) {
 
         view = host.page(
             host.bikeHeader(MainActivity.BIKE_THERMALS),
-            noReading,
+            ui.card(sharingStatus, sharingDetail, gapDp = 6),
             gaugeCard,
             monitor,
             tripsCard,
@@ -113,16 +111,24 @@ class ThermalsScreen(host: MainActivity) : Screen(host) {
 
     private fun render() {
         val s = Thermals.session
-        val live = DashService.liveBike?.engineTempC
-        val known = live ?: prefs.lastBike?.engineTempC
-        noReading.visibility = if (known == null && s.lastTempC == null) View.VISIBLE else View.GONE
-        val raw7 = DashService.lastFrame7Hex
-        val liveBike = DashService.liveBike
-        rawDiagText.text = when {
-            raw7 != null -> "Latest '7' Frame (Bytes 0..29):\n$raw7\n[25..27] = ${raw7.split(" ").drop(25).take(3).joinToString(" ")} (FF FF on °C dashes; fuel pulse on Access 125)"
-            liveBike != null -> "Connected (Fuel ${liveBike.fuelBars ?: "--"}/5 · ODO ${liveBike.odoKm} km) · Waiting for next '7' frame"
-            else -> "Not connected to scooter yet."
+        val telemetry = DashService.liveThermalPayload
+        val connected = DashService.linkState == com.mayureshraval.accessnav.ble.ClusterLink.State.READY
+        val live = telemetry?.temperatureC
+        val (status, detail) = when {
+            !connected -> "Thermal data · Bike disconnected" to "Connect Ride Connect with the ignition on to check your scooter."
+            telemetry == null -> "Thermal data · Waiting for telemetry" to "Connected. Waiting for a valid Bluetooth reading from the dash."
+            live != null -> "Thermal data · Shared" to "The dash is sending engine temperature. Latest reading $live °C."
+            telemetry.fuelLayout -> "Thermal data · Not shared" to
+                "The latest valid dash frame carries the fuel counter. The scooter’s C–H indicator is displayed locally on the dash."
+            else -> "Thermal data · No sample yet" to "The dash uses a temperature field and has no usable reading in the latest frame."
         }
+        sharingStatus.text = status
+        sharingDetail.text = detail
+        val raw7 = DashService.lastFrame7Hex.takeIf { telemetry != null }
+        rawDiagText.text = raw7?.let {
+            val payload = it.split(" ").drop(25).take(3).joinToString(" ")
+            "Latest valid '7' frame\n$it\nThermal / fuel bytes [25–27] · $payload"
+        } ?: "No valid frame for this connection yet."
 
         val state = if (live != null) {
             if (prefs.engineBarMode) EngineState.ofBars(EngineState.chBars(live))
@@ -131,7 +137,7 @@ class ThermalsScreen(host: MainActivity) : Screen(host) {
         val color = colorFor(state)
         gauge.set(live, color)
         when {
-            live == null -> chip("Bike Not Connected", Palette.MUTED)
+            live == null -> stateChip.visibility = View.GONE
             prefs.engineBarMode -> chip("${EngineState.chBars(live)}/6 C–H · ${state?.label ?: ""}".trimEnd(' ', '·'), color)
             state != null -> chip(state.label, color)
             else -> stateChip.visibility = View.GONE

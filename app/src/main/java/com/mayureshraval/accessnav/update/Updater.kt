@@ -136,9 +136,11 @@ object Updater {
                         app, sessionId, intent,
                         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
                     )
+                    PostUpdate.expect(app, release.version)
                     session.commit(pi.intentSender)
                 }
             } catch (e: Exception) {
+                PostUpdate.clearExpected(app, release.version)
                 AppLog.d("Update", "Download failed: $e")
                 if (sessionId >= 0) try { installer.abandonSession(sessionId) } catch (_: Exception) {}
                 set(State.Failed("Download failed. Try again.", release))

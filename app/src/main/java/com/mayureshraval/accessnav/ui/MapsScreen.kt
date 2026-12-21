@@ -985,7 +985,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         inspectTopCard = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = ui.rounded(withAlpha(Palette.SHEET, 0xF8), 18, Palette.ACCENT_MID)
+            background = ui.floatingPanel(withAlpha(Palette.SHEET, 0xF8), 18, Palette.ACCENT_MID)
             elevation = ui.dp(6).toFloat()
             setPadding(ui.dp(13), ui.dp(9), ui.dp(10), ui.dp(9))
             visibility = View.GONE
@@ -1096,7 +1096,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = ui.dp(54)
-            background = ui.rounded(withAlpha(Palette.SHEET, 0xF3), 22, Palette.BORDER)
+            background = ui.floatingPanel(withAlpha(Palette.SHEET, 0xF3), 22, Palette.BORDER)
             elevation = ui.dp(5).toFloat()
             setPadding(ui.dp(6), ui.dp(5), ui.dp(6), ui.dp(5))
             addView(searchInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -1109,7 +1109,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         pinBanner = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = ui.rounded(withAlpha(Palette.SHEET, 0xF5), 16, Palette.ACCENT_MID)
+            background = ui.floatingPanel(withAlpha(Palette.SHEET, 0xF5), 16, Palette.ACCENT_MID)
             elevation = ui.dp(4).toFloat()
             setPadding(ui.dp(12), ui.dp(8), ui.dp(10), ui.dp(8))
             visibility = View.GONE
@@ -1144,7 +1144,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         suggestionsCard = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = ui.rounded(withAlpha(Palette.SHEET, 0xF6), 16, Palette.BORDER)
+            background = ui.floatingPanel(withAlpha(Palette.SHEET, 0xF6), 16, Palette.BORDER)
             elevation = ui.dp(5).toFloat()
             visibility = View.GONE
         }
@@ -1159,7 +1159,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         permissionBanner = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = ui.rounded(withAlpha(Palette.SHEET, 0xF5), 14, Palette.WARN)
+            background = ui.floatingPanel(withAlpha(Palette.SHEET, 0xF5), 14, Palette.WARN)
             setPadding(ui.dp(12), ui.dp(8), ui.dp(10), ui.dp(8))
             visibility = View.GONE
             addView(
@@ -1180,7 +1180,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         listenerBanner = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = ui.rounded(withAlpha(Palette.SHEET, 0xF5), 14, Palette.WARN)
+            background = ui.floatingPanel(withAlpha(Palette.SHEET, 0xF5), 14, Palette.WARN)
             setPadding(ui.dp(12), ui.dp(8), ui.dp(10), ui.dp(8))
             visibility = View.GONE
             addView(
@@ -1208,7 +1208,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             isSingleLine = true
             maxLines = 1
             contentDescription = desc
-            background = ui.rounded(withAlpha(Palette.SHEET, 0xF2), 22, Palette.BORDER)
+            background = ui.floatingPanel(withAlpha(Palette.SHEET, 0xF2), 22, Palette.BORDER)
             elevation = ui.dp(4).toFloat()
             isClickable = true
             isFocusable = true
@@ -1243,7 +1243,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         voicePopupStrip = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = ui.rounded(withAlpha(Palette.SHEET, 0xF5), 22, Palette.BORDER)
+            background = ui.floatingPanel(withAlpha(Palette.SHEET, 0xF5), 22, Palette.BORDER)
             elevation = ui.dp(5).toFloat()
             setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4))
             visibility = View.GONE
@@ -1279,7 +1279,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         val ytIcon = MusicControl.YtMusicIconView(ui.ctx, ui::dp, 24)
         musicCircleBtn = FrameLayout(ui.ctx).apply {
-            background = ui.rounded(withAlpha(Palette.SHEET, 0xF2), 20, Palette.BORDER)
+            background = ui.floatingPanel(withAlpha(Palette.SHEET, 0xF2), 20, Palette.BORDER)
             elevation = ui.dp(4).toFloat()
             contentDescription = "YouTube Music controls (hold to open YT Music)"
             isClickable = true
@@ -1331,7 +1331,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         layerTiltPill = compactPill("3D Tilt") { toggle3d() }
         layerPopupCard = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = ui.rounded(withAlpha(Palette.SHEET, 0xFA), 18, Palette.BORDER)
+            background = ui.floatingPanel(withAlpha(Palette.SHEET, 0xFA), 18, Palette.BORDER)
             elevation = ui.dp(8).toFloat()
             setPadding(ui.dp(10), ui.dp(10), ui.dp(10), ui.dp(10))
             visibility = View.GONE
@@ -1371,7 +1371,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         navSpeedBubble = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            background = ui.rounded(withAlpha(Palette.SHEET, 0xF5), 27, Palette.BORDER)
+            background = ui.floatingPanel(withAlpha(Palette.SHEET, 0xF5), 27, Palette.BORDER)
             elevation = ui.dp(5).toFloat()
             visibility = View.GONE
             addView(navSpeedNum)
@@ -1628,7 +1628,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             onSetExpanded = { expanded -> setSheetExpanded(expanded) },
         ).apply {
             orientation = LinearLayout.VERTICAL
-            background = ui.rounded(withAlpha(Palette.SHEET, 0xF7), 20, Palette.BORDER)
+            background = ui.floatingPanel(withAlpha(Palette.SHEET, 0xF7), 20, Palette.BORDER)
             elevation = ui.dp(8).toFloat()
             setPadding(ui.dp(14), ui.dp(2), ui.dp(14), ui.dp(10))
             addView(sheetHandleWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -3458,7 +3458,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             btn.background = if (active) {
                 ui.rounded(withAlpha(Palette.ACCENT, 0xEC), 22, Palette.ACCENT_MID)
             } else {
-                ui.rounded(withAlpha(Palette.SHEET, 0xF2), 22, Palette.BORDER)
+                ui.floatingPanel(withAlpha(Palette.SHEET, 0xF2), 22, Palette.BORDER)
             }
             btn.setTextColor(if (active) Palette.ON_ACCENT else Palette.TEXT)
         }
@@ -3495,7 +3495,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         musicCircleBtn.background = if (prefs.showMusicBar) {
             ui.rounded(withAlpha(Palette.ACCENT, 0xEC), 22, Palette.ACCENT_MID)
         } else {
-            ui.rounded(withAlpha(Palette.SHEET, 0xF2), 22, Palette.BORDER)
+            ui.floatingPanel(withAlpha(Palette.SHEET, 0xF2), 22, Palette.BORDER)
         }
         satelliteCircleBtn.setActive(satelliteOn || layerPopupOpen)
         locateMeBtn.setActive(followScooter && hasLocationPermission())
