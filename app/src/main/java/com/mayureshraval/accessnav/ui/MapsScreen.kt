@@ -4,7 +4,6 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import com.mayureshraval.accessnav.nav.HelpPlace
-import com.mayureshraval.accessnav.fuel.FuelBook
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -4194,11 +4193,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun overpassResults(ql: String, origin: GeoPoint, fallback: String? = null): List<SearchSuggestion> {
-        val endpoints = listOf(
-            "https://overpass-api.de/api/interpreter",
-            if (fallback == null) "https://overpass.kumi.systems/api/interpreter"
-            else "https://overpass.private.coffee/api/interpreter",
-        )
+        val primary = "https://overpass-api.de/api/interpreter"
+        val kumi = "https://overpass.kumi.systems/api/interpreter"
+        val endpoints = if (fallback == null) listOf(primary, kumi)
+            else listOf(kumi, primary, "https://overpass.private.coffee/api/interpreter")
         for (ep in endpoints) {
             try {
                 val body = "data=" + URLEncoder.encode(ql, "UTF-8")
