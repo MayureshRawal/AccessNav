@@ -917,7 +917,17 @@ class DashService : Service(), ClusterLink.Listener {
         )
         try {
             // connectedDevice needs BLUETOOTH_CONNECT to be granted at this point.
-            startForeground(NOTIF_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            val notification = buildNotification()
+            val connected = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            if (prefs.recordRoute && com.mayureshraval.accessnav.util.Places.hasForeground(this)) {
+                try {
+                    startForeground(NOTIF_ID, notification, connected or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+                    return
+                } catch (_: SecurityException) {
+                    AppLog.d("Dash", "Location foreground service unavailable from this launch")
+                }
+            }
+            startForeground(NOTIF_ID, notification, connected)
         } catch (e: Exception) {
             AppLog.d("Dash", "Cannot run in the foreground: $e")
             stopSelf()

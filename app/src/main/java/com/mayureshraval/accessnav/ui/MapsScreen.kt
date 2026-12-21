@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import com.mayureshraval.accessnav.nav.HelpPlace
+import com.mayureshraval.accessnav.fuel.FuelBook
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -1353,6 +1354,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.END
             addView(Emergency.button(host) { showNearbyHelp() }.apply {
+                val red = 0xffe45258.toInt()
+                background = ui.pressable(Palette.INSET, 24, red)
+                setTextColor(red)
                 contentDescription = "Nearby emergency services"
             }, LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)).apply { bottomMargin = ui.dp(8) })
             addView(compassBtn, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)).apply { bottomMargin = ui.dp(8) })
@@ -4065,50 +4069,95 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun showNearbyHelp() {
-        val categories = HelpPlace.values()
-        AlertDialog.Builder(host, host.dialogTheme).setTitle("Find help nearby")
-            .setItems(categories.map { it.title }.toTypedArray()) { _, i -> searchHelp(categories[i]) }
-            .setNeutralButton("Emergency numbers") { _, _ -> Emergency.show(host) }
-            .setNegativeButton("Cancel", null).show()
-    }
-
-    private fun searchHelp(category: HelpPlace) {
-        val origin = rawGpsPos ?: currentPos ?: return host.toast("Waiting for your location")
-        val progress = AlertDialog.Builder(host, host.dialogTheme).setTitle(category.title)
-            .setMessage("Searching within 5 km…").setNegativeButton("Cancel", null).show()
-        val cancelled = java.util.concurrent.atomic.AtomicBoolean()
-        progress.setOnDismissListener { cancelled.set(true) }
-        Thread {
-            val result = runCatching {
-                category.find { km ->
-                    if (cancelled.get()) throw InterruptedException()
-                    host.runOnUiThread { progress.setMessage("Searching within $km km…") }
-                    val radius = km * 1000
-                    val query = "[out:json][timeout:6];nwr${category.filter}" +
-                        "(around:$radius,${origin.latitude},${origin.longitude});out center;"
-                    overpassResults(query, origin, category.title)
-                        .filter { (it.distanceMeters ?: Int.MAX_VALUE) <= radius }.take(20)
+        val categories = HelpPlace.entries
+        val icons = listOf("⚒", "✚", "🚻", "🍴", "✚", "⛽")
+        val status = ui.text("Choose a service to search within 5 km.", 13f, Palette.TEXT_SOFT)
+        val results = ui.vstack(5)
+        val tiles = mutableListOf<TextView>()
+        val generation = java.util.concurrent.atomic.AtomicInteger()
+        var sheet: android.app.Dialog? = null
+        val rows = categories.chunked(3).mapIndexed { row, places ->
+            ui.hstack(6, *places.mapIndexed { col, category ->
+                ui.text("${icons[row * 3 + col]}\n${category.title}", 12f, Palette.TEXT, Ui.Weight.BOLD).apply {
+                    gravity = Gravity.CENTER
+                    minHeight = ui.dp(64)
+                    background = ui.pressable(Palette.INSET, 12, Palette.BORDER)
+                    tiles += this
+                    setOnClickListener {
+                        val origin = rawGpsPos ?: currentPos
+                        if (origin == null) {
+                            status.text = "Waiting for your location. Try again once the map locates you."
+                            return@setOnClickListener
+                        }
+                        tiles.forEach { tile ->
+                            tile.isSelected = tile === this
+                            tile.background = ui.pressable(Palette.INSET, 12,
+                                if (tile.isSelected) 0xffe45258.toInt() else Palette.BORDER)
+                        }
+                        val request = generation.incrementAndGet()
+                        results.removeAllViews()
+                        status.text = "Searching within 5 km…"
+                        val key = if (prefs.isMapsManualLimitReached() || prefs.allMapsKeysExhaustedToday()) "" else apiKey
+                        Thread {
+                            var google: List<SearchSuggestion>? = null
+                            var unavailable = false
+                            val (km, matches) = category.find { radiusKm ->
+                                if (generation.get() != request) return@find emptyList()
+                                host.runOnUiThread {
+                                    if (generation.get() == request) status.text = "Searching within $radiusKm km…"
+                                }
+                                val radius = radiusKm * 1000
+                                val query = "[out:json][timeout:5];nwr${category.filter}" +
+                                    "(around:$radius,${origin.latitude},${origin.longitude});out center;"
+                                val osm = if (unavailable) emptyList() else runCatching {
+                                    overpassResults(query, origin, category.title)
+                                }.getOrElse {
+                                    unavailable = true
+                                    emptyList()
+                                }
+                                val local = osm.filter { (it.distanceMeters ?: Int.MAX_VALUE) <= radius }
+                                if (local.isNotEmpty()) local else {
+                                    val fallback = google ?: fetchPlacesTextSearch(category.searchQuery,
+                                        origin, key, slow = true, radiusMeters = 30_000.0).also { google = it }
+                                    fallback.filter { (it.distanceMeters ?: Int.MAX_VALUE) <= radius }
+                                }
+                            }
+                            host.runOnUiThread {
+                                if (generation.get() != request || sheet?.isShowing != true) return@runOnUiThread
+                                status.text = when {
+                                    matches.isNotEmpty() -> "${category.title} within $km km"
+                                    unavailable -> "Couldn’t load nearby results. Tap the service to retry."
+                                    else -> "No ${category.title.lowercase(Locale.ROOT)} found within 30 km."
+                                }
+                                for (item in matches.take(12)) {
+                                    results.addView(buildSuggestionRow(item, onTap = {
+                                        if (navActive || externalNavSnap != null) {
+                                            AlertDialog.Builder(host, host.dialogTheme)
+                                                .setTitle("Route to ${item.title}?")
+                                                .setMessage("This will change your current destination.")
+                                                .setNegativeButton("Keep current route", null)
+                                                .setPositiveButton("Change destination") { _, _ ->
+                                                    sheet?.dismiss()
+                                                    pickSuggestion(item)
+                                                }.show()
+                                        } else {
+                                            sheet?.dismiss()
+                                            pickSuggestion(item)
+                                        }
+                                    }))
+                                }
+                            }
+                        }.start()
+                    }
                 }
-            }
-            host.runOnUiThread {
-                if (!progress.isShowing || host.isFinishing || host.isDestroyed) return@runOnUiThread
-                progress.dismiss()
-                val (km, places) = result.getOrElse {
-                    host.toast("Nearby search unavailable. Check your connection and retry.")
-                    return@runOnUiThread
-                }
-                if (places.isEmpty()) {
-                    host.toast("No results within 30 km")
-                    return@runOnUiThread
-                }
-                val labels = places.map {
-                    "${it.title} · ${it.distanceMeters} m\n${it.subtitle}"
-                }
-                AlertDialog.Builder(host, host.dialogTheme).setTitle("${category.title} within $km km")
-                    .setItems(labels.toTypedArray()) { _, i -> pickSuggestion(places[i]) }
-                    .setNegativeButton("Close", null).show()
-            }
-        }.start()
+            }.toTypedArray(), weighted = true)
+        }
+        sheet = ui.sheet(
+            ui.text("Nearby assistance", 20f, Palette.TEXT, Ui.Weight.BOLD),
+            *rows.toTypedArray(), status, results,
+            ui.button("Emergency numbers", Ui.Btn.SECONDARY, 44) { Emergency.show(host) },
+        )
+        sheet?.setOnDismissListener { generation.incrementAndGet() }
     }
 
     /** Zero-API nearby POI finder via OpenStreetMap Overpass around [origin] (25 km radius, closest-first). */
@@ -4129,20 +4178,21 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun overpassResults(ql: String, origin: GeoPoint, fallback: String? = null): List<SearchSuggestion> {
         val endpoints = listOf(
             "https://overpass-api.de/api/interpreter",
-            "https://overpass.kumi.systems/api/interpreter",
+            "https://overpass.private.coffee/api/interpreter",
         )
         for (ep in endpoints) {
             try {
-                val conn = (URL(ep).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 1_600
+                val body = "data=" + URLEncoder.encode(ql, "UTF-8")
+                val nearby = fallback != null
+                val conn = (URL(if (nearby) "$ep?$body" else ep).openConnection() as HttpURLConnection).apply {
+                    requestMethod = if (nearby) "GET" else "POST"
+                    connectTimeout = if (nearby) 3_500 else 1_600
                     readTimeout = if (fallback == null) 1_800 else 8_000
-                    doOutput = true
+                    doOutput = !nearby
                     setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
                     setRequestProperty("User-Agent", "MayureshAccessNav/1.0")
                 }
-                val body = "data=" + URLEncoder.encode(ql, "UTF-8")
-                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                if (!nearby) conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
                 if (conn.responseCode !in 200..299) continue
                 val response = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
                 if (response.has("remark")) continue
@@ -4749,7 +4799,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     /** Google Places API v1 Text Search ranked strictly by shortest distance (`rankPreference: DISTANCE`). */
-    private fun fetchPlacesTextSearch(query: String, origin: GeoPoint, key: String, slow: Boolean = false): List<SearchSuggestion> {
+    private fun fetchPlacesTextSearch(query: String, origin: GeoPoint, key: String, slow: Boolean = false, radiusMeters: Double = 15_000.0): List<SearchSuggestion> {
         var curKey = key.trim()
         val maxAttempts = prefs.mapsApiKeys.size.coerceAtLeast(1)
         for (attempt in 0 until maxAttempts) {
@@ -4767,7 +4817,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                             "circle",
                             JSONObject()
                                 .put("center", JSONObject().put("latitude", origin.latitude).put("longitude", origin.longitude))
-                                .put("radius", 15_000.0),
+                                .put("radius", radiusMeters),
                         ),
                     )
                 }
@@ -5635,6 +5685,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun buildRouteOptionsDialog(): android.app.Dialog {
         val tiers = computeRouteTiers()
+        val fuel = FuelStore.state(host)
+        val fuelSpec = FuelStore.spec(host)
+        val mileage = FuelBook.mileage(fuel.refills)
+        val bike = DashService.liveBike
+        val rate = currentE20Rate() ?: RouteFuelPredictor.E20_PETROL_RATE_INR
         val cards = ArrayList<View>(routeOptions.size + 1)
         cards += ui.vstack(
             2,
@@ -5669,7 +5724,17 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     addView(selectedPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(6) })
                 }
             }
-            val mainLine = ui.text(formatDist(r.distanceMeters.toDouble()), 16f, if (selected) accentCol else Palette.TEXT, Ui.Weight.BOLD)
+            val time = com.mayureshraval.accessnav.trips.TripFormat.duration(r.durationSeconds.toLong())
+            val mainLine = ui.text("${formatDist(r.distanceMeters.toDouble())} · $time", 16f, if (selected) accentCol else Palette.TEXT, Ui.Weight.BOLD)
+            val fuelLine = if (fuelSpec != null && prefs.travelMode != Prefs.TRAVEL_WALK) {
+                val plan = RouteFuelPredictor.predict(r.points.map { it.toNav() }, r.distanceMeters,
+                    r.durationSeconds, r.trafficIntervals, fuel, fuelSpec, mileage,
+                    bike?.odoKm ?: fuel.lastOdoKm ?: 0, FuelStore.maxBars(host), bike?.fuelBars)
+                val litres = String.format(Locale.US, "%.2f L", plan.expectedLitresUsed)
+                val cost = RouteFuelPredictor.formatCostRupees(plan.expectedLitresUsed * rate)
+                val bars = plan.projectedEndBars?.let { if (it == 0) " · Refuel before reserve" else " · $it/5 bars at arrival" }.orEmpty()
+                ui.text("Est. $litres · $cost$bars", 12.5f, Palette.TEXT_SOFT)
+            } else null
             val roadLine = ui.text("via $road", 12.5f, Palette.MUTED).apply {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
@@ -5705,7 +5770,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 isClickable = true
                 isFocusable = true
                 addView(bar, LinearLayout.LayoutParams(ui.dp(4), ui.dp(if (bikeLine != null) 70 else 52)).apply { marginEnd = ui.dp(12) })
-                addView(ui.vstack(4, *listOfNotNull(badgeRow, mainLine, roadLine, bikeLine).toTypedArray()), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(ui.vstack(4, *listOfNotNull(badgeRow, mainLine, fuelLine, roadLine, bikeLine).toTypedArray()), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 setOnClickListener {
                     dlg?.dismiss()
                     routeOptionsDialog = null

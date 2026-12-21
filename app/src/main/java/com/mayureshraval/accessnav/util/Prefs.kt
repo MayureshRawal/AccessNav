@@ -499,14 +499,10 @@ class Prefs(context: Context) {
         get() = sp.getFloat("font_letter_spacing", 0f).coerceIn(-0.05f, 0.2f)
         set(v) = sp.edit().putFloat("font_letter_spacing", v.coerceIn(-0.05f, 0.2f)).apply()
 
-    /** Look for a new release when the app opens, at most once a day. */
+    /** Look for a new release when the app starts. */
     var checkUpdatesOnLaunch: Boolean
         get() = sp.getBoolean(K_UPDATE_AUTO, true)
         set(v) = sp.edit().putBoolean(K_UPDATE_AUTO, v).apply()
-
-    var lastUpdateCheck: Long
-        get() = sp.getLong(K_UPDATE_LAST, 0)
-        set(v) = sp.edit().putLong(K_UPDATE_LAST, v).apply()
 
     /** Last fuel, ODO and trip readings from the dash, kept after the ignition is off. */
     var lastBike: BikeData?
@@ -875,7 +871,6 @@ class Prefs(context: Context) {
         private const val K_FUEL_RESERVE = "fuel_reserve"
         private const val K_FUEL_ASK = "fuel_ask_at_refill"
         private const val K_FUEL_LOW = "fuel_low_range_km"
-        private const val K_UPDATE_LAST = "update_last_check"
         private const val K_MSGS = "message_alerts"
         private const val K_NAV_VOICE = "nav_voice"
         private const val K_VOICE_MODE = "nav_voice_mode"

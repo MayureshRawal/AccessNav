@@ -824,9 +824,9 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             }
             action("Edit text") {
                 when (canvas.selected) {
-                    LaunchCanvasEditor.Element.TITLE -> editText("Main title", prefs.launchTitle, "Blank hides title") { prefs.launchTitle = it; canvas.invalidate() }
-                    LaunchCanvasEditor.Element.SUBTITLE -> editText("Subtitle", prefs.launchSubtitle, "Blank hides subtitle") { prefs.launchSubtitle = it; canvas.invalidate() }
-                    LaunchCanvasEditor.Element.BUTTON -> editText("Button label", prefs.launchButtonText, "Button text") { prefs.launchButtonText = it; canvas.invalidate() }
+                    LaunchCanvasEditor.Element.TITLE -> editText("Main title", prefs.launchTitle, "Blank hides title") { prefs.launchTitle = it; canvas.refresh() }
+                    LaunchCanvasEditor.Element.SUBTITLE -> editText("Subtitle", prefs.launchSubtitle, "Blank hides subtitle") { prefs.launchSubtitle = it; canvas.refresh() }
+                    LaunchCanvasEditor.Element.BUTTON -> editText("Button label", prefs.launchButtonText, "Button text") { prefs.launchButtonText = it; canvas.refresh() }
                 }
             }
             action("Font") {
@@ -834,7 +834,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                     .setTitle("Launch font").setItems(arrayOf("Use app font", "System", "Rounded", "Serif", "Monospace", "Condensed", "Import TTF / OTF")) { _, which ->
                         val values = arrayOf("global", "system", "rounded", "serif", "mono", "condensed")
                         if (which == 6) { host.pickLaunchCustomFont() }
-                        else { prefs.launchFont = values[which]; canvas.invalidate() }
+                        else { prefs.launchFont = values[which]; canvas.refresh() }
                     }.show()
             }
             action("Colour") {
@@ -843,7 +843,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle("Element colour").setItems(labels) { _, which ->
                     if (canvas.selected == LaunchCanvasEditor.Element.BUTTON) prefs.launchButtonTextColor = colors[which]
                     else prefs.launchTextColor = colors[which]
-                    canvas.invalidate()
+                    canvas.refresh()
                 }.show()
             }
             panel.addView(controls)
@@ -863,13 +863,13 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                         4 -> prefs.launchButtonOutline = true
                         5 -> prefs.launchButtonOutline = false
                     }
-                    canvas.invalidate()
+                    canvas.refresh()
                 }.show()
             }
             buttonAction("Button size") {
                 val seek = android.widget.SeekBar(host).apply { max = 74; progress = (prefs.launchButtonHeight-36f).toInt() }
                 android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle("Button height").setView(seek)
-                    .setPositiveButton("Apply") { _, _ -> prefs.launchButtonHeight = 36f+seek.progress; canvas.invalidate() }.show()
+                    .setPositiveButton("Apply") { _, _ -> prefs.launchButtonHeight = 36f+seek.progress; canvas.refresh() }.show()
             }
             buttonAction("Animation") {
                 val labels = arrayOf("Fade", "Pulse", "Slide up", "Slide down", "None")

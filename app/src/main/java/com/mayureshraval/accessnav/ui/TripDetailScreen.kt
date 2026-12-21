@@ -74,6 +74,7 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
     }
     private lateinit var modePicker: LinearLayout
     private val routeCard: LinearLayout
+    private val routeStatus = ui.text("", 13f, Palette.MUTED)
     private val mapsCard: View
 
     // Stops: shown for merged trips.
@@ -176,6 +177,7 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
             header,
             hero,
             routeCard,
+            routeStatus,
             stopsCard,
             grid,
             odoCard,
@@ -317,6 +319,12 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
             recorded
         }
         val has = route.size >= 2
+        routeStatus.text = when {
+            !has -> "No GPS route was recorded for this ride."
+            recorded.size < 2 -> "Only the saved start and end locations are shown."
+            else -> ""
+        }
+        routeStatus.visibility = if (routeStatus.text.isEmpty()) View.GONE else View.VISIBLE
         routeCard.visibility = if (has) View.VISIBLE else View.GONE
         mapsCard.visibility = if (has) View.VISIBLE else View.GONE
         showRoute()

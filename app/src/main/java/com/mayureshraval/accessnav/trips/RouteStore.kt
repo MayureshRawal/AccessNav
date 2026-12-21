@@ -140,7 +140,8 @@ object RouteRecorder {
             AppLog.d("Route", "Recording the route of ride $id")
         }
         speedKmh?.let { plan.onReading(it) }
-        if (plan.update(Clock.now(), keyOn, routeOpen)) listen(ctx, plan.mode)
+        plan.update(Clock.now(), keyOn, routeOpen)
+        listen(ctx, plan.mode)
     }
 
     /** Stops recording and saves what is left. Main thread. */
@@ -210,7 +211,7 @@ object RouteRecorder {
             val made = if (isMock(loc)) " (made up by a mock location app)" else ""
             AppLog.d("Route", "First GPS fix, ±${loc.accuracy.toInt()} m$made")
         }
-        if (loc.hasAccuracy() && loc.accuracy > 40f) {
+        if (!loc.hasAccuracy() || loc.accuracy > 40f) {
             rough++
             return
         }

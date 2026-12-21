@@ -85,7 +85,9 @@ class MainActivity : Activity() {
         val reopen = savedInstanceState?.getString(STATE_TAB)?.let { n -> Tab.entries.firstOrNull { it.name == n } }
         showTab(reopen ?: Tab.RIDE)
         if (savedInstanceState == null) LaunchExperience.show(this, prefs)
-        checkForUpdateIfDue()
+        getSystemService(android.app.NotificationManager::class.java)
+            ?.cancel(com.mayureshraval.accessnav.update.InstallReceiver.REOPEN_NOTIFICATION)
+        if (savedInstanceState == null) checkForUpdateOnLaunch()
         openRefillFrom(intent)
         openMaintenanceFrom(intent)
         com.mayureshraval.accessnav.maint.MaintNotifier.schedule(this)
@@ -315,16 +317,16 @@ class MainActivity : Activity() {
     }
 
     private var launchCheckPending = false
+    private var launchUpdate: com.mayureshraval.accessnav.update.Release? = null
+    private var awaitingInstallPermission: com.mayureshraval.accessnav.update.Release? = null
 
-    // ---- updates ------------------------------------------------------------
-
-    /** Tells the rider when the once-a-day check on launch finds a new release. */
-    private val launchCheckListener: (Updater.State) -> Unit = { s ->
+    private val launchCheckListener: (Updater.State) -> Unit = { state ->
         if (launchCheckPending) {
-            when (s) {
+            when (state) {
                 is Updater.State.Available -> {
                     launchCheckPending = false
-                    toast("SuperAccess v${s.release.version} is available. See Settings > Updates.")
+                    launchUpdate = state.release
+                    showLaunchUpdate()
                 }
                 is Updater.State.UpToDate, is Updater.State.Failed -> launchCheckPending = false
                 else -> Unit
@@ -332,14 +334,44 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun checkForUpdateIfDue() {
-        if (!prefs.checkUpdatesOnLaunch) return
-        val now = System.currentTimeMillis()
-        if (now - prefs.lastUpdateCheck < 24 * 60 * 60 * 1000L) return
-        prefs.lastUpdateCheck = now
+    private fun checkForUpdateOnLaunch() {
+        if (!prefs.checkUpdatesOnLaunch || com.mayureshraval.accessnav.util.SimHooks.isSim) return
         launchCheckPending = true
         Updater.addListener(launchCheckListener)
-        Updater.check(versionName())
+        when (val state = Updater.state) {
+            is Updater.State.Available -> launchCheckListener(state)
+            is Updater.State.Downloading, is Updater.State.Installing -> launchCheckPending = false
+            else -> Updater.check(versionName())
+        }
+    }
+
+    private fun showLaunchUpdate() {
+        val release = launchUpdate ?: return
+        if (!resumed || isFinishing || isDestroyed) return
+        launchUpdate = null
+        AlertDialog.Builder(this, dialogTheme)
+            .setTitle("AccessNav ${release.version} is available")
+            .setMessage(release.notes.take(1800).ifBlank { "Download the latest signed release." })
+            .setNegativeButton("Later", null)
+            .setPositiveButton("Update") { _, _ ->
+                if (packageManager.canRequestPackageInstalls()) beginUpdate(release)
+                else {
+                    val settings = Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        android.net.Uri.parse("package:$packageName"))
+                    awaitingInstallPermission = release
+                    try {
+                        startActivity(settings)
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        awaitingInstallPermission = null
+                        openUrl(release.pageUrl)
+                    }
+                }
+            }.show()
+    }
+
+    private fun beginUpdate(release: com.mayureshraval.accessnav.update.Release) {
+        showSettingsPage(SettingsScreen.PAGE_UPDATES)
+        Updater.install(this, release)
     }
 
     fun openUrl(url: String) {
@@ -380,6 +412,11 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        awaitingInstallPermission?.let {
+            awaitingInstallPermission = null
+            if (packageManager.canRequestPackageInstalls()) beginUpdate(it)
+        }
+        showLaunchUpdate()
         current?.onShow()
         checkBluetooth()
     }

@@ -29,6 +29,7 @@ class InstallReceiver : BroadcastReceiver() {
             PackageInstaller.STATUS_SUCCESS -> {
                 AppLog.d("Update", "Installed ${intent.getStringExtra(EXTRA_VERSION)}")
                 Updater.finished(true, null)
+                reopen(context)
             }
             PackageInstaller.STATUS_FAILURE_CONFLICT -> {
                 // Signed with a different key from the installed app, which
@@ -47,7 +48,30 @@ class InstallReceiver : BroadcastReceiver() {
         }
     }
 
+    private fun reopen(context: Context) {
+        val launch = Intent(context, com.mayureshraval.accessnav.ui.MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val open = android.app.PendingIntent.getActivity(context, 0, launch, android.app.PendingIntent.FLAG_IMMUTABLE)
+        val notifications = context.getSystemService(android.app.NotificationManager::class.java)
+        // Android can suppress a background activity start after replacing the package.
+        // Leave a user-initiated path back into the app in that case.
+        if (notifications?.areNotificationsEnabled() == true) {
+            notifications.createNotificationChannel(android.app.NotificationChannel(
+                "app_updates", "App updates", android.app.NotificationManager.IMPORTANCE_DEFAULT))
+            notifications.notify(REOPEN_NOTIFICATION, android.app.Notification.Builder(context, "app_updates")
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setContentTitle("AccessNav update installed")
+                .setContentText("Tap to reopen AccessNav")
+                .setAutoCancel(true)
+                .setContentIntent(open)
+                .build())
+        }
+        runCatching { context.startActivity(launch) }
+            .onFailure { AppLog.d("Update", "Automatic reopen unavailable: ${it.javaClass.simpleName}") }
+    }
+
     companion object {
+        const val REOPEN_NOTIFICATION = 1064
         const val EXTRA_VERSION = "version"
     }
 }
