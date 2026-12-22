@@ -49,8 +49,8 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
     private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; textSize = 11 * d }
     private val pill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
-    private data class MapPin(val x: Float, val y: Float, val observations: MutableList<RideHistoryAnalysis.Observation>)
-    private val observationPins = ArrayList<MapPin>()
+    private var roadSegments: List<RideHistoryAnalysis.Observation?>? = null
+    private var drawnRoadPoints = FloatArray(0)
     internal var onObservationTap: ((List<RideHistoryAnalysis.Observation>) -> Unit)? = null
 
 
@@ -79,10 +79,27 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
 
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
             val action = onObservationTap ?: return false
-            val pin = observationPins.minByOrNull { (x, y) -> (e.x - x) * (e.x - x) + (e.y - y) * (e.y - y) }
-                ?.takeIf { (e.x - it.x) * (e.x - it.x) + (e.y - it.y) * (e.y - it.y) <= (22 * d) * (22 * d) }
-                ?: return false
-            action(pin.observations.sortedWith(compareByDescending(::rideObservationPriority)))
+            val segments = roadSegments ?: return false
+            var selected: RideHistoryAnalysis.Observation? = null
+            var distance = (22 * d) * (22 * d)
+            for (i in 1 until drawnRoadPoints.size / 2) {
+                if (i in segmentStarts) continue
+                val ax = drawnRoadPoints[2 * i - 2]
+                val ay = drawnRoadPoints[2 * i - 1]
+                val dx = drawnRoadPoints[2 * i] - ax
+                val dy = drawnRoadPoints[2 * i + 1] - ay
+                val length2 = dx * dx + dy * dy
+                val fraction = if (length2 == 0f) 0f else
+                    (((e.x - ax) * dx + (e.y - ay) * dy) / length2).coerceIn(0f, 1f)
+                val x = e.x - ax - dx * fraction
+                val y = e.y - ay - dy * fraction
+                val d2 = x * x + y * y
+                if (d2 < distance) {
+                    distance = d2
+                    selected = segments[i]
+                }
+            }
+            action(listOf(selected ?: return false))
             performClick()
             return true
         }
@@ -97,6 +114,7 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
 
     fun set(points: List<RoutePoint>, mode: Int, warmC: Int, hotC: Int, stationaryHint: Boolean = false) {
         this.points = points
+        roadSegments = null
         segmentStarts = emptySet()
         this.stationary = stationaryHint
         this.xy = Route.project(points)
@@ -115,7 +133,7 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
         segmentStarts = recorded.map { segment ->
             start.also { start += segment.size }
         }.toSet()
-        contentDescription = "Recorded GPS routes today"
+        contentDescription = "Recorded GPS routes"
         invalidate()
     }
 
@@ -126,6 +144,7 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
     internal var roadObservations: List<RideHistoryAnalysis.Observation> = emptyList()
         set(value) {
             field = value
+            roadSegments = null
             invalidate()
         }
 
@@ -143,7 +162,7 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
     }
 
     override fun onDraw(canvas: Canvas) {
-        observationPins.clear()
+        drawnRoadPoints = FloatArray(0)
         val wf = width.toFloat()
         val hf = height.toFloat()
         canvas.drawColor(if (Palette.isLight) Color.rgb(236, 237, 242) else Color.rgb(18, 19, 24))
@@ -199,19 +218,26 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
             canvas.drawPath(path, shadow)
         }
         line.strokeWidth = w
-        if (thumbnail || mode == Prefs.ROUTE_PLAIN || mode == Prefs.ROUTE_ROADSENSE ||
-            (mode == Prefs.ROUTE_ENGINE && !hasEngine())) {
-            line.color = if (mode == Prefs.ROUTE_ROADSENSE) {
-                if (Palette.isLight) 0xFF475569.toInt() else 0xFF9CAABD.toInt()
-            } else Palette.ACCENT
+        if (thumbnail || mode == Prefs.ROUTE_PLAIN || (mode == Prefs.ROUTE_ENGINE && !hasEngine())) {
+            line.color = Palette.ACCENT
             canvas.drawPath(path, line)
+        } else if (mode == Prefs.ROUTE_ROADSENSE) {
+            line.color = if (Palette.isLight) 0xFF475569.toInt() else 0xFF9CAABD.toInt()
+            canvas.drawPath(path, line)
+            drawnRoadPoints = pts
+            val road = roadSegments ?: roadSenseSegments(points, segmentStarts, roadObservations).also { roadSegments = it }
+            for (i in 1 until xy.size) {
+                val event = road[i]?.event ?: continue
+                line.color = roadConditionColor(event.condition, event.peak)
+                canvas.drawLine(pts[2 * i - 2], pts[2 * i - 1], pts[2 * i], pts[2 * i + 1], line)
+            }
         } else {
             val top = (points.maxOf { it.speedKmh }).coerceAtLeast(30)
             for (i in 1 until xy.size) {
                 if (i in segmentStarts) continue
                 val p = points[i]
                 line.color = if (mode == Prefs.ROUTE_SPEED) speedColor(p.speedKmh, top)
-                else engineColor(p.engineC, warmC, hotC)
+                    else engineColor(p.engineC, warmC, hotC)
                 canvas.drawLine(pts[2 * i - 2], pts[2 * i - 1], pts[2 * i], pts[2 * i + 1], line)
             }
         }
@@ -232,7 +258,7 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
         dot.color = Color.rgb(18, 19, 24)
         canvas.drawCircle(ex, ey, r * 0.4f, dot)
 
-        // Stops and RoadSense observations are plotted at their recorded GPS coordinates.
+        // Stops are plotted at their recorded GPS coordinates.
         val lat0 = (points.minOf { it.lat } + points.maxOf { it.lat }) / 2
         val lngScale = Math.cos(Math.toRadians(lat0)) * 111_320.0
         fun marker(lat: Double, lng: Double, color: Int, radius: Float) {
@@ -244,36 +270,6 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
             canvas.drawCircle(position[0], position[1], radius, dot)
         }
         for ((lat, lng) in stops) marker(lat, lng, Palette.WARN, r * 0.85f)
-        if (mode == Prefs.ROUTE_ROADSENSE) {
-            for (observation in roadObservations.sortedWith(compareByDescending(::rideObservationPriority))) {
-                val event = observation.event
-                val position = floatArrayOf((event.lng * lngScale * s + ox).toFloat(),
-                    (-event.lat * 111_320.0 * s + oy).toFloat())
-                if (zoomable) view.mapPoints(position)
-                val (x, y) = position
-                if (x !in 0f..wf || y !in 0f..hf) continue
-                val nearby = observationPins.firstOrNull { (px, py) ->
-                    (x - px) * (x - px) + (y - py) * (y - py) < (19 * d) * (19 * d)
-                }
-                if (nearby == null) observationPins += MapPin(x, y, mutableListOf(observation))
-                else nearby.observations += observation
-            }
-            for ((x, y, observations) in observationPins) {
-                val event = observations.first().event
-                val count = observations.size
-                val radius = (if (count > 1) 9f else 5.5f) * d
-                dot.color = Color.rgb(18, 19, 24)
-                canvas.drawCircle(x, y, radius + 1.5f * d, dot)
-                dot.color = roadConditionColor(event.condition, event.peak)
-                canvas.drawCircle(x, y, radius, dot)
-                if (count > 1) {
-                    label.color = Color.BLACK
-                    label.textSize = (if (count < 100) 9f else 7f) * d
-                    canvas.drawText(if (count > 99) "99+" else "$count", x, y + 3f * d, label)
-                }
-            }
-        }
-
         // Top speed marker.
         val f = Route.fastest(points)
         if (mode == Prefs.ROUTE_SPEED && f >= 0 && points[f].speedKmh > 0) {

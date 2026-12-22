@@ -78,6 +78,7 @@ class MainActivity : Activity() {
         AppIcon.apply(this, prefs.appIconColor, Palette.ACCENT)
         setTheme(if (light) R.style.Theme_MayureshNav_Light else R.style.Theme_MayureshNav)
         super.onCreate(savedInstanceState)
+        pendingRideExport = savedInstanceState?.getBundle("rideExport")?.let { TripMapExport.SaveRequest.fromBundle(it) }
         ui = Ui(this)
         setContentView(buildRoot())
         styleSystemBars(light)
@@ -130,6 +131,7 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         currentTab?.let { outState.putString(STATE_TAB, it.name) }
+        pendingRideExport?.let { outState.putBundle("rideExport", it.toBundle()) }
     }
 
     private fun themeMode(): Palette.Mode = when (prefs.theme) {
@@ -1123,6 +1125,12 @@ class MainActivity : Activity() {
             cb?.invoke(ok)
             return
         }
+        if (requestCode == REQ_RIDE_EXPORT) {
+            val request = pendingRideExport
+            pendingRideExport = null
+            if (request != null) TripMapExport.finishSave(this, request, if (resultCode == RESULT_OK) data?.data else null)
+            return
+        }
         if (requestCode == REQ_BACKUP_CREATE || requestCode == REQ_BACKUP_OPEN || requestCode == REQ_PAPER) {
             val cb = fileCallback
             fileCallback = null
@@ -1147,6 +1155,7 @@ class MainActivity : Activity() {
     fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
 
     private var fileCallback: ((android.net.Uri?) -> Unit)? = null
+    private var pendingRideExport: TripMapExport.SaveRequest? = null
     private var wakeCallback: ((Boolean) -> Unit)? = null
 
     /** A Wake On Ignition setup is under way: Android's list is open or about to be. */
@@ -1210,6 +1219,25 @@ class MainActivity : Activity() {
         }
         @Suppress("DEPRECATION")
         startActivityForResult(i, REQ_BACKUP_OPEN)
+    }
+
+    /** Android's save-file picker, with a filename and type for the ride export. */
+    internal fun createRideExport(request: TripMapExport.SaveRequest): Boolean {
+        if (pendingRideExport != null) return false
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = request.mime
+            putExtra(Intent.EXTRA_TITLE, request.filename)
+        }
+        pendingRideExport = request
+        return try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_RIDE_EXPORT)
+            true
+        } catch (_: android.content.ActivityNotFoundException) {
+            pendingRideExport = null
+            false
+        }
     }
 
     /** Android's file picker, for a photo or PDF of a paper. */
@@ -1320,6 +1348,7 @@ class MainActivity : Activity() {
         private const val REQ_CUSTOM_THEME = 13
         private const val REQ_CUSTOM_FONT = 14
         private const val REQ_LAUNCH_CUSTOM_FONT = 15
+        private const val REQ_RIDE_EXPORT = 16
         private const val REQ_BACKUP_CREATE = 5
         private const val REQ_BACKUP_OPEN = 6
         private const val REQ_WAKE = 7

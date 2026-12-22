@@ -8,7 +8,7 @@ body,html,#map{height:100%;margin:0;background:#121622}
 <script>
 let map, info, lines = [], pins = [];
 let mode = 0;
-const rides = __RIDES__, observations = __OBSERVATIONS__, stops = __STOPS__;
+const rides = __RIDES__, stops = __STOPS__;
 const speedColors = ['#3fb6ff','#48bad9','#51bfaf','#5ad184','#9acc6d','#d5c25b','#f5b84a','#f9a052','#fc875a','#ff6b6b'];
 const status = document.querySelector('#status');
 const coords = p => ({lat:p[0],lng:p[1]});
@@ -27,7 +27,7 @@ function show(at, value) {
 function colour(point) {
     if (mode === 0) return speedColors[point[4]];
     if (mode === 1) return point[5];
-    return mode === 3 ? '#aab8ca' : '#71ccff';
+    return mode === 3 ? point[7] : '#71ccff';
 }
 function showSample(ride, location) {
     let distance = Infinity, nearest = null;
@@ -37,18 +37,19 @@ function showSample(ride, location) {
         if (d < distance) { distance = d; nearest = point; }
     }
     if (nearest) {
-        const stamp = new Date(nearest[2]).toLocaleString();
+        const stamp = new Date((mode === 3 && nearest[9]) || nearest[2]).toLocaleString();
         const value = mode === 0 ? (nearest[3] > 0 ? nearest[3] + ' km/h' : 'No moving speed reading') :
             mode === 1 ? (nearest[6] === null ? 'Engine temperature unavailable' : nearest[6] + ' °C') :
-            'Recorded route point';
+            mode === 3 ? (nearest[8] || 'Unclassified road') : 'Recorded route point';
         show(coords(nearest), value + '\n' + stamp);
     }
 }
 function drawRide(ride) {
     function line(points, color, width, clickable) {
         const path = new google.maps.Polyline({map, path:points.map(coords), strokeColor:color,
-            strokeWeight:width, strokeOpacity:1, clickable});
-        if (clickable) path.addListener('click', e => showSample(ride, e.latLng));
+            strokeWeight:width, strokeOpacity:1, clickable,
+            zIndex: !clickable ? 1 : (mode === 3 && color === '#aab8ca' ? 2 : 3)});
+        if (clickable) path.addListener('click', e => showSample(mode === 3 && points.length > 1 ? points.slice(1) : ride, e.latLng));
         lines.push(path);
     }
     line(ride, '#131820', 8, false);
@@ -59,10 +60,8 @@ function drawRide(ride) {
         start = end-1;
     }
 }
-function dot(at, color, title, radius, count, action) {
+function dot(at, color, title, radius, action) {
     const pin = new google.maps.Marker({map,position:at,title,
-        zIndex: count ? 10 : 1,
-        label: count ? {text:count > 99 ? '99+' : String(count),color:'black',fontSize:'10px'} : null,
         icon:{path:google.maps.SymbolPath.CIRCLE,scale:radius,fillColor:color,fillOpacity:1,strokeColor:'#121622',strokeWeight:2}});
     pin.addListener('click', action);
     pins.push(pin);
@@ -71,27 +70,12 @@ function drawPins() {
     pins.forEach(p => p.setMap(null));
     pins = [];
     for (const ride of rides) {
-        dot(coords(ride[0]), '#43d998', 'Start', 5, 0, () => show(coords(ride[0]), 'Ride start'));
+        dot(coords(ride[0]), '#43d998', 'Start', 5, () => show(coords(ride[0]), 'Ride start'));
         const end = ride[ride.length - 1];
-        dot(coords(end), '#ffffff', 'Finish', 5, 0, () => show(coords(end), 'Ride finish'));
+        dot(coords(end), '#ffffff', 'Finish', 5, () => show(coords(end), 'Ride finish'));
     }
-    for (const stop of stops) dot(coords(stop), '#ffc45b', 'Stop', 5, 0, () => show(coords(stop), 'Recorded stop'));
-    if (mode !== 3 || !map.getProjection()) return;
-    const groups = new Map();
-    const scale = 2 ** map.getZoom() / 24;
-    for (const entry of observations) {
-        const point = map.getProjection().fromLatLngToPoint(new google.maps.LatLng(entry[0],entry[1]));
-        const key = Math.floor(point.x * scale) + ':' + Math.floor(point.y * scale);
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push(entry);
-    }
-    for (const group of groups.values()) {
-        const p = group[0];
-        dot(coords(p), p[2], p[3], group.length > 1 ? 10 : 7, group.length > 1 ? group.length : 0, () => {
-            const detail = group.slice(0,8).map(e => e[3] + ' · ' + new Date(e[4]).toLocaleTimeString()).join('\n');
-            show(coords(p), detail + (group.length > 8 ? '\n' + (group.length - 8) + ' more. Zoom in to separate markers.' : ''));
-        });
-    }
+    for (const stop of stops) dot(coords(stop), '#ffc45b', 'Stop', 5, () => show(coords(stop), 'Recorded stop'));
+
 }
 window.setRideMode = function(value) {
     mode = value;
@@ -113,7 +97,6 @@ window.initRide = function() {
     map.fitBounds(bounds, 24);
     map.addListener('idle', function() {
         if (map.getZoom() > 19) map.setZoom(19);
-        drawPins();
     });
     status.style.display = 'none';
     window.setRideMode(mode);

@@ -43,7 +43,7 @@ internal object ExpandedRideMap {
                 Prefs.ROUTE_SPEED -> "Blue to red · slower to faster"
                 Prefs.ROUTE_ENGINE -> if (canvas.hasEngine()) "Blue to red · cooler to hotter" else "No engine temperature samples recorded"
                 Prefs.ROUTE_ROADSENSE -> if (observations.isEmpty()) "No GPS-tagged RoadSense observations"
-                    else "Tap a marker for details. Zoom in to separate groups."
+                    else "Tap a coloured section for details. Grey shows unclassified road."
                 else -> "Recorded GPS path"
             }
         }
@@ -95,6 +95,17 @@ internal object ExpandedRideMap {
             setBackgroundColor(Palette.SHEET)
             addView(mapFrame, LinearLayout.LayoutParams(-1, 0, 1f))
         }
+        content.setOnApplyWindowInsetsListener { view, insets ->
+            @Suppress("DEPRECATION")
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                val safe = insets.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            } else {
+                view.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop,
+                    insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+            }
+            insets
+        }
         dialog.setContentView(content)
         dialog.setOnDismissListener {
             satellite?.let { mapFrame.removeView(it); it.destroy() }
@@ -125,23 +136,24 @@ internal object ExpandedRideMap {
         val rides = JSONArray()
         for (path in paths) {
             val samples = JSONArray()
-            for (p in path) samples.put(JSONArray().put(p.lat).put(p.lng).put(p.at).put(p.speedKmh)
-                .put((p.speedKmh.toLong() * 9 / top).toInt().coerceIn(0,9))
-                .put(color(RouteView.engineColor(p.engineC, prefs.engineWarmC, prefs.engineHotC)))
-                .put(p.engineC ?: JSONObjectNull))
+            val road = roadSenseSegments(path, emptySet(), observations)
+            path.forEachIndexed { i, p ->
+                val observation = road[i]
+                val event = observation?.event
+                samples.put(JSONArray().put(p.lat).put(p.lng).put(p.at).put(p.speedKmh)
+                    .put((p.speedKmh.toLong() * 9 / top).toInt().coerceIn(0, 9))
+                    .put(color(RouteView.engineColor(p.engineC, prefs.engineWarmC, prefs.engineHotC)))
+                    .put(p.engineC ?: JSONObjectNull)
+                    .put(event?.let { color(roadConditionColor(it.condition, it.peak)) } ?: "#aab8ca")
+                    .put(observation?.label ?: JSONObjectNull).put(event?.at ?: JSONObjectNull))
+            }
             rides.put(samples)
-        }
-        val events = JSONArray()
-        for (observation in observations.sortedWith(compareByDescending(::rideObservationPriority))) {
-            val e = observation.event
-            events.put(JSONArray().put(e.lat).put(e.lng).put(color(roadConditionColor(e.condition, e.peak)))
-                .put(observation.label).put(e.at))
         }
         val stopLocations = JSONArray()
         for ((lat, lng) in stops) if (lat in -90.0..90.0 && lng in -180.0..180.0)
             stopLocations.put(JSONArray().put(lat).put(lng))
         return host.assets.open("ride_satellite.html").bufferedReader().use { it.readText() }
-            .replace("__RIDES__", rides.toString()).replace("__OBSERVATIONS__", events.toString())
+            .replace("__RIDES__", rides.toString())
             .replace("__STOPS__", stopLocations.toString()).replace("__API_KEY__", Uri.encode(key))
     }
 

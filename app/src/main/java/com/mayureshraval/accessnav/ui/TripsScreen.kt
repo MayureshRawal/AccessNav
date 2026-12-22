@@ -262,14 +262,16 @@ class TripsScreen(host: MainActivity) : Screen(host) {
             val summary = "${dayTrips.size} ${if (dayTrips.size == 1) "Ride" else "Rides"} • " + String.format(Locale.US, "%.1f km", dayKm) +
                 " • " + String.format(Locale.US, "%.1f L", dayLitres) +
                 " • " + (dayCost?.let { "₹" + String.format(Locale.US, "%.0f", it) } ?: "₹--")
-            list.addView(LinearLayout(ui.ctx).apply {
+            val timeline = ui.button("View timeline", Ui.Btn.SECONDARY, 36) { TodayTimeline.show(host, entry.key) }
+            timeline.contentDescription = "View timeline for $dayLabel"
+            val dayHeader = LinearLayout(ui.ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 addView(cap(dayLabel), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                addView(ui.vstack(2, ui.text(summary, 12f, Palette.MUTED, Ui.Weight.MEDIUM),
-                    ui.text("Riding: $dayRiding", 12f, Palette.MUTED).apply { gravity = Gravity.END }))
+                addView(timeline)
+            }
+            list.addView(ui.vstack(4, dayHeader, ui.text("$summary · Riding $dayRiding", 12f, Palette.MUTED)).apply {
                 setPadding(ui.dp(4), if (dayIndex == 0) 0 else ui.dp(6), ui.dp(4), ui.dp(2))
-                contentDescription = "$dayLabel total: $summary, riding $dayRiding"
             })
             dayTrips.sortedByDescending { it.start }.forEach { list.addView(row(it)) }
         }

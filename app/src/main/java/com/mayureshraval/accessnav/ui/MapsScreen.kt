@@ -127,6 +127,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private var helpPins: List<SearchSuggestion> = emptyList()
     private var helpPinCategory: HelpPlace? = null
+    private var fitHelpPinsWhenReady = false
 
     private data class InspectedPlace(
         val point: GeoPoint,
@@ -2146,7 +2147,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         fun onMapReady() {
             host.runOnUiThread {
                 mapReady = true
-                drawHelpPins(fit = false)
                 val isNav = navActive || externalNavSnap != null
                 updateScooterOnMap(animate = true)
                 if (activeRoutePoints.size >= 2 && destPos != null) {
@@ -2156,6 +2156,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     refreshDestPhotos(dest, destPlaceId, destPhotoNames, destLabel)
                 }
                 jsEval("setTilt(${if (is3dTilt) (if (isNav) 56 else 48) else 0}); setTraffic($trafficOn); setSatellite($satelliteOn); setTravelMode(${prefs.travelMode}); setNavCameraMode($isNav); setPinMode($pinDropMode);")
+                drawHelpPins(fit = fitHelpPinsWhenReady)
+                fitHelpPinsWhenReady = false
             }
         }
 
@@ -4245,7 +4247,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             }
         }
         showRadius(5)
-        val results = ui.vstack(5)
         val tiles = mutableListOf<TextView>()
         val generation = java.util.concurrent.atomic.AtomicInteger()
         var sheet: android.app.Dialog? = null
@@ -4268,7 +4269,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                                 if (tile.isSelected) 0xffe45258.toInt() else Palette.BORDER)
                         }
                         val request = generation.incrementAndGet()
-                        results.removeAllViews()
                         showRadius(5)
                         status.text = "Searching within 5 km…"
                         val key = if (prefs.isMapsManualLimitReached() || prefs.allMapsKeysExhaustedToday()) "" else apiKey
@@ -4306,31 +4306,23 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                             }
                             host.runOnUiThread {
                                 if (generation.get() != request || sheet?.isShowing != true) return@runOnUiThread
-                                status.text = when {
-                                    matches.isNotEmpty() -> "${category.title} within $km km"
-                                    unavailable -> "Couldn’t load nearby results. Tap the service to retry."
-                                    else -> "No ${category.title.lowercase(Locale.ROOT)} found within 30 km."
+                                val mapMatches = matches.filter { item ->
+                                    item.point?.let { it.latitude in -90.0..90.0 && it.longitude in -180.0..180.0 } == true
+                                }.take(12)
+                                if (mapMatches.isEmpty()) {
+                                    status.text = if (unavailable) "Couldn’t load nearby results. Tap the service to retry."
+                                        else "No ${category.title.lowercase(Locale.ROOT)} mapped within 30 km."
+                                    return@runOnUiThread
                                 }
-                                val mapMatches = matches.take(12).filter { it.point != null }
+                                showRadius(km)
                                 helpPins = mapMatches
                                 helpPinCategory = category
-                                drawHelpPins(fit = false)
-                                if (mapMatches.isNotEmpty()) {
-                                    results.addView(ui.button("Show ${mapMatches.size} on map", Ui.Btn.PRIMARY, 44) {
-                                        helpPins = mapMatches
-                                        helpPinCategory = category
-                                        val explore = !navActive && externalNavSnap == null
-                                        if (explore) {
-                                            followScooter = false
-                                            updateControlPills()
-                                        }
-                                        sheet?.dismiss()
-                                        drawHelpPins(fit = explore)
-                                    })
-                                }
-                                for (item in matches.take(12)) {
-                                    results.addView(buildSuggestionRow(item, onTap = { routeToHelp(item) { sheet?.dismiss() } }))
-                                }
+                                followScooter = false
+                                updateControlPills()
+                                sheet?.dismiss()
+                                fitHelpPinsWhenReady = !mapReady
+                                drawHelpPins(fit = true)
+                                host.toast("${mapMatches.size} ${category.title.lowercase(Locale.ROOT)} within $km km")
                             }
                         }.start()
                     }
@@ -4340,11 +4332,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         sheet = ui.sheet(
             ui.text("Nearby assistance", 20f, Palette.TEXT, Ui.Weight.BOLD),
             *rows.toTypedArray(),
-            ui.hstack(3, *radii.toTypedArray(), weighted = true), status, results,
+            ui.hstack(3, *radii.toTypedArray(), weighted = true), status,
             ui.button("Emergency numbers", Ui.Btn.SECONDARY, 44) { Emergency.show(host) },
             ui.button("Clear assistance pins", Ui.Btn.SECONDARY, 44) {
                 helpPins = emptyList()
                 helpPinCategory = null
+                fitHelpPinsWhenReady = false
                 drawHelpPins(fit = false)
                 sheet?.dismiss()
             }.apply { visibility = if (helpPins.isEmpty()) View.GONE else View.VISIBLE },
@@ -8503,10 +8496,81 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 };
 
                 let helpMarkers = [];
+                let helpLabels = null;
+
+                function layoutHelpLabels(places, width, height) {
+                  const intersects = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x &&
+                    a.y < b.y + b.h && a.y + a.h > b.y;
+                  const reserved = places.map(p => ({x: p.x - 23, y: p.y - 53, w: 46, h: 56}));
+                  return places.map(p => {
+                    if (p.x < 0 || p.x > width || p.y < 0 || p.y > height + 45) return null;
+                    const cy = p.y - 30 - p.h / 2;
+                    const candidates = [
+                      {x: p.x + 25, y: cy}, {x: p.x - 25 - p.w, y: cy},
+                      {x: p.x - p.w / 2, y: p.y - 58 - p.h}, {x: p.x - p.w / 2, y: p.y + 7}
+                    ];
+                    for (const candidate of candidates) {
+                      const box = {...candidate, w: p.w, h: p.h};
+                      if (box.x < 5 || box.y < 8 || box.x + box.w > width - 5 || box.y + box.h > height - 8) continue;
+                      if (reserved.some(other => intersects(box, other))) continue;
+                      reserved.push({x: box.x - 3, y: box.y - 3, w: box.w + 6, h: box.h + 6});
+                      return box;
+                    }
+                    return null;
+                  });
+                }
+
+                function makeHelpLabels(places) {
+                  const overlay = new google.maps.OverlayView();
+                  const entries = [];
+                  overlay.onAdd = function() {
+                    const pane = this.getPanes().overlayMouseTarget;
+                    places.forEach(place => {
+                      const label = document.createElement('button');
+                      label.type = 'button';
+                      label.textContent = place.name;
+                      label.title = place.name;
+                      label.style.cssText = 'position:absolute;visibility:hidden;max-width:156px;' +
+                        'overflow:hidden;white-space:nowrap;text-overflow:ellipsis;box-sizing:border-box;' +
+                        'padding:4px 8px;border-radius:7px;border:1px solid #738396;background:#172334;' +
+                        'color:white;font:600 12px system-ui;line-height:16px;cursor:pointer;';
+                      google.maps.OverlayView.preventMapHitsFrom(label);
+                      label.addEventListener('click', () => AccessBridge.onHelpPin(place.i));
+                      pane.appendChild(label);
+                      entries.push({position: new google.maps.LatLng(place.lat, place.lng), label});
+                    });
+                  };
+                  overlay.draw = function() {
+                    const projection = this.getProjection();
+                    if (!projection) return;
+                    const frame = map.getDiv();
+                    const positions = entries.map(({position, label}) => {
+                      const screen = projection.fromLatLngToContainerPixel(position);
+                      const pane = projection.fromLatLngToDivPixel(position);
+                      return {x: screen ? screen.x : Infinity, y: screen ? screen.y : Infinity,
+                        w: label.offsetWidth, h: label.offsetHeight, pane, label};
+                    });
+                    layoutHelpLabels(positions, frame.clientWidth, frame.clientHeight).forEach((box, i) => {
+                      const entry = positions[i];
+                      entry.label.style.visibility = box && entry.pane ? 'visible' : 'hidden';
+                      if (!box || !entry.pane) return;
+                      entry.label.style.left = (entry.pane.x + box.x - entry.x) + 'px';
+                      entry.label.style.top = (entry.pane.y + box.y - entry.y) + 'px';
+                    });
+                  };
+                  overlay.onRemove = function() {
+                    entries.forEach(entry => entry.label.remove());
+                    entries.length = 0;
+                  };
+                  overlay.setMap(map);
+                  return overlay;
+                }
+
                 window.setHelpPins = function(places, iconPath, color, fit) {
                   if (!map) return;
                   helpMarkers.forEach(marker => marker.setMap(null));
                   helpMarkers = [];
+                  if (helpLabels) { helpLabels.setMap(null); helpLabels = null; }
                   if (places.length === 0) return;
                   const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="52" viewBox="0 0 40 52">' +
                     '<path d="M20 50C16 42 2 29 2 20a18 18 0 1 1 36 0c0 9-14 22-18 30Z" fill="' + color +
@@ -8523,6 +8587,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     helpMarkers.push(pin);
                     bounds.extend(position);
                   });
+                  helpLabels = makeHelpLabels(places);
                   if (fit && places.length > 1) map.fitBounds(bounds, 64);
                   if (fit && places.length === 1) {
                     map.panTo({lat: places[0].lat, lng: places[0].lng});
