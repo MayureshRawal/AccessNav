@@ -12,7 +12,7 @@ import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
-import com.mayureshraval.accessnav.roadsense.Jerk
+import com.mayureshraval.accessnav.trips.RideHistoryAnalysis
 import com.mayureshraval.accessnav.trips.Route
 import com.mayureshraval.accessnav.trips.RoutePoint
 import com.mayureshraval.accessnav.util.Prefs
@@ -49,6 +49,10 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
     private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; textSize = 11 * d }
     private val pill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
+    private data class MapPin(val x: Float, val y: Float, val observations: MutableList<RideHistoryAnalysis.Observation>)
+    private val observationPins = ArrayList<MapPin>()
+    internal var onObservationTap: ((List<RideHistoryAnalysis.Observation>) -> Unit)? = null
+
 
     // Zoom and pan for the full-screen map.
     private val view = Matrix()
@@ -68,6 +72,18 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
             if (scale <= 1f) return false
             view.postTranslate(-dx, -dy)
             invalidate()
+            return true
+        }
+
+        override fun onDown(e: MotionEvent): Boolean = true
+
+        override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+            val action = onObservationTap ?: return false
+            val pin = observationPins.minByOrNull { (x, y) -> (e.x - x) * (e.x - x) + (e.y - y) * (e.y - y) }
+                ?.takeIf { (e.x - it.x) * (e.x - it.x) + (e.y - it.y) * (e.y - it.y) <= (22 * d) * (22 * d) }
+                ?: return false
+            action(pin.observations.sortedWith(compareByDescending(::rideObservationPriority)))
+            performClick()
             return true
         }
 
@@ -107,11 +123,13 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
     var stops: List<Pair<Double, Double>> = emptyList()
         set(v) { field = v; invalidate() }
 
-    var roadObservations: List<Jerk> = emptyList()
+    internal var roadObservations: List<RideHistoryAnalysis.Observation> = emptyList()
         set(value) {
-            field = value.filter { it.lat in -90.0..90.0 && it.lng in -180.0..180.0 }
+            field = value
             invalidate()
         }
+
+    override fun performClick(): Boolean = super.performClick()
 
     fun hasEngine(): Boolean = points.any { it.engineC != null }
 
@@ -125,6 +143,7 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
     }
 
     override fun onDraw(canvas: Canvas) {
+        observationPins.clear()
         val wf = width.toFloat()
         val hf = height.toFloat()
         canvas.drawColor(if (Palette.isLight) Color.rgb(236, 237, 242) else Color.rgb(18, 19, 24))
@@ -182,14 +201,17 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
         line.strokeWidth = w
         if (thumbnail || mode == Prefs.ROUTE_PLAIN || mode == Prefs.ROUTE_ROADSENSE ||
             (mode == Prefs.ROUTE_ENGINE && !hasEngine())) {
-            line.color = if (mode == Prefs.ROUTE_ROADSENSE) Palette.MUTED else Palette.ACCENT
+            line.color = if (mode == Prefs.ROUTE_ROADSENSE) {
+                if (Palette.isLight) 0xFF475569.toInt() else 0xFF9CAABD.toInt()
+            } else Palette.ACCENT
             canvas.drawPath(path, line)
         } else {
             val top = (points.maxOf { it.speedKmh }).coerceAtLeast(30)
             for (i in 1 until xy.size) {
                 if (i in segmentStarts) continue
                 val p = points[i]
-                line.color = if (mode == Prefs.ROUTE_SPEED) speedColor(p.speedKmh, top) else engineColor(p.engineC)
+                line.color = if (mode == Prefs.ROUTE_SPEED) speedColor(p.speedKmh, top)
+                else engineColor(p.engineC, warmC, hotC)
                 canvas.drawLine(pts[2 * i - 2], pts[2 * i - 1], pts[2 * i], pts[2 * i + 1], line)
             }
         }
@@ -223,9 +245,32 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
         }
         for ((lat, lng) in stops) marker(lat, lng, Palette.WARN, r * 0.85f)
         if (mode == Prefs.ROUTE_ROADSENSE) {
-            roadObservations.sortedBy { it.condition.impact }.forEach {
-                marker(it.lat, it.lng, roadConditionColor(it.condition, it.peak),
-                    if (it.condition.impact) r else 3.5f * d)
+            for (observation in roadObservations.sortedWith(compareByDescending(::rideObservationPriority))) {
+                val event = observation.event
+                val position = floatArrayOf((event.lng * lngScale * s + ox).toFloat(),
+                    (-event.lat * 111_320.0 * s + oy).toFloat())
+                if (zoomable) view.mapPoints(position)
+                val (x, y) = position
+                if (x !in 0f..wf || y !in 0f..hf) continue
+                val nearby = observationPins.firstOrNull { (px, py) ->
+                    (x - px) * (x - px) + (y - py) * (y - py) < (19 * d) * (19 * d)
+                }
+                if (nearby == null) observationPins += MapPin(x, y, mutableListOf(observation))
+                else nearby.observations += observation
+            }
+            for ((x, y, observations) in observationPins) {
+                val event = observations.first().event
+                val count = observations.size
+                val radius = (if (count > 1) 9f else 5.5f) * d
+                dot.color = Color.rgb(18, 19, 24)
+                canvas.drawCircle(x, y, radius + 1.5f * d, dot)
+                dot.color = roadConditionColor(event.condition, event.peak)
+                canvas.drawCircle(x, y, radius, dot)
+                if (count > 1) {
+                    label.color = Color.BLACK
+                    label.textSize = (if (count < 100) 9f else 7f) * d
+                    canvas.drawText(if (count > 99) "99+" else "$count", x, y + 3f * d, label)
+                }
             }
         }
 
@@ -259,18 +304,18 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
         while (y < hf) { canvas.drawLine(0f, y, wf, y, grid); y += step }
     }
 
-    private fun engineColor(c: Int?): Int = when {
-        c == null -> Palette.MUTED
-        hotC > 0 && c >= hotC -> SPEED_COLORS[3]
-        warmC > 0 && c < warmC -> SPEED_COLORS[0]
-        hotC > 0 && c >= hotC - 8 -> SPEED_COLORS[2]
-        else -> SPEED_COLORS[1]
-    }
-
     companion object {
         internal val COLOUR_MODES = listOf("Speed", "Engine temp", "Plain", "RoadSense")
         /** Slow to fast: blue, green, amber, red. Also used for the legend. */
         val SPEED_COLORS = intArrayOf(Color.rgb(63, 182, 255), Color.rgb(95, 211, 141), Color.rgb(245, 184, 74), Color.rgb(255, 107, 107))
+
+        internal fun engineColor(c: Int?, warmC: Int, hotC: Int): Int = when {
+            c == null -> Palette.MUTED
+            hotC > 0 && c >= hotC -> SPEED_COLORS[3]
+            warmC > 0 && c < warmC -> SPEED_COLORS[0]
+            hotC > 0 && c >= hotC - 8 -> SPEED_COLORS[2]
+            else -> SPEED_COLORS[1]
+        }
 
         fun speedColor(kmh: Int, top: Int): Int {
             val f = (kmh.toFloat() / top).coerceIn(0f, 1f) * (SPEED_COLORS.size - 1)

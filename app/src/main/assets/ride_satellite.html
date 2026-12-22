@@ -1,0 +1,124 @@
+<!doctype html>
+<html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body,html,#map{height:100%;margin:0;background:#121622}
+#status{position:absolute;top:20px;left:16px;right:16px;color:white;font:15px sans-serif;text-align:center;pointer-events:none}
+</style></head><body>
+<div id="map"></div><div id="status">Loading satellite map…</div>
+<script>
+let map, info, lines = [], pins = [];
+let mode = 0;
+const rides = __RIDES__, observations = __OBSERVATIONS__, stops = __STOPS__;
+const speedColors = ['#3fb6ff','#48bad9','#51bfaf','#5ad184','#9acc6d','#d5c25b','#f5b84a','#f9a052','#fc875a','#ff6b6b'];
+const status = document.querySelector('#status');
+const coords = p => ({lat:p[0],lng:p[1]});
+function text(value) {
+    const n = document.createElement('div');
+    n.style.whiteSpace = 'pre-line';
+    n.style.color = '#172033';
+    n.textContent = value;
+    return n;
+}
+function show(at, value) {
+    info.setContent(text(value));
+    info.setPosition(at);
+    info.open({map,shouldFocus:false});
+}
+function colour(point) {
+    if (mode === 0) return speedColors[point[4]];
+    if (mode === 1) return point[5];
+    return mode === 3 ? '#aab8ca' : '#71ccff';
+}
+function showSample(ride, location) {
+    let distance = Infinity, nearest = null;
+    const lat = location.lat(), lng = location.lng(), scale = Math.cos(lat * Math.PI / 180);
+    for (const point of ride) {
+        const d = (point[0]-lat)**2 + ((point[1]-lng)*scale)**2;
+        if (d < distance) { distance = d; nearest = point; }
+    }
+    if (nearest) {
+        const stamp = new Date(nearest[2]).toLocaleString();
+        const value = mode === 0 ? (nearest[3] > 0 ? nearest[3] + ' km/h' : 'No moving speed reading') :
+            mode === 1 ? (nearest[6] === null ? 'Engine temperature unavailable' : nearest[6] + ' °C') :
+            'Recorded route point';
+        show(coords(nearest), value + '\n' + stamp);
+    }
+}
+function drawRide(ride) {
+    function line(points, color, width, clickable) {
+        const path = new google.maps.Polyline({map, path:points.map(coords), strokeColor:color,
+            strokeWeight:width, strokeOpacity:1, clickable});
+        if (clickable) path.addListener('click', e => showSample(ride, e.latLng));
+        lines.push(path);
+    }
+    line(ride, '#131820', 8, false);
+    let start = 0;
+    for (let end = 2; end <= ride.length; end++) {
+        if (end < ride.length && colour(ride[end]) === colour(ride[start+1])) continue;
+        line(ride.slice(start,end), colour(ride[start+1]), 4, true);
+        start = end-1;
+    }
+}
+function dot(at, color, title, radius, count, action) {
+    const pin = new google.maps.Marker({map,position:at,title,
+        zIndex: count ? 10 : 1,
+        label: count ? {text:count > 99 ? '99+' : String(count),color:'black',fontSize:'10px'} : null,
+        icon:{path:google.maps.SymbolPath.CIRCLE,scale:radius,fillColor:color,fillOpacity:1,strokeColor:'#121622',strokeWeight:2}});
+    pin.addListener('click', action);
+    pins.push(pin);
+}
+function drawPins() {
+    pins.forEach(p => p.setMap(null));
+    pins = [];
+    for (const ride of rides) {
+        dot(coords(ride[0]), '#43d998', 'Start', 5, 0, () => show(coords(ride[0]), 'Ride start'));
+        const end = ride[ride.length - 1];
+        dot(coords(end), '#ffffff', 'Finish', 5, 0, () => show(coords(end), 'Ride finish'));
+    }
+    for (const stop of stops) dot(coords(stop), '#ffc45b', 'Stop', 5, 0, () => show(coords(stop), 'Recorded stop'));
+    if (mode !== 3 || !map.getProjection()) return;
+    const groups = new Map();
+    const scale = 2 ** map.getZoom() / 24;
+    for (const entry of observations) {
+        const point = map.getProjection().fromLatLngToPoint(new google.maps.LatLng(entry[0],entry[1]));
+        const key = Math.floor(point.x * scale) + ':' + Math.floor(point.y * scale);
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(entry);
+    }
+    for (const group of groups.values()) {
+        const p = group[0];
+        dot(coords(p), p[2], p[3], group.length > 1 ? 10 : 7, group.length > 1 ? group.length : 0, () => {
+            const detail = group.slice(0,8).map(e => e[3] + ' · ' + new Date(e[4]).toLocaleTimeString()).join('\n');
+            show(coords(p), detail + (group.length > 8 ? '\n' + (group.length - 8) + ' more. Zoom in to separate markers.' : ''));
+        });
+    }
+}
+window.setRideMode = function(value) {
+    mode = value;
+    if (!map) return;
+    lines.forEach(line => line.setMap(null));
+    lines = [];
+    info.close();
+    for (const ride of rides) drawRide(ride);
+    drawPins();
+};
+window.gm_authFailure = () => { status.textContent = 'Satellite map unavailable. Switch to Canvas to view the route.'; status.style.display = 'block'; };
+window.initRide = function() {
+    if (!rides.length) { status.textContent = 'No recorded GPS path'; return; }
+    map = new google.maps.Map(document.querySelector('#map'),{mapTypeId:'satellite',mapTypeControl:false,
+        streetViewControl:false,fullscreenControl:false,gestureHandling:'greedy',tilt:0});
+    info = new google.maps.InfoWindow();
+    const bounds = new google.maps.LatLngBounds();
+    for (const ride of rides) for (const p of ride) bounds.extend(coords(p));
+    map.fitBounds(bounds, 24);
+    map.addListener('idle', function() {
+        if (map.getZoom() > 19) map.setZoom(19);
+        drawPins();
+    });
+    status.style.display = 'none';
+    window.setRideMode(mode);
+};
+</script>
+<script async src="https://maps.googleapis.com/maps/api/js?key=__API_KEY__&amp;v=weekly&amp;loading=async&amp;callback=initRide"
+ onerror="window.gm_authFailure()"></script>
+</body></html>

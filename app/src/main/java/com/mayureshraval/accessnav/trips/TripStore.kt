@@ -201,7 +201,7 @@ object TripStore {
         }
     }
 
-    private fun toJson(t: Trip) = JSONObject().apply {
+    internal fun toJson(t: Trip) = JSONObject().apply {
         put("start", t.start)
         put("end", t.end)
         put("km", t.distanceKm)

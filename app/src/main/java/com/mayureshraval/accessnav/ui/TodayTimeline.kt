@@ -4,6 +4,7 @@ import android.text.format.DateFormat
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import com.mayureshraval.accessnav.trips.Route
+import com.mayureshraval.accessnav.trips.RideHistoryAnalysis
 import com.mayureshraval.accessnav.trips.RouteStore
 import com.mayureshraval.accessnav.trips.Trip
 import com.mayureshraval.accessnav.trips.TripFormat
@@ -34,6 +35,13 @@ internal object TodayTimeline {
             val routes = trips.associate { trip ->
                 trip.id to RouteStore.points(app, trip).filter { it.at in midnight until tomorrow }
             }
+            val ridePaths = trips.flatMap { RouteStore.ridePaths(it, routes.getValue(it.id)) }
+            val dayObservations = trips.flatMap { trip ->
+                val events = trip.jerks.filter { it.at in midnight until tomorrow }
+                RideHistoryAnalysis.forRide(RouteStore.ridePaths(trip, routes.getValue(trip.id)), events)
+            }
+            val stopsToday = trips.flatMap { it.stopList }.filter { it.arrive in midnight until tomorrow }
+                .mapNotNull { stop -> stop.lat?.let { lat -> stop.lng?.let { lng -> lat to lng } } }
             host.runOnUiThread {
                 if (!dialog.isShowing || host.isFinishing || host.isDestroyed) return@runOnUiThread
                 body.removeAllViews()
@@ -41,7 +49,7 @@ internal object TodayTimeline {
                     body.addView(ui.text("No rides recorded today.", 14f, Palette.MUTED))
                     return@runOnUiThread
                 }
-                val paths = routes.values.filter { it.size >= 2 }.map { Route.thin(it, 450) }
+                val paths = ridePaths.map { Route.thin(it, 2_000) }
                 val recordedSpeeds = routes.values.asSequence().flatten().map { it.speedKmh }.filter { it > 0 }
                 var samples = 0
                 var peak = 0
@@ -56,9 +64,9 @@ internal object TodayTimeline {
                     val map = RouteView(ui.ctx, zoomable = true).apply {
                         background = ui.rounded(Palette.INSET, 14)
                         clipToOutline = true
-                        stops = trips.flatMap { it.stopList }.filter { it.arrive in midnight until tomorrow }
-                            .mapNotNull { stop -> stop.lat?.let { lat -> stop.lng?.let { lng -> lat to lng } } }
-                        roadObservations = trips.flatMap { it.jerks }.filter { it.at in midnight until tomorrow }
+                        stops = stopsToday
+                        roadObservations = dayObservations
+                        onObservationTap = { ExpandedRideMap.showObservations(host, it) }
                     }
                     val roadLegend = roadMapLegend(ui)
                     val modeStatus = ui.caption("")
@@ -83,13 +91,21 @@ internal object TodayTimeline {
                     body.addView(roadLegend)
                     body.addView(modeStatus)
                     showMode(host.prefs.routeColours)
-                    body.addView(ui.button("Export today’s rides for Google My Maps", Ui.Btn.SECONDARY, 44) {
-                        TripMapExport.share(host, "AccessNav rides · $today", "accessnav-$today") {
-                            trips.asSequence().map { TripFormat.title(it) to routes.getValue(it.id) }
-                        }
-                    })
+                    body.addView(ui.hstack(8,
+                        ui.button("Expand map", Ui.Btn.SECONDARY, 44) {
+                            ExpandedRideMap.show(host, "Today’s rides", ridePaths, dayObservations, stopsToday)
+                        },
+                        ui.button("Export today", Ui.Btn.SECONDARY, 44) {
+                            TripMapExport.choose(host, "AccessNav rides · $today", "accessnav-$today",
+                                getTrips = { trips }, getPoints = { routes.getValue(it.id) })
+                        }, weighted = true,
+                    ))
                 } else {
                     body.addView(ui.text("No GPS paths were recorded today.", 13f, Palette.MUTED))
+                    body.addView(ui.button("Export today", Ui.Btn.SECONDARY, 44) {
+                        TripMapExport.choose(host, "AccessNav rides · $today", "accessnav-$today",
+                            getTrips = { trips }, getPoints = { routes.getValue(it.id) })
+                    })
                 }
                 val is24 = DateFormat.is24HourFormat(host)
                 var previous: Trip? = null

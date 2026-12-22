@@ -252,6 +252,7 @@ class ShareFileProvider : ContentProvider() {
         when (uri.lastPathSegment?.substringAfterLast('.')) {
             "txt" -> "text/plain"
             "kml" -> TripMapExport.KML_MIME
+            "json" -> "application/json"
             else -> "image/png"
         }
 

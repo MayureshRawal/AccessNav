@@ -13,6 +13,7 @@ import com.mayureshraval.accessnav.protocol.EngineState
 import com.mayureshraval.accessnav.trips.Trip
 import com.mayureshraval.accessnav.trips.TripFormat
 import com.mayureshraval.accessnav.trips.Route
+import com.mayureshraval.accessnav.trips.RideHistoryAnalysis
 import com.mayureshraval.accessnav.trips.RoutePoint
 import com.mayureshraval.accessnav.trips.RouteStore
 import com.mayureshraval.accessnav.trips.TripStore
@@ -59,6 +60,8 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
     // Route map: the line, its colour choice and legend, and Open In Google Maps.
     private val routeMap = RouteView(ui.ctx)
     private var route: List<RoutePoint> = emptyList()
+    private var savedPaths: List<List<RoutePoint>> = emptyList()
+    private var analyzedRoad: List<RideHistoryAnalysis.Observation> = emptyList()
     private val legendLow = ui.text("Slow", 11f, Palette.MUTED)
     private val legendHigh = ui.text("Fast", 11f, Palette.MUTED)
     private val legend = LinearLayout(ui.ctx).apply {
@@ -179,9 +182,9 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
             isFocusable = true
             setOnClickListener {
                 val ride = trip() ?: return@setOnClickListener
-                val recorded = route
+                val recorded = savedPaths
                 TripMapExport.share(host, TripFormat.title(ride), "accessnav-ride") {
-                    sequenceOf(TripFormat.title(ride) to recorded)
+                    recorded.asSequence().map { TripFormat.title(ride) to it }
                 }
             }
         })
@@ -323,6 +326,8 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
         odo.text = "${TripFormat.odo(t.startOdo)} → ${TripFormat.odo(t.endOdo)}"
 
         val recorded = RouteStore.points(host, t)
+        savedPaths = RouteStore.ridePaths(t, recorded)
+        analyzedRoad = RideHistoryAnalysis.forRide(savedPaths, t.jerks)
         route = if (recorded.size >= 2) {
             recorded
         } else if (t.startLat != null && t.startLng != null && t.endLat != null && t.endLng != null) {
@@ -371,9 +376,10 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
         val t = trip()
         val mode = prefs.routeColours
         val stationary = t != null && Route.isStationary(route, t.distanceKm, t.topSpeedKmh, t.movingSeconds)
-        routeMap.set(route, mode, prefs.engineWarmC, prefs.engineHotC, stationaryHint = stationary)
+        if (!stationary && savedPaths.isNotEmpty()) routeMap.setPaths(savedPaths, mode, prefs.engineWarmC, prefs.engineHotC)
+        else routeMap.set(route, mode, prefs.engineWarmC, prefs.engineHotC, stationaryHint = stationary)
         routeMap.stops = t?.stopList?.mapNotNull { s -> if (s.lat != null && s.lng != null) s.lat to s.lng else null } ?: emptyList()
-        routeMap.roadObservations = t?.jerks.orEmpty()
+        routeMap.roadObservations = analyzedRoad
         val roadMode = mode == Prefs.ROUTE_ROADSENSE
         val hasRoadData = routeMap.roadObservations.isNotEmpty() && !stationary
         roadLegend.visibility = if (roadMode && hasRoadData) View.VISIBLE else View.GONE
@@ -384,34 +390,9 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
         legendHigh.text = if (engine) "Hot" else "Fast"
     }
 
-    /** The route full screen, with pinch to zoom, drag to move and double-tap to reset. */
     private fun showFullMap() {
-        val t = trip()
-        val stationary = t != null && Route.isStationary(route, t.distanceKm, t.topSpeedKmh, t.movingSeconds)
-        val full = RouteView(ui.ctx, zoomable = true).apply {
-            set(route, prefs.routeColours, prefs.engineWarmC, prefs.engineHotC, stationaryHint = stationary)
-            roadObservations = t?.jerks.orEmpty()
-            stops = routeMap.stops
-        }
-        val dialog = android.app.Dialog(host, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
-        val close = ui.text("✕", 22f, android.graphics.Color.WHITE).apply {
-            background = ui.rounded(android.graphics.Color.argb(200, 11, 11, 13), 22)
-            gravity = Gravity.CENTER
-            isClickable = true
-            isFocusable = true
-            contentDescription = "Close map"
-            setOnClickListener { dialog.dismiss() }
-        }
-        val hint = ui.text("Pinch to zoom · double-tap to reset", 12f, android.graphics.Color.rgb(160, 160, 170))
-        dialog.setContentView(android.widget.FrameLayout(ui.ctx).apply {
-            addView(full, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            addView(close, android.widget.FrameLayout.LayoutParams(ui.dp(44), ui.dp(44), Gravity.TOP or Gravity.END)
-                .apply { setMargins(0, ui.dp(40), ui.dp(16), 0) })
-            addView(hint, android.widget.FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL,
-            ).apply { setMargins(0, 0, 0, ui.dp(32)) })
-        })
-        dialog.show()
+        val t = trip() ?: return
+        ExpandedRideMap.show(host, TripFormat.title(t), savedPaths, analyzedRoad, routeMap.stops)
     }
 
     private fun openInMaps() {

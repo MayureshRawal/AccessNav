@@ -165,13 +165,13 @@ object NearbySearchLogic {
     }
 }
 
-enum class HelpPlace(val title: String, val filter: String, val searchQuery: String) {
-    GARAGE("Garages", """["shop"~"^(car_repair|motorcycle_repair|motorcycle|tyres)$"]""", "motorcycle repair garage"),
-    HOSPITAL("Hospitals", """["amenity"="hospital"]""", "hospital"),
-    TOILET("Toilets", """["amenity"="toilets"]""", "public toilet"),
-    FOOD("Restaurants", """["amenity"="restaurant"]""", "restaurant"),
-    PHARMACY("Pharmacies", """["amenity"="pharmacy"]""", "pharmacy"),
-    PETROL("Petrol pumps", """["amenity"="fuel"]""", "petrol station");
+enum class HelpPlace(val title: String, val filter: String, val searchQuery: String, val icon: String, val pinColor: String, val pinPath: String) {
+    GARAGE("Garages", """["shop"~"^(car_repair|motorcycle_repair|motorcycle|tyres)$"]""", "motorcycle repair garage", "⚒", "#a25712", "M4 20l9-9m-1-5a5 5 0 0 0 6 6l3-3-4 .5-2-2 .5-4Z M3 19l2 2"),
+    HOSPITAL("Hospitals", """["amenity"="hospital"]""", "hospital", "✚", "#bc3545", "M9 3h6v6h6v6h-6v6H9v-6H3V9h6Z"),
+    TOILET("Toilets", """["amenity"="toilets"]""", "public toilet", "🚻", "#2459a5", "M5 3h1m12 0h1M2 11l2-5h4l2 5M4 10v11m4-11v11M13 15l3-9h4l3 9h-10m4 0v6m2-6v6"),
+    FOOD("Restaurants", """["amenity"="restaurant"]""", "restaurant", "🍴", "#aa4b23", "M4 3v7a3 3 0 0 0 6 0V3M7 3v18M17 21V3c-3 2-4 6-4 10h4"),
+    PHARMACY("Pharmacies", """["amenity"="pharmacy"]""", "pharmacy", "💊", "#1b8066", "M5 13l8-8a4.3 4.3 0 0 1 6 6l-8 8a4.3 4.3 0 0 1-6-6ZM9 9l6 6"),
+    PETROL("Petrol pumps", """["amenity"="fuel"]""", "petrol station", "⛽", "#6b46aa", "M4 21V4h10v17M3 21h12M6 7h6v5H6ZM14 14h2l2 5h2V9l-3-3");
 
     fun <T> find(search: (Int) -> List<T>): Pair<Int, List<T>> {
         for (km in 5..30 step 5) {

@@ -36,6 +36,11 @@ object RouteStore {
         }
     }
 
+    /** Preserve gaps between merged rides when drawing or exporting the GPS tracks. */
+    fun ridePaths(trip: Trip, recorded: List<RoutePoint>): List<List<RoutePoint>> =
+        if (trip.legs.isEmpty()) listOf(recorded).filter { it.size >= 2 }
+        else trip.legs.map { leg -> recorded.filter { it.at in leg.start..leg.end } }.filter { it.size >= 2 }
+
     /** A few dozen points for the Trips list, kept in memory once read. */
     fun thumb(ctx: Context, trip: Trip): List<RoutePoint> = synchronized(thumbs) {
         thumbs.getOrPut(trip.id) { Route.thin(points(ctx, trip), 60) }

@@ -125,6 +125,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val photoNames: List<String> = emptyList(),
     )
 
+    private var helpPins: List<SearchSuggestion> = emptyList()
+    private var helpPinCategory: HelpPlace? = null
+
     private data class InspectedPlace(
         val point: GeoPoint,
         val name: String,
@@ -2143,6 +2146,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         fun onMapReady() {
             host.runOnUiThread {
                 mapReady = true
+                drawHelpPins(fit = false)
                 val isNav = navActive || externalNavSnap != null
                 updateScooterOnMap(animate = true)
                 if (activeRoutePoints.size >= 2 && destPos != null) {
@@ -2152,6 +2156,19 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     refreshDestPhotos(dest, destPlaceId, destPhotoNames, destLabel)
                 }
                 jsEval("setTilt(${if (is3dTilt) (if (isNav) 56 else 48) else 0}); setTraffic($trafficOn); setSatellite($satelliteOn); setTravelMode(${prefs.travelMode}); setNavCameraMode($isNav); setPinMode($pinDropMode);")
+            }
+        }
+
+        @JavascriptInterface
+        fun onHelpPin(index: Int) {
+            host.runOnUiThread {
+                val item = helpPins.getOrNull(index) ?: return@runOnUiThread
+                AlertDialog.Builder(host, host.dialogTheme)
+                    .setTitle(item.title)
+                    .setMessage(item.subtitle)
+                    .setNegativeButton("Close", null)
+                    .setPositiveButton("Directions") { _, _ -> routeToHelp(item) }
+                    .show()
             }
         }
 
@@ -4183,9 +4200,37 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         return (prefix + localLandmark + merged.filterNot { it in localLandmark }).take(6)
     }
 
+    private fun routeToHelp(item: SearchSuggestion, onUse: () -> Unit = {}) {
+        if (navActive || externalNavSnap != null) {
+            AlertDialog.Builder(host, host.dialogTheme)
+                .setTitle("Route to ${item.title}?")
+                .setMessage("This will change your current destination.")
+                .setNegativeButton("Keep current route", null)
+                .setPositiveButton("Change destination") { _, _ ->
+                    onUse()
+                    pickSuggestion(item)
+                }.show()
+        } else {
+            onUse()
+            pickSuggestion(item)
+        }
+    }
+
+    private fun drawHelpPins(fit: Boolean) {
+        val category = helpPinCategory
+        val pins = JSONArray()
+        if (category != null) helpPins.forEachIndexed { index, item ->
+            val point = item.point ?: return@forEachIndexed
+            if (point.latitude !in -90.0..90.0 || point.longitude !in -180.0..180.0) return@forEachIndexed
+            pins.put(JSONObject().put("i", index).put("lat", point.latitude).put("lng", point.longitude).put("name", item.title))
+        }
+        val icon = JSONObject.quote(category?.pinPath.orEmpty())
+        val color = JSONObject.quote(category?.pinColor.orEmpty())
+        jsEval("setHelpPins($pins, $icon, $color, $fit);")
+    }
+
     private fun showNearbyHelp() {
         val categories = HelpPlace.entries
-        val icons = listOf("⚒", "✚", "🚻", "🍴", "✚", "⛽")
         val status = ui.text("Choose a service to search within 5 km.", 13f, Palette.TEXT_SOFT)
         val radii = (5..30 step 5).map { km ->
             ui.text("$km km", 11f, Palette.MUTED, Ui.Weight.BOLD).apply {
@@ -4204,9 +4249,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val tiles = mutableListOf<TextView>()
         val generation = java.util.concurrent.atomic.AtomicInteger()
         var sheet: android.app.Dialog? = null
-        val rows = categories.chunked(3).mapIndexed { row, places ->
-            ui.hstack(6, *places.mapIndexed { col, category ->
-                ui.text("${icons[row * 3 + col]}\n${category.title}", 12f, Palette.TEXT, Ui.Weight.BOLD).apply {
+        val rows = categories.chunked(3).map { places ->
+            ui.hstack(6, *places.map { category ->
+                ui.text("${category.icon}\n${category.title}", 12f, Palette.TEXT, Ui.Weight.BOLD).apply {
                     gravity = Gravity.CENTER
                     minHeight = ui.dp(64)
                     background = ui.pressable(Palette.INSET, 12, Palette.BORDER)
@@ -4266,22 +4311,25 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                                     unavailable -> "Couldn’t load nearby results. Tap the service to retry."
                                     else -> "No ${category.title.lowercase(Locale.ROOT)} found within 30 km."
                                 }
-                                for (item in matches.take(12)) {
-                                    results.addView(buildSuggestionRow(item, onTap = {
-                                        if (navActive || externalNavSnap != null) {
-                                            AlertDialog.Builder(host, host.dialogTheme)
-                                                .setTitle("Route to ${item.title}?")
-                                                .setMessage("This will change your current destination.")
-                                                .setNegativeButton("Keep current route", null)
-                                                .setPositiveButton("Change destination") { _, _ ->
-                                                    sheet?.dismiss()
-                                                    pickSuggestion(item)
-                                                }.show()
-                                        } else {
-                                            sheet?.dismiss()
-                                            pickSuggestion(item)
+                                val mapMatches = matches.take(12).filter { it.point != null }
+                                helpPins = mapMatches
+                                helpPinCategory = category
+                                drawHelpPins(fit = false)
+                                if (mapMatches.isNotEmpty()) {
+                                    results.addView(ui.button("Show ${mapMatches.size} on map", Ui.Btn.PRIMARY, 44) {
+                                        helpPins = mapMatches
+                                        helpPinCategory = category
+                                        val explore = !navActive && externalNavSnap == null
+                                        if (explore) {
+                                            followScooter = false
+                                            updateControlPills()
                                         }
-                                    }))
+                                        sheet?.dismiss()
+                                        drawHelpPins(fit = explore)
+                                    })
+                                }
+                                for (item in matches.take(12)) {
+                                    results.addView(buildSuggestionRow(item, onTap = { routeToHelp(item) { sheet?.dismiss() } }))
                                 }
                             }
                         }.start()
@@ -4294,6 +4342,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             *rows.toTypedArray(),
             ui.hstack(3, *radii.toTypedArray(), weighted = true), status, results,
             ui.button("Emergency numbers", Ui.Btn.SECONDARY, 44) { Emergency.show(host) },
+            ui.button("Clear assistance pins", Ui.Btn.SECONDARY, 44) {
+                helpPins = emptyList()
+                helpPinCategory = null
+                drawHelpPins(fit = false)
+                sheet?.dismiss()
+            }.apply { visibility = if (helpPins.isEmpty()) View.GONE else View.VISIBLE },
         )
         sheet?.setOnDismissListener { generation.incrementAndGet() }
     }
@@ -8446,6 +8500,34 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   curCamHead = camHeading;
                   map.moveCamera({ center: pos, zoom: zoom || 17.5, tilt: tiltDeg || 45, heading: camHeading });
                   AccessBridge.onCameraHeading(camHeading);
+                };
+
+                let helpMarkers = [];
+                window.setHelpPins = function(places, iconPath, color, fit) {
+                  if (!map) return;
+                  helpMarkers.forEach(marker => marker.setMap(null));
+                  helpMarkers = [];
+                  if (places.length === 0) return;
+                  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="52" viewBox="0 0 40 52">' +
+                    '<path d="M20 50C16 42 2 29 2 20a18 18 0 1 1 36 0c0 9-14 22-18 30Z" fill="' + color +
+                    '" stroke="#fff" stroke-width="2"/><circle cx="20" cy="20" r="12" fill="#fff"/>' +
+                    '<path transform="translate(11 11) scale(0.75)" d="' + iconPath + '" fill="none" stroke="' + color +
+                    '" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+                  const icon = {url: 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(svg),
+                    scaledSize: new google.maps.Size(40, 52), anchor: new google.maps.Point(20, 50)};
+                  const bounds = new google.maps.LatLngBounds();
+                  places.forEach(place => {
+                    const position = {lat: place.lat, lng: place.lng};
+                    const pin = new google.maps.Marker({map, position, icon, title: place.name, zIndex: 110});
+                    pin.addListener('click', () => AccessBridge.onHelpPin(place.i));
+                    helpMarkers.push(pin);
+                    bounds.extend(position);
+                  });
+                  if (fit && places.length > 1) map.fitBounds(bounds, 64);
+                  if (fit && places.length === 1) {
+                    map.panTo({lat: places[0].lat, lng: places[0].lng});
+                    map.setZoom(17);
+                  }
                 };
 
                 window.setSatellite = function(on) {
