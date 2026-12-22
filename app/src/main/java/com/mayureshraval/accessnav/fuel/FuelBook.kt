@@ -20,6 +20,11 @@ data class Refill(
     val full: Boolean = false,
     /** The rider saved or skipped the prompt. */
     val answered: Boolean = false,
+    /** Trip A distance at the pump before the rider reset it. */
+    val tripABeforeKm: Double? = null,
+    val tripAReset: Boolean = false,
+    /** Rider-supplied reading takes precedence over a later dashboard snapshot. */
+    val tripAEdited: Boolean = false,
 ) {
     val id: Long get() = at
     val manual: Boolean get() = barsBefore < 0
@@ -47,7 +52,12 @@ data class FuelState(
     val segClean: Boolean = false,
     val pendingBars: Int? = null,
     val pendingCount: Int = 0,
+    val lastTripAKm: Double? = null,
+    val lastTripAOdoKm: Int? = null,
+    val recentTripAReset: TripAReset? = null,
 )
+
+data class TripAReset(val at: Long, val odoKm: Int, val beforeKm: Double)
 
 /** Tank size, reserve and a starting mileage for a model; see [FuelBook.specFor]. */
 data class FuelSpec(val tankLitres: Double, val reserveLitres: Double, val defaultKmpl: Double)
@@ -98,7 +108,16 @@ object FuelBook {
      * Feeds one reading from the dash. Returns the new state and, when the
      * bars went up enough to be a refill, that refill (already added).
      */
-    fun onReading(s: FuelState, odoKm: Int, bars: Int, now: Long, maxBars: Int = MAX_BARS): Pair<FuelState, Refill?> {
+    fun onReading(
+        state: FuelState,
+        odoKm: Int,
+        bars: Int?,
+        now: Long,
+        maxBars: Int = MAX_BARS,
+        tripAKm: Double? = null,
+    ): Pair<FuelState, Refill?> {
+        val s = withTripA(state, odoKm, tripAKm, now)
+        if (bars == null) return s to null
         val shown = s.gaugeBars
         val lastOdo = s.lastOdoKm
         if (shown == null || lastOdo == null) {
@@ -121,9 +140,14 @@ object FuelBook {
         if (bars > shown) {
             val refill = bars - shown >= 2 || bars >= maxBars
             if (!refill) return base to null // A single bar up: gauge noise.
-            val r = Refill(at = now, odoKm = odoKm, barsBefore = shown, barsAfter = bars)
+            val r = applyTripAReset(
+                Refill(at = now, odoKm = odoKm, barsBefore = shown, barsAfter = bars,
+                    tripABeforeKm = tripAKm?.takeIf { it.isFinite() && it > 0.0 }),
+                s.recentTripAReset,
+            )
             return base.copy(
                 refills = listOf(r) + s.refills,
+                recentTripAReset = s.recentTripAReset.takeUnless { r.tripAReset },
                 gaugeBars = bars,
                 segBar = bars,
                 segStartKm = odoKm,
@@ -146,6 +170,40 @@ object FuelBook {
         ) to null
     }
 
+    private const val RESET_WINDOW_MS = 15 * 60_000L
+
+    fun applyTripAReset(refill: Refill, reset: TripAReset?): Refill {
+        if (reset == null || refill.tripAEdited || refill.tripAReset ||
+            kotlin.math.abs(refill.at - reset.at) > RESET_WINDOW_MS ||
+            kotlin.math.abs(refill.odoKm - reset.odoKm) > 1
+        ) return refill
+        return refill.copy(tripABeforeKm = reset.beforeKm, tripAReset = true)
+    }
+
+    private fun withTripA(s: FuelState, odoKm: Int, tripAKm: Double?, now: Long): FuelState {
+        val current = tripAKm?.takeIf { it.isFinite() && it >= 0 } ?: return s
+        val previous = s.lastTripAKm
+        val previousOdo = s.lastTripAOdoKm
+        val reset = if (previous != null && previousOdo != null && odoKm - previousOdo in 0..1 &&
+            current <= 0.3 && previous - current >= 0.5
+        ) TripAReset(now, odoKm, previous) else null
+        val candidate = if (reset == null) null else s.refills.firstOrNull {
+            applyTripAReset(it, reset) != it
+        }
+        val refills = if (candidate == null) s.refills else s.refills.map {
+            if (it.id == candidate.id) applyTripAReset(it, reset) else it
+        }
+        return s.copy(lastTripAKm = current, lastTripAOdoKm = odoKm,
+            recentTripAReset = if (candidate != null) null else reset ?: s.recentTripAReset, refills = refills)
+    }
+
+    /** Nominal tank capacity minus litres added at a full fill. */
+    fun fuelBeforeFill(litresAdded: Double?, full: Boolean, spec: FuelSpec): Double? {
+        val added = litresAdded ?: return null
+        if (!full || !added.isFinite() || added <= 0 || added > spec.tankLitres) return null
+        return spec.tankLitres - added
+    }
+
     /** Km/l from full tank to full tank, counting every refill in between. */
     fun mileage(refills: List<Refill>): Mileage {
         val list = refills.sortedBy { it.at }
@@ -166,7 +224,13 @@ object FuelBook {
                 val a = r.amount
                 if (a == null) allPaid = false else amount += a
                 if (r.full) {
-                    val km = (r.odoKm - anchor.odoKm).toDouble()
+                    val odoDistance = (r.odoKm - anchor.odoKm).toDouble()
+                    val trip = r.tripABeforeKm
+                    // Trip A has tenths of a kilometre. Use it only if its reset
+                    // aligns with the previous full tank and the ODO corroborates it.
+                    val km = if (anchor.tripAReset && odoDistance >= 0 && trip != null &&
+                        trip.isFinite() && trip > 0 && kotlin.math.abs(trip - odoDistance) <= 1.0
+                    ) trip else odoDistance
                     if (exact && litres > 0 && km > 0) {
                         perTank += km / litres
                         totalKm += km

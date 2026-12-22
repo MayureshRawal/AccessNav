@@ -54,22 +54,22 @@ object FuelStore {
     }
 
     /** One reading from the dash. Returns a refill when the bars went up enough to be one. */
-    fun onReading(ctx: Context, odoKm: Int, bars: Int): Refill? {
+    fun onReading(ctx: Context, odoKm: Int, bars: Int?, tripAKm: Double): Refill? {
         val before: FuelState
         val after: FuelState
         val found: Refill?
         val maxBars = maxBars(ctx)
         synchronized(lock) {
             before = load(ctx)
-            val (next, r) = FuelBook.onReading(before, odoKm, bars, System.currentTimeMillis(), maxBars)
+            val (next, r) = FuelBook.onReading(before, odoKm, bars, System.currentTimeMillis(), maxBars, tripAKm)
             after = next
             found = r
             cache = next
             // Written only when something worth keeping changed, not every 5 s.
             if (next.copy(pendingBars = null, pendingCount = 0) != before.copy(pendingBars = null, pendingCount = 0)) write(ctx, next)
         }
-        if (after.gaugeBars != before.gaugeBars) {
-            AppLog.d("Fuel", "Gauge ${before.gaugeBars} -> ${after.gaugeBars} bars at $odoKm km")
+        if (after.gaugeBars != before.gaugeBars || after.refills != before.refills) {
+            if (after.gaugeBars != before.gaugeBars) AppLog.d("Fuel", "Gauge ${before.gaugeBars} -> ${after.gaugeBars} bars at $odoKm km")
             main.post { listeners.forEach { it() } }
             RangeWidget.refresh(ctx.applicationContext)
         }
@@ -97,8 +97,14 @@ object FuelStore {
 
     /** Saves what the rider typed for a refill (or a new refill added by hand). */
     fun save(ctx: Context, refill: Refill) = change(ctx) { s ->
-        val list = s.refills.filter { it.id != refill.id } + refill
-        s.copy(refills = list.sortedByDescending { it.at })
+        val current = s.refills.firstOrNull { it.id == refill.id }
+        val merged = if (!refill.tripAEdited && current?.tripAReset == true) {
+            refill.copy(tripABeforeKm = current.tripABeforeKm, tripAReset = true)
+        } else refill
+        val saved = FuelBook.applyTripAReset(merged, s.recentTripAReset)
+        val list = s.refills.filter { it.id != refill.id } + saved
+        s.copy(refills = list.sortedByDescending { it.at },
+            recentTripAReset = s.recentTripAReset.takeUnless { saved != merged })
     }
 
     fun delete(ctx: Context, id: Long) = change(ctx) { s -> s.copy(refills = s.refills.filter { it.id != id }) }
@@ -161,6 +167,9 @@ object FuelStore {
                     r.amount?.let { put("amount", it) }
                     put("full", r.full)
                     put("answered", r.answered)
+                    r.tripABeforeKm?.let { put("tripABefore", it) }
+                    put("tripAReset", r.tripAReset)
+                    put("tripAEdited", r.tripAEdited)
                 })
             }
         })
@@ -170,6 +179,11 @@ object FuelStore {
         s.segBar?.let { put("segBar", it) }
         put("segStart", s.segStartKm)
         put("segClean", s.segClean)
+        s.lastTripAKm?.let { put("tripA", it) }
+        s.lastTripAOdoKm?.let { put("tripAOdo", it) }
+        s.recentTripAReset?.let {
+            put("recentTripAReset", JSONObject().put("at", it.at).put("odo", it.odoKm).put("before", it.beforeKm))
+        }
     }
 
     private fun fromJson(o: JSONObject): FuelState {
@@ -188,6 +202,9 @@ object FuelStore {
                     amount = if (r.has("amount")) r.getDouble("amount") else null,
                     full = r.optBoolean("full"),
                     answered = r.optBoolean("answered"),
+                    tripABeforeKm = r.optDouble("tripABefore").takeIf { it.isFinite() && it >= 0 },
+                    tripAReset = r.optBoolean("tripAReset"),
+                    tripAEdited = r.optBoolean("tripAEdited"),
                 )
             }
         }
@@ -206,6 +223,14 @@ object FuelStore {
             segBar = optInt("segBar"),
             segStartKm = o.optInt("segStart", 0),
             segClean = o.optBoolean("segClean"),
+            lastTripAKm = o.optDouble("tripA").takeIf { it.isFinite() && it >= 0 },
+            lastTripAOdoKm = optInt("tripAOdo"),
+            recentTripAReset = o.optJSONObject("recentTripAReset")?.let {
+                val before = it.optDouble("before")
+                if (before.isFinite() && before > 0 && it.has("odo") && it.has("at")) {
+                    TripAReset(it.getLong("at"), it.getInt("odo"), before)
+                } else null
+            },
         )
     }
 }

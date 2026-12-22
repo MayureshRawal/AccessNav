@@ -198,6 +198,11 @@ class FuelScreen(host: MainActivity) : Screen(host) {
             r.litres?.let { add((if (r.litresEstimated) "≈ " else "") + FuelFormat.litres(it) + " L") }
             r.amount?.let { add(FuelFormat.rupees(it)) }
             if (r.full) add("Full")
+            r.tripABeforeKm?.let { add("Trip A ${FuelFormat.litres(it)} km") }
+            val tank = FuelStore.spec(host)
+            if (tank != null) FuelBook.fuelBeforeFill(r.litres, r.full, tank)?.let {
+                add("≈ ${FuelFormat.litres(it)} L left before filling")
+            }
             if (r.litres == null && r.amount == null) add("Not filled in")
             if (!r.manual) add("${r.barsBefore} → ${r.barsAfter} bars") else add("Added by hand")
         }.joinToString(" · ")
@@ -305,7 +310,31 @@ class RefillSheet(private val host: MainActivity, private val refill: Refill?) {
         )
         val litresInput = field(r?.takeIf { !it.litresEstimated }?.litres?.let { FuelFormat.litres(it) } ?: "", "Litres", decimal = true)
         val amountInput = field(r?.amount?.let { String.format(Locale.US, "%.0f", it) } ?: "", "Amount Paid ₹", decimal = true)
-        val full = Switch(ui.ctx).apply { isChecked = r?.full ?: true }
+        val full = Switch(ui.ctx).apply { isChecked = r?.full ?: false }
+        val initialTripA = r?.tripABeforeKm
+        val tripInput = field(initialTripA?.let(FuelFormat::litres).orEmpty(), "Before reset, km", decimal = true)
+        val resetTripA = Switch(ui.ctx).apply { isChecked = r?.tripAReset ?: false }
+        val fuelLeft = ui.text("", 12f, Palette.MUTED)
+        val spec = FuelStore.spec(host)
+
+        fun updateFuelLeft() {
+            val added = litresInput.text.toString().positiveNumber()
+            val before = if (spec != null && added != null) {
+                FuelBook.fuelBeforeFill(added, full.isChecked, spec)
+            } else null
+            fuelLeft.text = when {
+                before != null -> "Estimated fuel before refill · ${FuelFormat.litres(before)} L"
+                !full.isChecked -> "Turn on Filled to the top if you filled the tank completely."
+                else -> "Enter litres added to estimate how much fuel was left."
+            }
+        }
+        full.setOnCheckedChangeListener { _, _ -> updateFuelLeft() }
+        litresInput.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = updateFuelLeft()
+            override fun afterTextChanged(s: android.text.Editable?) = Unit
+        })
+        updateFuelLeft()
 
         val title = when {
             r == null -> "Add Refill"
@@ -320,13 +349,18 @@ class RefillSheet(private val host: MainActivity, private val refill: Refill?) {
         val views = ArrayList<View>()
         views += ui.vstack(2, ui.text(title, 18f, Palette.TEXT, Ui.Weight.BOLD), ui.text(sub, 13f, Palette.MUTED))
         if (r == null) views += labelled("Odo", odoInput)
-        views += ui.hstack(10, labelled("Litres", litresInput), labelled("Amount Paid", amountInput), weighted = true)
-        views += ui.text("Either is fine. With only the amount, litres are worked out from your last refill's price.", 12f, Palette.MUTED)
-        views += ui.row("Filled To The Top", "Needed for exact km/l", full).apply { setOnClickListener { full.toggle() } }
+        views += ui.hstack(10, labelled("Litres filled", litresInput), labelled("Amount Paid", amountInput), weighted = true)
+        views += ui.text("Use litres from the pump receipt for the best mileage estimate.", 12f, Palette.MUTED)
+        views += ui.row("Filled to the top", "Enables a fuel-left estimate and full-to-full mileage", full)
+            .apply { setOnClickListener { full.toggle() } }
+        views += fuelLeft
+        views += labelled("Trip A at the pump", tripInput)
+        views += ui.row("Reset Trip A at this refill", "Marks the start of the next Trip A distance", resetTripA)
+            .apply { setOnClickListener { resetTripA.toggle() } }
 
         lateinit var dialog: android.app.Dialog
         val save = ui.button("Save Refill", Ui.Btn.PRIMARY, 48) {
-            if (saveFrom(odoInput, litresInput, amountInput, full.isChecked)) dialog.dismiss()
+            if (saveFrom(odoInput, litresInput, amountInput, full.isChecked, tripInput, resetTripA.isChecked)) dialog.dismiss()
         }
         val second = when {
             r == null -> ui.button("Cancel", Ui.Btn.SECONDARY, 48) { dialog.dismiss() }
@@ -348,12 +382,31 @@ class RefillSheet(private val host: MainActivity, private val refill: Refill?) {
         dialog = ui.sheet(*views.toTypedArray())
     }
 
-    private fun saveFrom(odoInput: EditText, litresInput: EditText, amountInput: EditText, full: Boolean): Boolean {
+    private fun String.positiveNumber(): Double? =
+        trim().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
+
+    private fun saveFrom(
+        odoInput: EditText, litresInput: EditText, amountInput: EditText, full: Boolean,
+        tripInput: EditText, reset: Boolean,
+    ): Boolean {
         val r = refill
         val odo = if (r == null) odoInput.text.toString().trim().toIntOrNull() else r.odoKm
         if (odo == null || odo <= 0) { host.toast("Enter the ODO reading"); return false }
-        val typedLitres = litresInput.text.toString().trim().replace(',', '.').toDoubleOrNull()?.takeIf { it > 0 }
-        val amount = amountInput.text.toString().trim().replace(",", "").toDoubleOrNull()?.takeIf { it > 0 }
+        val litresText = litresInput.text.toString().trim()
+        val typedLitres = litresText.positiveNumber()
+        if (litresText.isNotEmpty() && typedLitres == null) {
+            litresInput.error = "Enter litres greater than zero"
+            return false
+        }
+        val amount = amountInput.text.toString().replace(",", "").positiveNumber()
+        val tripText = tripInput.text.toString().trim()
+        val tripA = tripText.replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
+        if (tripText.isNotEmpty() && tripA == null) {
+            tripInput.error = "Enter Trip A in kilometres"
+            return false
+        }
+        val tripEdited = tripText != r?.tripABeforeKm?.let(FuelFormat::litres).orEmpty() ||
+            reset != (r?.tripAReset ?: false)
         val spec = FuelStore.spec(host)
         if (typedLitres != null && spec != null && typedLitres > spec.tankLitres * 1.1) {
             host.toast("That's more than the ${FuelFormat.litres(spec.tankLitres)} L tank. Check the litres or the Tank Size in Settings.")
@@ -373,6 +426,9 @@ class RefillSheet(private val host: MainActivity, private val refill: Refill?) {
                 amount = amount,
                 full = full,
                 answered = true,
+                tripABeforeKm = tripA,
+                tripAReset = reset,
+                tripAEdited = tripEdited || r?.tripAEdited == true,
             ),
         )
         return true

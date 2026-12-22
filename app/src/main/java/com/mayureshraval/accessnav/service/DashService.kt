@@ -543,7 +543,7 @@ class DashService : Service(), ClusterLink.Listener {
         // Link health runs on real time, not ride time (which Mayuresh Sim can skip ahead).
         lastReadingAt = SystemClock.elapsedRealtime()
         TripLog.onReading(this, data)
-        data.fuelBars?.let { bars -> FuelStore.onReading(this, data.odoKm, bars)?.let { askAboutRefill(it) } }
+        FuelStore.onReading(this, data.odoKm, data.fuelBars, data.tripAKm)?.let { askAboutRefill(it) }
         if (data.odoKm > 0) MaintNotifier.show(this, MaintStore.onOdo(this, data.odoKm))
         data.engineTempC?.let { c ->
             val events = Thermals.onReading(c, Clock.now(), prefs.engineWarmC, prefs.engineHotC)
@@ -973,7 +973,7 @@ class DashService : Service(), ClusterLink.Listener {
         val n = Notification.Builder(this, REFILL_CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_nav)
             .setContentTitle("Refuelled?")
-            .setContentText("Fuel went from ${r.barsBefore} to ${r.barsAfter} bars at ${r.odoKm} km. Tap to add litres and amount paid.")
+            .setContentText("Fuel went from ${r.barsBefore} to ${r.barsAfter} bars at ${r.odoKm} km. Tap to enter how many litres you filled.")
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()

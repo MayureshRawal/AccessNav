@@ -28,6 +28,42 @@ class FuelBookTest {
     /** Holds [bars] at [odo] for three readings, as a steady gauge does. */
     private fun hold(odo: Int, bars: Int) = arrayOf(odo to bars, odo to bars, odo to bars)
 
+    @Test fun retainsTripAWhenResetArrivesBeforeTheStableFuelRise() {
+        var state = FuelBook.onReading(FuelState(), 1200, 1, 1000, tripAKm = 157.4).first
+        state = FuelBook.onReading(state, 1200, 5, 2000, tripAKm = 0.0).first
+        state = FuelBook.onReading(state, 1200, 5, 3000, tripAKm = 0.0).first
+        val (saved, refill) = FuelBook.onReading(state, 1200, 5, 4000, tripAKm = 0.0)
+        assertEquals(157.4, refill!!.tripABeforeKm!!, 0.001)
+        assertTrue(refill.tripAReset)
+        assertNull(saved.recentTripAReset)
+    }
+
+    @Test fun associatesALaterResetAndKeepsUserEdits() {
+        val pending = Refill(1000, 1200, 1, 5, tripABeforeKm = 157.3)
+        val state = FuelState(refills = listOf(pending), gaugeBars = 5, lastOdoKm = 1200,
+            lastTripAKm = 157.4, lastTripAOdoKm = 1200)
+        val reset = FuelBook.onReading(state, 1200, 5, 2000, tripAKm = 0.0).first.refills.single()
+        assertTrue(reset.tripAReset)
+        assertEquals(157.4, reset.tripABeforeKm!!, 0.001)
+        val edited = pending.copy(tripABeforeKm = 158.0, tripAEdited = true)
+        val retained = FuelBook.onReading(state.copy(refills = listOf(edited)), 1200, 5, 2000, tripAKm = 0.0).first
+        assertEquals(edited, retained.refills.single())
+    }
+
+    @Test fun usesTripATenthsOnlyWhenTheFullFillAnchorWasResetAndOdoAgrees() {
+        val start = Refill(1000, 1000, 1, 5, full = true, tripAReset = true)
+        val end = Refill(2000, 1157, 1, 5, full = true, litres = 4.0, tripABeforeKm = 157.4)
+        assertEquals(157.4 / 4.0, FuelBook.mileage(listOf(end, start)).last!!, 0.001)
+        assertEquals(157.0 / 4.0, FuelBook.mileage(listOf(end, start.copy(tripAReset = false))).last!!, 0.001)
+        assertEquals(157.0 / 4.0, FuelBook.mileage(listOf(end.copy(tripABeforeKm = 12.0), start)).last!!, 0.001)
+    }
+
+    @Test fun estimatesBeforeFillOnlyWhenTankWasFilledToTop() {
+        assertEquals(1.3, FuelBook.fuelBeforeFill(4.0, true, access)!!, 0.001)
+        assertNull(FuelBook.fuelBeforeFill(4.0, false, access))
+        assertNull(FuelBook.fuelBeforeFill(6.0, true, access))
+    }
+
     @Test fun specs() {
         assertEquals(5.3, access.tankLitres, 0.0)
         assertEquals(1.0, access.reserveLitres, 0.0)
