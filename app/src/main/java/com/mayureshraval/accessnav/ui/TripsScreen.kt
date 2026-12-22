@@ -251,6 +251,7 @@ class TripsScreen(host: MainActivity) : Screen(host) {
             val dayLitres = if (kmPerLitre > 0.0) dayKm / kmPerLitre else 0.0
             val dayCost = fuelPricePerLitre?.let { dayLitres * it }
             val dayLabel = TripFormat.day(dayTrips.minOf { it.start })
+            val dayRiding = TripFormat.shortDuration(dayTrips.sumOf { it.ridingSeconds })
             val summary = "${dayTrips.size} ${if (dayTrips.size == 1) "Ride" else "Rides"} • " + String.format(Locale.US, "%.1f km", dayKm) +
                 " • " + String.format(Locale.US, "%.1f L", dayLitres) +
                 " • " + (dayCost?.let { "₹" + String.format(Locale.US, "%.0f", it) } ?: "₹--")
@@ -258,9 +259,10 @@ class TripsScreen(host: MainActivity) : Screen(host) {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 addView(cap(dayLabel), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                addView(ui.text(summary, 12f, Palette.MUTED, Ui.Weight.MEDIUM))
+                addView(ui.vstack(2, ui.text(summary, 12f, Palette.MUTED, Ui.Weight.MEDIUM),
+                    ui.text("Riding: $dayRiding", 12f, Palette.MUTED).apply { gravity = Gravity.END }))
                 setPadding(ui.dp(4), if (dayIndex == 0) 0 else ui.dp(6), ui.dp(4), ui.dp(2))
-                contentDescription = "$dayLabel total: $summary"
+                contentDescription = "$dayLabel total: $summary, riding $dayRiding"
             })
             dayTrips.sortedByDescending { it.start }.forEach { list.addView(row(it)) }
         }
@@ -317,7 +319,7 @@ class TripsScreen(host: MainActivity) : Screen(host) {
         val numbers = ui.hstack(
             0,
             column(small(distance), "km"),
-            column(small(TripFormat.shortDuration(t.ridingSeconds)), "Time"),
+            column(small(TripFormat.shortDuration(t.ridingSeconds)), "Riding"),
             column(small(t.averageKmh?.toInt()?.toString() ?: "-"), "Avg"),
             column(small(t.topSpeedKmh.toString()), "Top"),
             weighted = true,
