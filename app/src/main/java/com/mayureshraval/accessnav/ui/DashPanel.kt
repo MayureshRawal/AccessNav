@@ -1,6 +1,5 @@
 package com.mayureshraval.accessnav.ui
 
-import android.app.AlertDialog
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
@@ -8,7 +7,6 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -65,14 +63,6 @@ class DashPanel(private val host: MainActivity) {
     private val engineText = numberText(17f, Palette.TEXT)
     private val engineUnit = label("°C")
     private val engineState = ui.text("", 11f, Palette.MUTED, Ui.Weight.MEDIUM)
-    private val scooterIcon = ImageView(ui.ctx).apply { setImageResource(R.drawable.ic_scooter_battery) }
-    private val scooterBar = FuelCellsView(ui.ctx).apply { showE = false }
-    private val scooterVoltsValue = numberText(16f, Palette.TEXT)
-    private val scooterVoltsUnit = label("V")
-    private val scooterVoltsText = ui.text("", 11f, Palette.MUTED)
-    private val scooterHealthBadge = ui.text("", 11f, Palette.OK, Ui.Weight.MEDIUM)
-    private val scooterBatteryBlock: LinearLayout
-
     private val battIcon = ImageView(ui.ctx).apply { setImageResource(R.drawable.ic_phone_battery) }
     private val battBar = FuelCellsView(ui.ctx).apply { showE = false }
     private val battPct = numberText(16f, Palette.TEXT)
@@ -138,35 +128,6 @@ class DashPanel(private val host: MainActivity) {
         }
         content.addView(fuelRow)
         content.addView(reserveBanner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = ui.dp(6) })
-
-        val scooterTop = LinearLayout(ui.ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(scooterIcon, LinearLayout.LayoutParams(ui.dp(20), ui.dp(20)).apply { marginEnd = ui.dp(10) })
-            addView(scooterBar, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(scooterVoltsValue, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(12) })
-            addView(scooterVoltsUnit, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(2) })
-        }
-        val scooterMeta = LinearLayout(ui.ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(scooterVoltsText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(scooterHealthBadge)
-        }
-        scooterBatteryBlock = LinearLayout(ui.ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            isClickable = true
-            isFocusable = true
-            background = android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(Palette.RIPPLE), null, ui.rounded(android.graphics.Color.WHITE, 10),
-            )
-            setOnClickListener { askScooterVoltage() }
-            addView(scooterTop)
-            addView(scooterMeta, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = ui.dp(4)
-            })
-        }
-        content.addView(scooterBatteryBlock)
 
         val battTop = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -481,68 +442,6 @@ class DashPanel(private val host: MainActivity) {
         battHealthBadge.setTextColor(healthColor)
         battHealthBadge.background = ui.rounded(Accents.withAlpha(healthColor, 0x24), 8)
         battHealthBadge.setPadding(ui.dp(8), ui.dp(2), ui.dp(8), ui.dp(2))
-
-        val v = prefs.scooterBatteryVolts
-        if (v > 0f) {
-            val (state, color, barsFilled) = when {
-                v > 14.8f -> Triple("Overcharging", Palette.DANGER, 6)
-                v >= 13.5f -> Triple("Charging", Palette.OK, 6)
-                v >= 12.6f -> Triple("Full", Palette.OK, 6)
-                v >= 12.2f -> Triple("Good", Palette.OK, 5)
-                v >= 12.0f -> Triple("Fair", Palette.WARN, 3)
-                else -> Triple("Weak", Palette.DANGER, 1)
-            }
-            scooterBar.set(barsFilled, 6)
-            scooterIcon.setColorFilter(color)
-            scooterVoltsValue.text = String.format(Locale.US, "%.1f", v)
-            scooterVoltsValue.setTextColor(color)
-            scooterVoltsUnit.visibility = View.VISIBLE
-            scooterVoltsText.text = "Access 12V · Tap to update"
-            scooterHealthBadge.visibility = View.VISIBLE
-            scooterHealthBadge.text = "Scooty · $state"
-            scooterHealthBadge.setTextColor(color)
-            scooterHealthBadge.background = ui.rounded(Accents.withAlpha(color, 0x24), 8)
-            scooterHealthBadge.setPadding(ui.dp(8), ui.dp(2), ui.dp(8), ui.dp(2))
-        } else {
-            scooterBar.set(0, 6)
-            scooterIcon.setColorFilter(Palette.MUTED)
-            scooterVoltsValue.text = "--"
-            scooterVoltsValue.setTextColor(Palette.MUTED)
-            scooterVoltsUnit.visibility = View.VISIBLE
-            scooterVoltsText.text = "Access 12V Battery · Tap to log from dash"
-            scooterHealthBadge.visibility = View.VISIBLE
-            scooterHealthBadge.text = "12.6V full"
-            scooterHealthBadge.setTextColor(Palette.MUTED)
-            scooterHealthBadge.background = ui.rounded(Accents.withAlpha(Palette.MUTED, 0x1E), 8)
-            scooterHealthBadge.setPadding(ui.dp(8), ui.dp(2), ui.dp(8), ui.dp(2))
-        }
-    }
-
-    private fun askScooterVoltage() {
-        val input = EditText(ui.ctx).apply {
-            hint = "e.g. 12.6"
-            if (prefs.scooterBatteryVolts > 0f) setText(String.format(Locale.US, "%.1f", prefs.scooterBatteryVolts))
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
-            setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12))
-        }
-        AlertDialog.Builder(host, host.dialogTheme)
-            .setTitle("Access 125 12V Battery")
-            .setMessage(
-                "Enter voltage (V) from the scooter dash (MODE button).\n" +
-                    "• 12.6–12.8V: Full\n" +
-                    "• 12.2–12.5V: Good\n" +
-                    "• 12.0–12.1V: Fair\n" +
-                    "• 13.5–14.5V: Charging (engine on)\n" +
-                    "• < 12.0V: Weak",
-            )
-            .setView(input)
-            .setPositiveButton("Save") { _, _ ->
-                val v = input.text.toString().replace(',', '.').toFloatOrNull()
-                prefs.scooterBatteryVolts = v?.coerceIn(8f, 16f) ?: 0f
-                renderBattery()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
     }
 
     private fun numberText(sizeSp: Float, color: Int) = TextView(ui.ctx).apply {

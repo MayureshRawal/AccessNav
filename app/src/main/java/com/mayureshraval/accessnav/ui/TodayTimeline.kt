@@ -10,6 +10,7 @@ import com.mayureshraval.accessnav.trips.TripFormat
 import com.mayureshraval.accessnav.trips.TripLog
 import com.mayureshraval.accessnav.trips.TripStore
 import com.mayureshraval.accessnav.util.Clock
+import com.mayureshraval.accessnav.util.Prefs
 import java.time.Instant
 import java.time.ZoneId
 
@@ -31,7 +32,7 @@ internal object TodayTimeline {
             val trips = (saved + listOfNotNull(active)).distinctBy { it.id }
                 .filter { it.end >= midnight && it.rideStart < tomorrow }.sortedBy { it.rideStart }
             val routes = trips.associate { trip ->
-                trip.id to Route.thin(RouteStore.points(app, trip).filter { it.at in midnight until tomorrow }, 450)
+                trip.id to RouteStore.points(app, trip).filter { it.at in midnight until tomorrow }
             }
             host.runOnUiThread {
                 if (!dialog.isShowing || host.isFinishing || host.isDestroyed) return@runOnUiThread
@@ -40,15 +41,53 @@ internal object TodayTimeline {
                     body.addView(ui.text("No rides recorded today.", 14f, Palette.MUTED))
                     return@runOnUiThread
                 }
-                val paths = routes.values.filter { it.size >= 2 }
+                val paths = routes.values.filter { it.size >= 2 }.map { Route.thin(it, 450) }
+                val recordedSpeeds = routes.values.asSequence().flatten().map { it.speedKmh }.filter { it > 0 }
+                var samples = 0
+                var peak = 0
+                recordedSpeeds.forEach { speed ->
+                    samples++
+                    peak = maxOf(peak, speed)
+                }
+                val speedSummary = if (samples > 0) "$samples moving speed samples · Peak $peak km/h"
+                    else "No moving speed samples recorded today"
+                body.addView(ui.caption(speedSummary))
                 if (paths.isNotEmpty()) {
-                    body.addView(RouteView(ui.ctx, zoomable = true).apply {
+                    val map = RouteView(ui.ctx, zoomable = true).apply {
                         background = ui.rounded(Palette.INSET, 14)
                         clipToOutline = true
-                        setPaths(paths)
                         stops = trips.flatMap { it.stopList }.filter { it.arrive in midnight until tomorrow }
                             .mapNotNull { stop -> stop.lat?.let { lat -> stop.lng?.let { lng -> lat to lng } } }
-                    }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(215)))
+                        roadObservations = trips.flatMap { it.jerks }.filter { it.at in midnight until tomorrow }
+                    }
+                    val roadLegend = roadMapLegend(ui)
+                    val modeStatus = ui.caption("")
+                    fun showMode(mode: Int) {
+                        map.setPaths(paths, mode, host.prefs.engineWarmC, host.prefs.engineHotC)
+                        val showRoad = mode == Prefs.ROUTE_ROADSENSE
+                        roadLegend.visibility = if (showRoad && map.roadObservations.isNotEmpty())
+                            android.view.View.VISIBLE else android.view.View.GONE
+                        val status = when {
+                            showRoad && map.roadObservations.isEmpty() -> "No GPS-tagged RoadSense observations today."
+                            mode == Prefs.ROUTE_ENGINE && !map.hasEngine() -> "No engine temperature samples today."
+                            else -> ""
+                        }
+                        modeStatus.text = status
+                        modeStatus.visibility = if (status.isEmpty()) android.view.View.GONE else android.view.View.VISIBLE
+                    }
+                    body.addView(map, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(215)))
+                    body.addView(ui.segmented(RouteView.COLOUR_MODES, host.prefs.routeColours, padDp = 3, fill = true) {
+                        host.prefs.routeColours = it
+                        showMode(it)
+                    })
+                    body.addView(roadLegend)
+                    body.addView(modeStatus)
+                    showMode(host.prefs.routeColours)
+                    body.addView(ui.button("Export today’s rides for Google My Maps", Ui.Btn.SECONDARY, 44) {
+                        TripMapExport.share(host, "AccessNav rides · $today", "accessnav-$today") {
+                            trips.asSequence().map { TripFormat.title(it) to routes.getValue(it.id) }
+                        }
+                    })
                 } else {
                     body.addView(ui.text("No GPS paths were recorded today.", 13f, Palette.MUTED))
                 }
@@ -62,7 +101,7 @@ internal object TodayTimeline {
                     val detail = listOfNotNull("$time – $end", TripFormat.distance(trip.distanceKm),
                         "${TripFormat.duration(trip.ridingSeconds)} riding", TripFormat.stops(trip),
                         "No GPS route".takeIf { routes[trip.id].orEmpty().size < 2 }).joinToString(" · ")
-                    body.addView(ui.listCard(ui.row(TripFormat.title(trip), detail).apply {
+                    val card = ui.listCard(ui.row(TripFormat.title(trip), detail).apply {
                         if (active?.id != trip.id) {
                             isFocusable = true
                             setOnClickListener {
@@ -70,7 +109,14 @@ internal object TodayTimeline {
                                 host.showTrip(trip.id)
                             }
                         }
-                    }))
+                    })
+                    val recorded = routes[trip.id].orEmpty()
+                    if (recorded.size >= 2) {
+                        card.addView(ui.button("Open in Google Maps", Ui.Btn.SECONDARY, 44) {
+                            TripMapExport.openDirections(host, recorded)
+                        })
+                    }
+                    body.addView(card)
                     previous = trip
                 }
             }

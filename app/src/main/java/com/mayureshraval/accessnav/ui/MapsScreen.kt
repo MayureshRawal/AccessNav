@@ -194,6 +194,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var routeSelectionLocked: Boolean = false
     private var dismissedFasterAltKey: String? = null
     private var lastAltCheckAtMs: Long = 0L
+    private var trafficRefreshInFlight = false
+    private var liveTraffic: LiveTraffic? = null
+
+    private data class LiveTraffic(
+        val path: List<GeoPoint>,
+        val checkedAt: Long,
+        val remainingMeters: Int,
+        val remainingSeconds: Int,
+        val options: List<ComputedRoute>,
+    )
     private var activeFuelPlan: RouteFuelPredictor.RouteFuelPlan? = null
     private var activeFuelRiskNote: String? = null
     private var fuelRiskWarnedKey: String? = null
@@ -1394,12 +1404,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             addView(navSpeedNum)
             addView(ui.text("km/h", 9f, Palette.MUTED, Ui.Weight.BOLD).apply { gravity = Gravity.CENTER })
         }
-        recenterPill = ui.text("⌖ Re-centre", 12f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply {
+        recenterPill = ui.text("⌖ Re-centre", 14f, Palette.TEXT, Ui.Weight.BOLD).apply {
             gravity = Gravity.CENTER
             isSingleLine = true
             maxLines = 1
-            setPadding(ui.dp(12), ui.dp(7), ui.dp(13), ui.dp(7))
-            background = ui.pressable(withAlpha(Palette.SHEET, 0xF5), 20, Palette.BORDER)
+            minimumHeight = ui.dp(48)
+            setPadding(ui.dp(16), 0, ui.dp(16), 0)
+            contentDescription = "Re-centre map on scooter"
+            background = ui.pressable(withAlpha(Palette.SHEET, 0xAE), 20, Palette.BORDER)
             elevation = ui.dp(5).toFloat()
             isClickable = true
             isFocusable = true
@@ -5411,6 +5423,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     routeDurationSec = route.durationSeconds
                     routeStatusNote = null
                     lastAltCheckAtMs = System.currentTimeMillis()
+                    liveTraffic = null
                     if (route.trafficIntervals.isNotEmpty() && !trafficOn) {
                         trafficOn = true
                         jsEval("setTraffic(true);")
@@ -5498,6 +5511,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         startLocationUpdates()
         NavRepository.beginInAppSession(destLabel)
         lastAltCheckAtMs = System.currentTimeMillis()
+        liveTraffic = null
         voice.mode = prefs.voiceMode
         voice.initIfNeeded()
         jsEval("setNavCameraMode(true);")
@@ -5558,7 +5572,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         currentStepIdx = guidance.stepIndex
         lastGuidance = guidance
         routeDistanceM = guidance.remainingMeters.toInt()
-        routeDurationSec = guidance.remainingSeconds
+        val traffic = currentLiveTraffic()
+        val remainingSeconds = if (traffic != null && !guidance.offRoute) {
+            val fraction = (guidance.remainingMeters / traffic.remainingMeters.coerceAtLeast(1)).coerceAtLeast(0.0)
+            (traffic.remainingSeconds * fraction).toInt()
+        } else guidance.remainingSeconds
+        routeDurationSec = remainingSeconds
         if (warningRoute !== activeRoutePoints) {
             if (warningRoute != activeRoutePoints) {
                 flyoverNotices.reset()
@@ -5572,7 +5591,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (announceStart) voice.onNavigationStarted(label, guidance, flyoverNotice)
         else voice.onGuidanceUpdate(guidance, label, flyoverNotice)
 
-        val etaTime = LocalTime.now().plusSeconds(guidance.remainingSeconds.toLong())
+        val etaTime = LocalTime.now().plusSeconds(remainingSeconds.toLong())
         NavRepository.update(
             NavSnapshot(
                 icon = guidance.icon,
@@ -5584,7 +5603,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 status = if (guidance.offRoute) SuzukiFrames.NavStatus.REROUTING else SuzukiFrames.NavStatus.OK,
                 fromExternalGoogleMaps = false,
                 destinationHint = label,
-                remainingSeconds = guidance.remainingSeconds,
+                remainingSeconds = remainingSeconds,
             ),
         )
 
@@ -5641,9 +5660,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 lastRerouteAtMs = nowMs
                 rerouteFromCurrentPosition(rawPos, dest, label)
             }
-        } else if (nowMs - lastAltCheckAtMs >= 240_000L && dest != null && hasApiKey && !prefs.isMapsManualLimitReached()) {
+        } else if (!guidance.offRoute && !rerouteInFlight && !trafficRefreshInFlight &&
+            nowMs - lastAltCheckAtMs >= 60_000L && dest != null && hasApiKey &&
+            prefs.travelMode != Prefs.TRAVEL_WALK && !prefs.isMapsManualLimitReached()
+        ) {
             lastAltCheckAtMs = nowMs
-            checkAlternativesDuringNav(rawPos, dest)
+            refreshTrafficDuringNav(rawPos, dest, guidance.remainingMeters.toInt())
         }
     }
 
@@ -5728,6 +5750,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         lastProgressSegIdx = -1
         lastProgressPoint = null
         lastJsProgressPoint = null
+        liveTraffic = null
+        lastSnappedPosition = null
+        lastSnappedAtMs = 0L
+        if (navActive) currentPos = rawGpsPos ?: currentPos
         selectedRouteIndex = idx
         dismissedFasterAltKey = null
         activeRoutePoints = chosen.points
@@ -6380,55 +6406,92 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         return null
     }
 
-    private fun checkAlternativesDuringNav(origin: GeoPoint, dest: GeoPoint) {
+    private fun refreshTrafficDuringNav(origin: GeoPoint, dest: GeoPoint, remainingMeters: Int) {
+        val path = activeRoutePoints
+        val oldTraffic = activeTrafficIntervals
+        val current = routeOptions.getOrNull(selectedRouteIndex)
+        val steps = routeSteps
         val gen = searchGen
+        val reroute = rerouteGen
+        val requestedAt = System.currentTimeMillis()
+        val mode = prefs.travelMode
+        val previousSegment = lastProgressSegIdx.takeIf { it >= 0 }
+        val bearing = currentGpsBearing
+        trafficRefreshInFlight = true
         recordMapsApiUseWithRotation()
         Thread {
-            val freshRoutes = fetchRoutesApi(origin, dest)
-            if (freshRoutes.size < 2) return@Thread
-            host.runOnUiThread {
-                if (gen != searchGen || !navActive || destPos != dest) return@runOnUiThread
-                val currentSummary = routeOptions.getOrNull(selectedRouteIndex) ?: ComputedRoute(
-                    distanceMeters = routeDistanceM ?: freshRoutes[0].distanceMeters,
-                    durationSeconds = routeDurationSec ?: freshRoutes[0].durationSeconds,
-                    description = "Current route",
-                    points = activeRoutePoints,
-                    trafficIntervals = activeTrafficIntervals,
-                    steps = routeSteps,
-                )
-                val updatedList = ArrayList<ComputedRoute>(1 + freshRoutes.size)
-                updatedList += currentSummary
-                freshRoutes.forEach { r ->
-                    val diffDist = kotlin.math.abs(r.distanceMeters - currentSummary.distanceMeters)
-                    if (diffDist > 250 || !r.description.equals(currentSummary.description, ignoreCase = true)) {
-                        updatedList += r
-                    }
-                }
-                if (updatedList.size >= 2) {
-                    routeOptions = updatedList.take(3)
+            try {
+                val selected = path.map { it.toNav() }
+                val snap = RouteNavigator.snapToRoute(origin.toNav(), selected, maxSnapMeters = 65.0,
+                    previousSegmentIndex = previousSegment, travelBearingDeg = bearing)
+                    ?: return@Thread
+                val remaining = listOf(snap.point) + selected.drop(snap.segmentIndex + 1)
+                val fresh = fetchRoutesApi(origin, dest)
+                val candidates = fresh.map { it to it.points.map { point -> point.toNav() } }
+                val comparable = candidates.partition { (_, geometry) -> RouteTrafficLogic.sameCorridor(remaining, geometry) }
+                val match = comparable.first.firstOrNull { (route, _) -> route.trafficIntervals.isNotEmpty() }
+                    ?: fetchTrafficAlongSelectedPath(origin, dest, mode, remaining)
+                    ?: comparable.first.firstOrNull { (route, _) -> route.trafficAware }
+                    ?: return@Thread
+                val (baseline, geometry) = match
+                val intervals = RouteTrafficLogic.refreshIntervals(selected, snap.segmentIndex, oldTraffic,
+                    geometry, baseline.trafficIntervals)
+                val choices = listOf(ComputedRoute(
+                    baseline.distanceMeters, baseline.durationSeconds, current?.description.orEmpty(),
+                    path, intervals, steps,
+                )) + comparable.second.map { it.first }.filter { it.trafficAware }
+                host.runOnUiThread {
+                    if (host.isDestroyed || gen != searchGen || reroute != rerouteGen || !navActive || destPos != dest ||
+                        path !== activeRoutePoints || prefs.travelMode != mode || rerouteInFlight ||
+                        lastGuidance?.offRoute != false
+                    ) return@runOnUiThread
+                    activeTrafficIntervals = intervals
+                    liveTraffic = LiveTraffic(path, requestedAt, remainingMeters, baseline.durationSeconds, choices)
+                    routeOptions = choices
                     selectedRouteIndex = 0
-                    dismissedFasterAltKey = null
-                    pushRouteToJs(
-                        points = activeRoutePoints,
-                        dest = dest,
-                        label = destLabel ?: "Destination",
-                        fitCamera = false,
-                        trafficIntervals = activeTrafficIntervals,
-                        alts = routeOptions,
-                        chosenIndex = 0,
-                    )
+                    previewRouteIndex = null
+                    pushRouteToJs(path, dest, destLabel ?: "Destination", fitCamera = false)
+                    updateInAppGuidance()
+                    updateFuelPredictionAndPumpCheck(checkPumps = false)
+                    refreshRouteOptionsDialog()
                     refresh3dHud()
                 }
+            } finally {
+                host.runOnUiThread { trafficRefreshInFlight = false }
             }
         }.start()
     }
 
+    private fun fetchTrafficAlongSelectedPath(
+        origin: GeoPoint,
+        dest: GeoPoint,
+        travelMode: Int,
+        remaining: List<RouteNavigator.LatLngPoint>,
+    ): Pair<ComputedRoute, List<RouteNavigator.LatLngPoint>>? {
+        // Google can leave the selected path out of an alternative search. Shape a
+        // traffic-only request along it, then verify Google honoured that corridor.
+        val via = RouteTrafficLogic.trafficWaypoints(remaining).map { GeoPoint(it.latitude, it.longitude) }
+        if (via.isEmpty() || prefs.isMapsManualLimitReached() || prefs.allMapsKeysExhaustedToday()) return null
+        recordMapsApiUseWithRotation()
+        val mode = if (travelMode == Prefs.TRAVEL_CAR) "DRIVE" else "TWO_WHEELER"
+        val route = executeComputeRoutes(apiKey, origin, dest, mode, requestTraffic = true,
+            requestAlternatives = false, via = via).firstOrNull() ?: return null
+        val geometry = route.points.map { it.toNav() }
+        return if (route.trafficIntervals.isNotEmpty() && RouteTrafficLogic.sameCorridor(remaining, geometry))
+            route to geometry else null
+    }
+
+    private fun currentLiveTraffic(): LiveTraffic? = liveTraffic?.takeIf {
+        it.path === activeRoutePoints && System.currentTimeMillis() - it.checkedAt in 0L..120_000L
+    }
+
     private fun currentFasterAlternative(): RouteTrafficLogic.AltEvaluation? {
-        if (routeOptions.size < 2) return null
-        val summaries = routeOptions.mapIndexed { idx, r ->
-            RouteTrafficLogic.RouteSummary(idx, r.distanceMeters, r.durationSeconds, r.description)
+        val latest = currentLiveTraffic() ?: return null
+        if (latest.options !== routeOptions) return null
+        val summaries = latest.options.mapIndexed { idx, route ->
+            RouteTrafficLogic.RouteSummary(idx, route.distanceMeters, route.durationSeconds, route.description)
         }
-        return RouteTrafficLogic.fastestFasterAlternative(selectedRouteIndex, summaries, fasterThresholdSec = 60)
+        return RouteTrafficLogic.fastestFasterAlternative(selectedRouteIndex, summaries)
     }
 
     private fun clearRoute() {
@@ -6794,19 +6857,28 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         routeForkBtn.setCount(routeOptions.size)
         routeForkBtn.visibility = View.VISIBLE
 
-        val summaries = routeOptions.mapIndexed { idx, r ->
-            RouteTrafficLogic.RouteSummary(idx, r.distanceMeters, r.durationSeconds, r.description)
-        }
-        val faster = if (navActive && isNav) {
-            RouteTrafficLogic.fastestFasterAlternative(selectedRouteIndex, summaries)
-        } else {
-            null
-        }
+        val faster = if (navActive && isNav && lastGuidance?.offRoute == false) currentFasterAlternative() else null
         val fasterKey = faster?.let { "${it.index}:${it.summary.durationSeconds}" }
         if (faster != null && fasterKey != dismissedFasterAltKey) {
             val via = faster.summary.description.takeIf { it.isNotBlank() }?.let { " via $it" } ?: ""
             fasterAltText.text = "${faster.label}$via"
-            fasterAltSwitchBtn.setOnClickListener { previewRouteOption(faster.index) }
+            fasterAltSwitchBtn.setOnClickListener {
+                val latest = currentFasterAlternative()
+                val rider = rawGpsPos ?: currentPos
+                val candidate = latest?.let { routeOptions.getOrNull(it.index) }
+                val stillReachable = rider != null && candidate != null &&
+                    RouteNavigator.snapToRoute(rider.toNav(), candidate.points.map { it.toNav() },
+                        maxSnapMeters = 60.0, travelBearingDeg = currentGpsBearing) != null
+                if (latest != null && latest == faster && stillReachable && lastGuidance?.offRoute == false) {
+                    routeSelectionLocked = true
+                    previewRouteIndex = null
+                    selectRouteOption(latest.index)
+                } else {
+                    if (latest != null) dismissedFasterAltKey = "${latest.index}:${latest.summary.durationSeconds}"
+                    refreshRouteAlternativesUi(isNav)
+                    host.toast("That alternative is no longer available from your position")
+                }
+            }
             fasterAltBanner.visibility = View.VISIBLE
         } else {
             fasterAltBanner.visibility = View.GONE
@@ -7254,6 +7326,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val points: List<GeoPoint>,
         val trafficIntervals: List<RouteTrafficLogic.TrafficInterval>,
         val steps: List<RouteNavigator.RouteStep>,
+        val trafficAware: Boolean = false,
     )
 
     private fun fetchRoutesApi(origin: GeoPoint, dest: GeoPoint): List<ComputedRoute> {
@@ -7285,6 +7358,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         mode: String,
         requestTraffic: Boolean,
         requestAlternatives: Boolean,
+        via: List<GeoPoint> = emptyList(),
     ): List<ComputedRoute> {
         var curKey = key.trim().ifEmpty { apiKey }
         val maxAttempts = prefs.mapsApiKeys.size.coerceAtLeast(1)
@@ -7299,6 +7373,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                         put("routingPreference", "TRAFFIC_AWARE")
                     }
                     put("computeAlternativeRoutes", requestAlternatives)
+                    if (via.isNotEmpty()) put("intermediates", JSONArray().apply {
+                        for (point in via) put(latLngJson(point).put("via", true))
+                    })
                     if (requestTraffic) {
                         put("extraComputations", JSONArray().put("TRAFFIC_ON_POLYLINE"))
                     }
@@ -7392,7 +7469,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                             )
                         }
                     }
-                    out += ComputedRoute(dist, durSec, desc, pts, intervals, parsedSteps)
+                    out += ComputedRoute(dist, durSec, desc, pts, intervals, parsedSteps,
+                        trafficAware = mode == "DRIVE" || (mode == "TWO_WHEELER" && requestTraffic))
                 }
                 return out.sortedBy { NearbySearchLogic.routeDirectnessScore(it.durationSeconds, it.distanceMeters) }
             } catch (_: Exception) {

@@ -72,6 +72,8 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
         }, LinearLayout.LayoutParams(0, ui.dp(5), 1f).apply { setMargins(ui.dp(8), 0, ui.dp(8), 0) })
         addView(legendHigh)
     }
+    private val roadLegend = roadMapLegend(ui)
+    private val roadStatus = ui.text("No GPS-tagged RoadSense observations for this ride.", 12f, Palette.MUTED)
     private lateinit var modePicker: LinearLayout
     private val routeCard: LinearLayout
     private val routeStatus = ui.text("", 13f, Palette.MUTED)
@@ -162,16 +164,26 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
                 }
             }
         }
-        modePicker = ui.segmented(listOf("Speed", "Engine Temp", "Plain"), prefs.routeColours, fill = true) {
+        modePicker = ui.segmented(RouteView.COLOUR_MODES, prefs.routeColours, padDp = 3, fill = true) {
             prefs.routeColours = it
             showRoute()
         }
         val shareImage = ui.button("Share Image", Ui.Btn.SECONDARY, 44) { trip()?.let { ShareSheet(host, it, route).show() } }
-        routeCard = ui.card(mapFrame, modePicker, legend, shareImage, gapDp = 10, padDp = 10)
-        mapsCard = ui.listCard(ui.row("Open In Google Maps", "The route as a path, through up to 8 stops", ui.text("›", 20f, Palette.MUTED)).apply {
+        routeCard = ui.card(mapFrame, modePicker, legend, roadLegend, roadStatus, shareImage, gapDp = 10, padDp = 10)
+        mapsCard = ui.listCard(ui.row("Open In Google Maps", "Directions through sampled GPS points", ui.text("›", 20f, Palette.MUTED)).apply {
             isClickable = true
             isFocusable = true
             setOnClickListener { openInMaps() }
+        }, ui.row("Export recorded route", "KML for Google My Maps", ui.text("›", 20f, Palette.MUTED)).apply {
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                val ride = trip() ?: return@setOnClickListener
+                val recorded = route
+                TripMapExport.share(host, TripFormat.title(ride), "accessnav-ride") {
+                    sequenceOf(TripFormat.title(ride) to recorded)
+                }
+            }
         })
         view = host.page(
             header,
@@ -361,6 +373,11 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
         val stationary = t != null && Route.isStationary(route, t.distanceKm, t.topSpeedKmh, t.movingSeconds)
         routeMap.set(route, mode, prefs.engineWarmC, prefs.engineHotC, stationaryHint = stationary)
         routeMap.stops = t?.stopList?.mapNotNull { s -> if (s.lat != null && s.lng != null) s.lat to s.lng else null } ?: emptyList()
+        routeMap.roadObservations = t?.jerks.orEmpty()
+        val roadMode = mode == Prefs.ROUTE_ROADSENSE
+        val hasRoadData = routeMap.roadObservations.isNotEmpty() && !stationary
+        roadLegend.visibility = if (roadMode && hasRoadData) View.VISIBLE else View.GONE
+        roadStatus.visibility = if (roadMode && !hasRoadData) View.VISIBLE else View.GONE
         val engine = mode == Prefs.ROUTE_ENGINE && routeMap.hasEngine()
         legend.visibility = if (!stationary && (mode == Prefs.ROUTE_SPEED || engine)) View.VISIBLE else View.GONE
         legendLow.text = if (engine) "Cold" else "Slow"
@@ -373,6 +390,8 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
         val stationary = t != null && Route.isStationary(route, t.distanceKm, t.topSpeedKmh, t.movingSeconds)
         val full = RouteView(ui.ctx, zoomable = true).apply {
             set(route, prefs.routeColours, prefs.engineWarmC, prefs.engineHotC, stationaryHint = stationary)
+            roadObservations = t?.jerks.orEmpty()
+            stops = routeMap.stops
         }
         val dialog = android.app.Dialog(host, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
         val close = ui.text("✕", 22f, android.graphics.Color.WHITE).apply {
@@ -396,12 +415,7 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
     }
 
     private fun openInMaps() {
-        val url = Route.googleMapsUrl(route) ?: return
-        try {
-            host.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)))
-        } catch (e: Exception) {
-            host.toast("No app can open Google Maps links")
-        }
+        TripMapExport.openDirections(host, route)
     }
 
     /** The distance in the accent gradient, like the speed gauge. */

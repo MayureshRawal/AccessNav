@@ -534,7 +534,7 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(K_TRIPS_ROUTE, true)
         set(v) = sp.edit().putBoolean(K_TRIPS_ROUTE, v).apply()
 
-    /** How the trip map colours the route: [ROUTE_SPEED], [ROUTE_ENGINE] or [ROUTE_PLAIN]. */
+    /** How the trip map colours the route: [ROUTE_SPEED], [ROUTE_ENGINE], [ROUTE_PLAIN] or [ROUTE_ROADSENSE]. */
     var routeColours: Int
         get() = sp.getInt(K_ROUTE_COLOURS, ROUTE_SPEED)
         set(v) = sp.edit().putInt(K_ROUTE_COLOURS, v).apply()
@@ -865,6 +865,7 @@ class Prefs(context: Context) {
         const val ROUTE_SPEED = 0
         const val ROUTE_ENGINE = 1
         const val ROUTE_PLAIN = 2
+        const val ROUTE_ROADSENSE = 3
         private const val K_MAINT_EARLY = "maint_early_km"
         private const val K_ALERT_WARM_SECS = "alert_warmed_up_seconds"
         private const val K_ALERT_HOT_SECS = "alert_overheat_seconds"

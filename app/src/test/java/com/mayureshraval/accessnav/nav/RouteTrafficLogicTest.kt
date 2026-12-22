@@ -3,12 +3,33 @@ package com.mayureshraval.accessnav.nav
 import com.mayureshraval.accessnav.nav.RouteTrafficLogic.RouteSummary
 import com.mayureshraval.accessnav.nav.RouteTrafficLogic.TrafficInterval
 import com.mayureshraval.accessnav.nav.RouteTrafficLogic.TrafficSpeed
+import com.mayureshraval.accessnav.nav.RouteNavigator.LatLngPoint
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RouteTrafficLogicTest {
+
+    @Test fun recognisesRemainingRouteButRejectsGenuineForkWithSameEndpoints() {
+        val current = listOf(LatLngPoint(19.0, 73.004), LatLngPoint(19.0, 73.008), LatLngPoint(19.0, 73.012))
+        val same = listOf(current.first(), LatLngPoint(19.00001, 73.006), current.last())
+        val fork = listOf(current.first(), LatLngPoint(19.0005, 73.008),
+            LatLngPoint(19.0005, 73.010), current.last())
+        assertTrue(RouteTrafficLogic.sameCorridor(current, same))
+        assertFalse(RouteTrafficLogic.sameCorridor(current, fork))
+    }
+
+    @Test fun refreshesTrafficOnSelectedGeometryAndRetainsTravelledPart() {
+        val selected = (0..4).map { LatLngPoint(19.0, 73.0 + it * 0.001) }
+        val fresh = listOf(selected[1], LatLngPoint(19.0, 73.0025), selected[4])
+        val updated = RouteTrafficLogic.refreshIntervals(selected, 1,
+            listOf(TrafficInterval(0, 4, TrafficSpeed.SLOW)), fresh,
+            listOf(TrafficInterval(0, 1, TrafficSpeed.NORMAL), TrafficInterval(1, 2, TrafficSpeed.TRAFFIC_JAM)))
+        assertEquals(TrafficSpeed.SLOW, RouteTrafficLogic.buildColoredSpans(selected.size, updated).first().speed)
+        assertEquals(TrafficInterval(3, 4, TrafficSpeed.TRAFFIC_JAM), updated.last())
+    }
 
     @Test fun buildsSeamlessTrafficSpansFillingGaps() {
         val intervals = listOf(

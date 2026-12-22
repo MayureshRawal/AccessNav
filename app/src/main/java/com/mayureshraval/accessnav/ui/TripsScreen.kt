@@ -99,6 +99,14 @@ class TripsScreen(host: MainActivity) : Screen(host) {
             recapCard,
             monthCard,
             ui.button("Your timeline · Today", Ui.Btn.SECONDARY, 44) { TodayTimeline.show(host) },
+            ui.button("Export all rides for Google My Maps", Ui.Btn.SECONDARY, 44) {
+                val app = host.applicationContext
+                TripMapExport.share(host, "AccessNav rides", "accessnav-rides") {
+                    TripStore.all(app).asSequence().sortedBy { it.rideStart }.map { trip ->
+                        TripFormat.title(trip) to RouteStore.points(app, trip)
+                    }
+                }
+            },
             ui.segmented(listOf("All", "Starred"), 0, fill = true) { starredOnly = it == 1; render() },
             list,
             empty,

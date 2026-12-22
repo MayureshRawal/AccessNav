@@ -20,6 +20,14 @@ internal fun roadConditionColor(condition: RoadCondition, strength: Double = 0.0
     RoadCondition.BRAKING -> 0xFF559CFF.toInt()
 }
 
+internal fun roadMapLegend(ui: Ui): LinearLayout = ui.vstack(4,
+    ui.hstack(8, ui.dotLabel("Smooth", roadConditionColor(RoadCondition.SMOOTH)),
+        ui.dotLabel("Jerk / rough", roadConditionColor(RoadCondition.JERK)),
+        ui.dotLabel("Hard impact", roadConditionColor(RoadCondition.JERK, 12.0)), weighted = true),
+    ui.hstack(8, ui.dotLabel("Pothole / speed breaker", roadConditionColor(RoadCondition.POTHOLE)),
+        ui.dotLabel("Braking", roadConditionColor(RoadCondition.BRAKING)), weighted = true),
+)
+
 internal class RoadSenseFeed(private val ui: Ui) {
     private val current = ui.text("", 14f, Palette.TEXT, Ui.Weight.BOLD)
     private val summary = ui.text("", 13f, Palette.TEXT_SOFT)

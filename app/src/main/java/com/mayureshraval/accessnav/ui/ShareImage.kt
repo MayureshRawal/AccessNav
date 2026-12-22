@@ -249,7 +249,11 @@ class ShareFileProvider : ContentProvider() {
     }
 
     override fun getType(uri: Uri): String =
-        if (uri.lastPathSegment?.endsWith(".txt") == true) "text/plain" else "image/png"
+        when (uri.lastPathSegment?.substringAfterLast('.')) {
+            "txt" -> "text/plain"
+            "kml" -> TripMapExport.KML_MIME
+            else -> "image/png"
+        }
 
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, args: Array<out String>?, sort: String?): Cursor {
         val f = file(uri)
