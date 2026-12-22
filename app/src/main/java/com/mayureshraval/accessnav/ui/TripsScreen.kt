@@ -98,6 +98,7 @@ class TripsScreen(host: MainActivity) : Screen(host) {
             header,
             recapCard,
             monthCard,
+            ui.button("Your timeline · Today", Ui.Btn.SECONDARY, 44) { TodayTimeline.show(host) },
             ui.segmented(listOf("All", "Starred"), 0, fill = true) { starredOnly = it == 1; render() },
             list,
             empty,

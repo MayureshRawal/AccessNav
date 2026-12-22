@@ -4,9 +4,11 @@ package com.mayureshraval.accessnav.nav
 internal object FlyoverApproach {
     const val WARNING_METRES = 1_000.0
 
-    data class Hit(val key: String, val metres: Double, val name: String) {
-        fun notice(): String =
-            "$name ahead in ${VoiceGuidance.formatSpokenDistance(metres)}. Follow the highlighted route"
+    data class Hit(val key: String, val metres: Double, val name: String, val side: String? = null) {
+        fun notice(): String {
+            val spokenDistance = if (metres >= 950) "one kilometer" else VoiceGuidance.formatSpokenDistance(metres)
+            return "$name in $spokenDistance" + (side?.let { ". $it for it" } ?: "")
+        }
     }
 
     private val flyover = Regex("""\b(?:fly[ -]?over|viaduct|overpass|elevated road)\b""", RegexOption.IGNORE_CASE)
@@ -23,7 +25,7 @@ internal object FlyoverApproach {
             if (match != null && !serviceRoad.containsMatchIn(instruction) &&
                 !incidental.containsMatchIn(instruction.substring(0, match.range.first))
             ) {
-                return Hit("step:$index", metres, "Flyover")
+                return Hit("step:$index", metres, "Flyover", VoiceGuidance.keepDirection(instruction))
             }
             metres += steps[index].distanceMeters.coerceAtLeast(0)
         }

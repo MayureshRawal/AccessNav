@@ -48,8 +48,8 @@ object TripFormat {
     /** "2 stops, 15 min" for merged rides; null when there were none. */
     fun stops(t: Trip): String? {
         if (t.stops <= 0) return null
-        val mins = ((t.stopSeconds + 30) / 60).coerceAtLeast(1)
-        return (if (t.stops == 1) "1 stop" else "${t.stops} stops") + ", " + shortDuration(mins * 60)
+        val label = if (t.stops == 1) "1 stop" else "${t.stops} stops"
+        return "$label · ${duration(t.stopSeconds)} stopped"
     }
 
     fun title(t: Trip, zone: ZoneId = ZoneId.systemDefault()): String {

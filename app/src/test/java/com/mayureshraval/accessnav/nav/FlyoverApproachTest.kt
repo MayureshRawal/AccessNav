@@ -13,6 +13,13 @@ class FlyoverApproachTest {
         remainingMeters = 3000.0, remainingSeconds = 120, offRoute = false, arrived = false,
     )
 
+    @Test fun speaksOneKilometerAndUsesTheRouteDirection() {
+        val steps = listOf(step("Continue", 1000), step("Keep left onto Sion Flyover", 300))
+        val hit = FlyoverApproach.namedAhead(steps, guidance.copy(metersToTurn = 1000.0))!!
+        assertEquals("Flyover in one kilometer. Keep left for it", hit.notice())
+        assertEquals("Flyover in one kilometer", hit.copy(side = null).notice())
+    }
+
     @Test fun warnsEvenWhenFlyoverIsTwoManeuversAhead() {
         val steps = listOf(step("Head north", 450), step("Keep left", 550), step("Take the flyover", 300))
         assertEquals(950.0, FlyoverApproach.namedAhead(steps, guidance)!!.metres, 0.001)

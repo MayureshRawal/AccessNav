@@ -22,6 +22,18 @@ class RoadConditionDetectorTest {
         fun kinds() = events.map { it.condition }
     }
 
+    @Test fun speedBumpUsesBrakeCrestAndAccelerationWithoutCountingBrakingAlone() {
+        val run = Run()
+        run.move(60)
+        run.move(35, horizontal = 2.0, speed = 3.5, decel = 2.2)
+        run.move(12, vertical = 2.7, speed = 2.0)
+        run.move(8, vertical = -2.0, speed = 2.0)
+        run.move(18, speed = 2.0)
+        assertTrue(RoadCondition.SPEED_BUMP !in run.kinds())
+        run.move(20, speed = 3.6)
+        assertEquals(1, run.kinds().count { it == RoadCondition.SPEED_BUMP })
+    }
+
     @Test fun classifiesDropAndReboundAsPossiblePothole() {
         val run = Run()
         run.move(60)

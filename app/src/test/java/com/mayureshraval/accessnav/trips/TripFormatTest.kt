@@ -12,6 +12,12 @@ class TripFormatTest {
     private fun at(d: Int, h: Int, m: Int) = ZonedDateTime.of(2026, 11, d, h, m, 0, 0, ist).toInstant().toEpochMilli()
     private fun trip(start: Long, end: Long, km: Double = 61.3) = Trip(start, end, km, 5520, 96, 3231, 3292)
 
+    @Test fun separatesStoppedTimeFromRidingTime() {
+        val ride = trip(at(7, 19, 3), at(7, 19, 15)).copy(stops = 4, stopSeconds = 60)
+        assertEquals("4 stops · 1 min stopped", TripFormat.stops(ride))
+        assertEquals(660L, ride.ridingSeconds)
+    }
+
     @Test fun durations() {
         assertEquals("1 h 32 min", TripFormat.duration(5520))
         assertEquals("2 h", TripFormat.duration(7200))

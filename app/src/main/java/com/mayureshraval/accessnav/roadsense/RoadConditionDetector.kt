@@ -28,7 +28,7 @@ class RoadConditionDetector {
         val directedVertical: Boolean,
     )
 
-    data class Reading(val condition: RoadCondition, val intensity: Double)
+    data class Reading(val condition: RoadCondition, val intensity: Double, val observedAtMs: Long? = null)
 
     data class Result(val events: List<Reading> = emptyList(), val visual: Reading? = null)
 
@@ -62,6 +62,10 @@ class RoadConditionDetector {
     private var brakeEnding: Long? = null
     private var braking = false
     private var brakePeak = 0.0
+    private var lastSlowdown = Long.MIN_VALUE / 2
+    private var bumpCandidate: BumpCandidate? = null
+
+    private data class BumpCandidate(val start: Long, val finishedAt: Long, val peak: Double, var slowest: Double)
 
     fun pause() {
         lastAt = null
@@ -74,13 +78,17 @@ class RoadConditionDetector {
         brakeEnding = null
         braking = false
         brakePeak = 0.0
+        lastSlowdown = Long.MIN_VALUE / 2
+        bumpCandidate = null
     }
 
     fun sample(s: Sample): Result {
         val previousAt = lastAt
         val upwardChange = abs(s.upward - lastUpward)
         lastUpward = s.upward
-        val speedFloor = if (braking || brakeSince != null || s.deceleration?.let { it >= 1.5 } == true) 1.0 else 2.2
+        val speedFloor = if (bumpCandidate != null || s.atMs - lastSlowdown <= 4_000 ||
+            braking || brakeSince != null || s.deceleration?.let { it >= 1.5 } == true
+        ) 0.5 else 2.2
         if (s.speedMps < speedFloor) {
             pause()
             return Result()
@@ -107,6 +115,20 @@ class RoadConditionDetector {
         // A level change needs both sustained horizontal force and a falling
         // measured road speed. Gyro yaw filters acceleration from turning.
         val decel = s.deceleration ?: 0.0
+        if (decel >= 1.25 && turnRate < 0.48 && !handling) lastSlowdown = s.atMs
+        bumpCandidate?.let { bump ->
+            bump.slowest = minOf(bump.slowest, s.speedMps)
+            when {
+                s.atMs - bump.finishedAt > 6_000 || handling || turnRate > 0.7 -> bumpCandidate = null
+                s.atMs - bump.finishedAt >= 350 && s.speedMps - bump.slowest >= 1.25 -> {
+                    val reading = Reading(RoadCondition.SPEED_BUMP, bump.peak, bump.start)
+                    events += reading
+                    visual = reading
+                    bumpCandidate = null
+                    lastSlowdown = Long.MIN_VALUE / 2
+                }
+            }
+        }
         val slowing = decel >= 1.5 && s.horizontal >= 1.25 && turnRate < 0.48 && !handling
         if (slowing) {
             brakeEnding = null
@@ -116,7 +138,7 @@ class RoadConditionDetector {
                 braking = true
                 events += Reading(RoadCondition.BRAKING, brakePeak)
             }
-            if (braking) visual = Reading(RoadCondition.BRAKING, brakePeak)
+            if (braking && visual == null) visual = Reading(RoadCondition.BRAKING, brakePeak)
         } else {
             val ended = brakeEnding ?: s.atMs.also { brakeEnding = it }
             if (s.atMs - ended >= 240) {
@@ -127,11 +149,15 @@ class RoadConditionDetector {
         }
 
         val dt = previousAt?.let { s.atMs - it } ?: 0L
-        val impulse = dt in 1L..150L && upwardChange * 1_000 / dt >= 15.0
-        if (pulse == null && impulse && magnitude >= threshold && !handling && s.speedMps >= 2.2 &&
+        val slowApproach = s.atMs - lastSlowdown <= 4_000 && s.speedMps <= 10.0
+        val softRise = slowApproach && s.directedVertical && s.rotation != null && s.upward > 0
+        val pulseThreshold = if (softRise) max(1.7, noise * 3.3) else threshold
+        val impulse = dt in 1L..150L && upwardChange * 1_000 / dt >= (if (softRise) 7.0 else 15.0)
+        if (pulse == null && bumpCandidate == null && impulse && magnitude >= pulseThreshold &&
+            !handling && s.speedMps >= (if (softRise) 0.9 else 2.2) &&
             s.atMs - lastImpact >= 1_050
         ) {
-            pulse = Pulse(s.atMs, s.upward > 0, threshold, s.directedVertical && s.rotation != null, s.speedMps)
+            pulse = Pulse(s.atMs, s.upward > 0, pulseThreshold, s.directedVertical && s.rotation != null, s.speedMps)
         }
         pulse?.let { p ->
             p.up = max(p.up, s.upward)
@@ -144,11 +170,22 @@ class RoadConditionDetector {
             p.handled = p.handled || handling || turnRate > 0.7
             p.braking = p.braking || braking || decel >= 2.1
             val duration = s.atMs - p.start
-            if (duration >= 500 || (duration >= 170 && s.atMs - p.lastStrongAt >= 100)) {
+            val expectingCrest = p.firstUp && p.pitchReliable && s.atMs - lastSlowdown <= 4_000 && p.reboundAt == null
+            if (duration >= (if (expectingCrest) 850 else 500) ||
+                (!expectingCrest && duration >= 170 && s.atMs - p.lastStrongAt >= 100)
+            ) {
                 pulse = null
                 if (p.aboveThreshold >= 2 && !p.handled) {
                     val peak = max(p.up, p.down)
                     val rebound = p.reboundAt?.minus(p.start)
+                    val slowedThenCrested = p.firstUp && p.pitchReliable && p.speed <= 10.0 &&
+                        s.atMs - lastSlowdown <= 4_500 && p.up >= 1.7 && p.down >= 1.0 &&
+                        rebound != null && rebound in 85L..800L
+                    if (slowedThenCrested) {
+                        bumpCandidate = BumpCandidate(p.start, s.atMs, peak, s.speedMps)
+                        lastImpact = s.atMs
+                        return@let
+                    }
                     val paired = p.pitchReliable && !p.braking && minOf(p.up, p.down) >= max(2.8, p.threshold * 0.60)
                     val kind = when {
                         paired && !p.firstUp && p.down >= 5.5 && peak >= 7.0 && rebound != null && rebound in 35L..210L ->
@@ -158,7 +195,7 @@ class RoadConditionDetector {
                         else -> RoadCondition.JERK
                     }
                     lastImpact = s.atMs
-                    visual = Reading(kind, peak).also { events += it }
+                    if (p.threshold >= 4.0) visual = Reading(kind, peak).also { events += it }
                 }
             }
         }

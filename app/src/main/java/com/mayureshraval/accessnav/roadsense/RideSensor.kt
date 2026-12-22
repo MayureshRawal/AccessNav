@@ -25,6 +25,7 @@ class RideSensor(context: Context, previous: List<Jerk>, private val record: (Je
     private var gyroAt = 0L
     private var accelerometerAt = 0L
     private var location: Location? = null
+    private val recentLocations = ArrayDeque<Location>()
     private var gpsPrevious: Speed? = null
     private var gpsCurrent: Speed? = null
     private var dashPrevious: Speed? = null
@@ -57,6 +58,10 @@ class RideSensor(context: Context, previous: List<Jerk>, private val record: (Je
         if (!fix.hasAccuracy() || fix.accuracy > 25f) return
         if (fix.elapsedRealtimeNanos <= (location?.elapsedRealtimeNanos ?: 0L)) return
         location = fix
+        recentLocations.addLast(fix)
+        while (recentLocations.size > 20 || fix.elapsedRealtimeNanos - recentLocations.first().elapsedRealtimeNanos > 12_000_000_000L) {
+            recentLocations.removeFirst()
+        }
         if (fix.hasSpeed() && (!fix.hasSpeedAccuracy() || fix.speedAccuracyMetersPerSecond <= 2f)) {
             gpsPrevious = gpsCurrent
             gpsCurrent = Speed(fix.elapsedRealtimeNanos / 1_000_000, fix.speed.toDouble())
@@ -138,8 +143,14 @@ class RideSensor(context: Context, previous: List<Jerk>, private val record: (Je
         RoadSenseLive.status(if (speed < 1.0 || (speed < 2.2 && decel == null)) RoadSenseLive.Status.STOPPED
             else RoadSenseLive.Status.MONITORING)
         for (eventReading in result.events) {
-            record(Jerk(fix.time + age, fix.latitude, fix.longitude, eventReading.intensity,
-                speed * 3.6, eventReading.condition))
+            val eventTime = eventReading.observedAtMs ?: time
+            val eventFix = if (eventReading.observedAtMs == null) fix else recentLocations.minByOrNull {
+                kotlin.math.abs(it.elapsedRealtimeNanos / 1_000_000 - eventTime)
+            } ?: fix
+            val eventAge = eventTime - eventFix.elapsedRealtimeNanos / 1_000_000
+            val eventSpeed = if (eventReading.observedAtMs != null && eventFix.hasSpeed()) eventFix.speed.toDouble() else speed
+            record(Jerk(eventFix.time + eventAge, eventFix.latitude, eventFix.longitude, eventReading.intensity,
+                eventSpeed * 3.6, eventReading.condition))
         }
         if (result.events.isNotEmpty() || (result.visual != null && time - lastVisual >= 300)) {
             lastVisual = time

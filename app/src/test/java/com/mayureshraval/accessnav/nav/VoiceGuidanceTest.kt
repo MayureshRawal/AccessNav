@@ -18,12 +18,12 @@ class VoiceGuidanceTest {
     @Test fun computesAnnouncementBands() {
         assertEquals(0, VoiceGuidance.distanceBand(501.0))
         assertEquals(1, VoiceGuidance.distanceBand(500.0))
-        assertEquals(2, VoiceGuidance.distanceBand(400.0))
-        assertEquals(3, VoiceGuidance.distanceBand(300.0))
-        assertEquals(4, VoiceGuidance.distanceBand(200.0))
-        assertEquals(5, VoiceGuidance.distanceBand(100.0))
-        assertEquals(5, VoiceGuidance.distanceBand(26.0))
-        assertEquals(6, VoiceGuidance.distanceBand(25.0))
+        assertEquals(1, VoiceGuidance.distanceBand(400.0))
+        assertEquals(2, VoiceGuidance.distanceBand(300.0))
+        assertEquals(3, VoiceGuidance.distanceBand(150.0))
+        assertEquals(4, VoiceGuidance.distanceBand(100.0))
+        assertEquals(4, VoiceGuidance.distanceBand(26.0))
+        assertEquals(5, VoiceGuidance.distanceBand(25.0))
     }
 
     @Test fun cleansStreetAbbreviationsForSpeech() {
@@ -111,8 +111,8 @@ class VoiceGuidanceTest {
                 voiceInstruction = "Keep right onto Kapurbawdi Flyover",
             ), "Thane", 1000L + m)
         assertNull(update(505))
-        for (m in listOf(500, 400, 300, 200, 100)) {
-            assertEquals("In $m meters, Keep right onto Kapurbawdi Flyover", update(m))
+        for (m in listOf(500, 300, 150, 100)) {
+            assertEquals("In $m meters, Keep right", update(m))
             assertNull(update(m + 5))
             assertNull(update(m - 4))
         }

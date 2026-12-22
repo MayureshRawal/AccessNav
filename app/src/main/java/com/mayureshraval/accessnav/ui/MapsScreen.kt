@@ -2268,8 +2268,29 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         val navFlag = if (isNav) "true" else "false"
         val northFlag = if (northUpLocked) "true" else "false"
-        jsEval("updateScooter(${pos.latitude}, ${pos.longitude}, $currentBearing, $lock, $tiltDeg, $navFlag, $northFlag);")
+        val offsetFraction = if (isNav && followScooter) riderCameraOffset() else 0f
+        jsEval("updateScooter(${pos.latitude}, ${pos.longitude}, $currentBearing, $lock, $tiltDeg, $navFlag, $northFlag, $offsetFraction);")
         pushRouteProgressToJs(force = false)
+    }
+
+    private fun riderCameraOffset(): Float {
+        val mapView = webView ?: return 0f
+        val height = mapView.height.takeIf { it > 0 } ?: return 0f
+        val mapAt = IntArray(2)
+        val chromeAt = IntArray(2)
+        mapView.getLocationInWindow(mapAt)
+        val clearance = ui.dp(38)
+        val highest = if (topStack.isShown) {
+            topStack.getLocationInWindow(chromeAt)
+            chromeAt[1] + topStack.height - mapAt[1] + clearance
+        } else clearance
+        val lowest = if (bottomStack.isShown) {
+            bottomStack.getLocationInWindow(chromeAt)
+            chromeAt[1] - mapAt[1] - clearance
+        } else height - clearance
+        if (highest >= lowest) return 0f
+        val target = (height * 0.63f).coerceIn(highest.toFloat(), lowest.toFloat())
+        return target / height - 0.5f
     }
 
     private fun pushRouteProgressToJs(force: Boolean) {
@@ -2443,6 +2464,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             FlyoverApproach.mappedAhead(roadLevelSpans, roadLevelPoints, roadLevelDistances,
                 lastProgressSegIdx, RoadLevelOverlay.Point(position.latitude, position.longitude))
         } else null
+        if (named != null && mapped != null && kotlin.math.abs(named.metres - mapped.metres) < 110) return named
         return listOfNotNull(named, mapped).minByOrNull { it.metres }
     }
 
@@ -6562,7 +6584,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
         val flyover = flyoverAhead?.takeIf { navActive && lastGuidance?.offRoute == false && lastGuidance?.arrived == false }
         navFlyoverPill.visibility = if (flyover != null) View.VISIBLE else View.GONE
-        if (flyover != null) navFlyoverPill.text = "${flyover.name} ahead · ${formatDist(flyover.metres)}"
+        if (flyover != null) navFlyoverPill.text = listOfNotNull(
+            flyover.name, formatDist(flyover.metres), flyover.side
+        ).joinToString(" · ")
 
         if (isNav) {
             val showSearchWhileNav = searchEditingWhileLocked && ext != null
@@ -8263,7 +8287,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   return ((a + d * t) + 360) % 360;
                 }
 
-                window.updateScooter = function(lat, lng, heading, recenter, tiltDeg, navMode, northUp) {
+                window.updateScooter = function(lat, lng, heading, recenter, tiltDeg, navMode, northUp, offsetFraction) {
                   if (!map || !scooterMarker) return;
                   const targetHeading = recenter
                     ? (northUp ? 0 : ((navMode || outerLine) ? (heading || 0) : (map.getHeading() || 0)))
@@ -8300,7 +8324,22 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     }
                     if (recenter) {
                       const cam = { center: pos, tilt: tiltDeg, heading: curCamHead };
-                      if (navMode) cam.zoom = 18.2;
+                      if (navMode) {
+                        cam.zoom = 18.2;
+                        const projection = map.getProjection();
+                        if (projection && offsetFraction) {
+                          const center = projection.fromLatLngToPoint(new google.maps.LatLng(pos));
+                          if (center) {
+                            const rad = Math.PI / 180;
+                            const offset = map.getDiv().clientHeight * offsetFraction /
+                              (Math.pow(2, cam.zoom) * Math.max(0.5, Math.cos(tiltDeg * rad)));
+                            cam.center = projection.fromPointToLatLng(new google.maps.Point(
+                              center.x + offset * Math.sin(curCamHead * rad),
+                              center.y - offset * Math.cos(curCamHead * rad)
+                            ));
+                          }
+                        }
+                      }
                       map.moveCamera(cam);
                       if (p === 1) AccessBridge.onCameraHeading(targetHeading);
                     }

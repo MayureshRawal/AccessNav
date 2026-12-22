@@ -30,6 +30,7 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
     private var warmC = 0
     private var hotC = 0
     private var stationary = false
+    private var segmentStarts = emptySet<Int>()
 
     private val grid = Paint().apply { strokeWidth = 1f * d }
     private val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -79,12 +80,25 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
 
     fun set(points: List<RoutePoint>, mode: Int, warmC: Int, hotC: Int, stationaryHint: Boolean = false) {
         this.points = points
+        segmentStarts = emptySet()
         this.stationary = stationaryHint
         this.xy = Route.project(points)
         this.mode = mode
         this.warmC = warmC
         this.hotC = hotC
         contentDescription = if (points.size < 2 || stationaryHint) "No route recorded" else "Route of this ride"
+        invalidate()
+    }
+
+    /** Draws each ride separately so a missing route or a stop never becomes a connecting line. */
+    fun setPaths(paths: List<List<RoutePoint>>) {
+        val recorded = paths.filter { it.size >= 2 }
+        set(recorded.flatten(), Prefs.ROUTE_PLAIN, 0, 0)
+        var start = 0
+        segmentStarts = recorded.map { segment ->
+            start.also { start += segment.size }
+        }.toSet()
+        contentDescription = "Recorded GPS routes today"
         invalidate()
     }
 
@@ -150,7 +164,10 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
         val w = (if (thumbnail) 3f else 4f) * d
         path.reset()
         path.moveTo(pts[0], pts[1])
-        for (i in 1 until xy.size) path.lineTo(pts[2 * i], pts[2 * i + 1])
+        for (i in 1 until xy.size) {
+            if (i in segmentStarts) path.moveTo(pts[2 * i], pts[2 * i + 1])
+            else path.lineTo(pts[2 * i], pts[2 * i + 1])
+        }
         if (!thumbnail) {
             shadow.strokeWidth = w + 3 * d
             canvas.drawPath(path, shadow)

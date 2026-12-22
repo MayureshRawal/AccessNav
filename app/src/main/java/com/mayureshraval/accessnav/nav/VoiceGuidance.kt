@@ -223,7 +223,12 @@ class VoiceGuidance(context: Context) {
             val final = band == FINAL_TURN_BAND
             if (mode == MODE_ALERTS_ONLY && !final) return null
             if (mode == MODE_CONCISE && final && previousBand == FINAL_TURN_BAND - 1) return null
-            val instruction = if (mode == MODE_CONCISE) conciseInstruction(state.voiceInstruction) else instructionWithFollowing(state)
+            val side = keepDirection(state.voiceInstruction)
+            val instruction = when {
+                side != null && !final -> side
+                mode == MODE_CONCISE -> conciseInstruction(state.voiceInstruction)
+                else -> instructionWithFollowing(state)
+            }
             return if (final) instruction else "In ${formatSpokenDistance(state.metersToTurn)}, $instruction"
         }
 
@@ -285,19 +290,23 @@ class VoiceGuidance(context: Context) {
             else -> "All"
         }
 
-        private const val FINAL_TURN_BAND = 6
+        private const val FINAL_TURN_BAND = 5
 
-        /** Increasing bands at 500, 400, 300, 200, 100 and 25 metres. */
+        /** Increasing bands at 500, 300, 150, 100 and 25 metres. */
         internal fun distanceBand(meters: Double): Int = when {
             !meters.isFinite() -> 0
             meters <= 25.0 -> FINAL_TURN_BAND
-            meters <= 100.0 -> 5
-            meters <= 200.0 -> 4
-            meters <= 300.0 -> 3
-            meters <= 400.0 -> 2
+            meters <= 100.0 -> 4
+            meters <= 150.0 -> 3
+            meters <= 300.0 -> 2
             meters <= 500.0 -> 1
             else -> 0
         }
+
+        private val keepSide = Regex("""\b(?:keep|bear|stay)\s+(left|right)\b""", RegexOption.IGNORE_CASE)
+
+        internal fun keepDirection(instruction: String): String? =
+            keepSide.find(instruction)?.groupValues?.get(1)?.lowercase(Locale.ROOT)?.let { "Keep $it" }
 
         internal fun formatSpokenDistance(meters: Double): String {
             if (meters < 1000.0) {
