@@ -76,9 +76,9 @@ object RoadSensePage {
             "RoadSense",
             listOf(
                 ui.card(
-                    ui.text("Experimental road-surface recorder", 17f, Palette.TEXT, Ui.Weight.BOLD),
+                    ui.text("Road surface and phone mount", 17f, Palette.TEXT, Ui.Weight.BOLD),
                     ui.text(
-                        "Measures vibration patterns and compares them with this ride's own baseline. It does not identify potholes or judge how comfortable a particular bike is.",
+                        "The Ride tab shows RoadSense automatically during route recording. The surface test below compares vibration against a baseline for this phone and mount.",
                         13f, Palette.MUTED,
                     ),
                     ui.text(
@@ -92,7 +92,7 @@ object RoadSensePage {
                 reportsCard,
                 clearButton,
                 ui.text(
-                    "The surface test stops when you leave this page. With route recording on, RoadSense also saves jerks with GPS position, speed and severity in trip history. These are estimates affected by phone mounting.",
+                    "Trip history records smooth sections, jerks, possible potholes and speed bumps, and braking estimates. A handlebar mount sees fork compression, rebound and braking pitch together. Phone sensors lack direct ABS and suspension travel readings. The surface test ends when you leave this page.",
                     12f, Palette.MUTED,
                 ),
             ),

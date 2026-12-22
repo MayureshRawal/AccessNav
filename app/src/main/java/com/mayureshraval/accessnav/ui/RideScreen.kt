@@ -46,6 +46,16 @@ class RideScreen(host: MainActivity) : Screen(host) {
     private val savedText = ui.text("", 14f, Palette.TEXT, Ui.Weight.MEDIUM)
     private val undoButton: Button = ui.button("Undo", Ui.Btn.SECONDARY, heightDp = 40) { undoEnd() }
     private val savedRow: LinearLayout
+    private val roadSense = RoadSenseFeed(ui)
+    private val roadSenseTicker = object : Runnable {
+        override fun run() {
+            roadSense.render(com.mayureshraval.accessnav.roadsense.RoadSenseLive.state, prefs.recordRoute)
+            roadSense.view.postDelayed(this, 700L)
+        }
+    }
+    private val roadSenseListener: (com.mayureshraval.accessnav.roadsense.RoadSenseLive.State) -> Unit = {
+        roadSense.render(it, prefs.recordRoute)
+    }
     private val rideCard: LinearLayout
 
     /** The ride End Ride just saved, while Undo is offered. */
@@ -220,7 +230,7 @@ class RideScreen(host: MainActivity) : Screen(host) {
             addView(scooterImg, LinearLayout.LayoutParams(ui.dp(132), ui.dp(84)))
         }
 
-        view = host.page(header, bondedCard, engineHotCard, lowRangeCard, panel.view, panel.chips, scooterHeroCard, linkButton, musicStrip.view, rideCard, monthCard.view)
+        view = host.page(header, bondedCard, engineHotCard, lowRangeCard, panel.view, panel.chips, roadSense.view, scooterHeroCard, linkButton, musicStrip.view, rideCard, monthCard.view)
         // The month card only fills spare room: re-checked whenever the page is laid out.
         view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitMonthCard() }
     }
@@ -233,6 +243,9 @@ class RideScreen(host: MainActivity) : Screen(host) {
         com.mayureshraval.accessnav.trips.Parking.addListener(parkedListener)
         MaintStore.addListener(monthListener)
         TripLog.addListener(tripListener)
+        com.mayureshraval.accessnav.roadsense.RoadSenseLive.addListener(roadSenseListener)
+        roadSense.view.removeCallbacks(roadSenseTicker)
+        roadSense.view.post(roadSenseTicker)
         MusicControl.startListening(host, musicStrip.listener)
         musicStrip.view.visibility = if (prefs.showMusicBar) View.VISIBLE else View.GONE
         reloadMonth()
@@ -248,6 +261,8 @@ class RideScreen(host: MainActivity) : Screen(host) {
         com.mayureshraval.accessnav.trips.Parking.removeListener(parkedListener)
         MaintStore.removeListener(monthListener)
         TripLog.removeListener(tripListener)
+        com.mayureshraval.accessnav.roadsense.RoadSenseLive.removeListener(roadSenseListener)
+        roadSense.view.removeCallbacks(roadSenseTicker)
         MusicControl.stopListening(musicStrip.listener)
         view.removeCallbacks(clockTick)
     }

@@ -142,6 +142,7 @@ object RouteRecorder {
         speedKmh?.let { plan.onReading(it) }
         plan.update(Clock.now(), keyOn, routeOpen)
         listen(ctx, plan.mode)
+        speedKmh?.let { sensor?.onDashSpeed(it) }
     }
 
     /** Stops recording and saves what is left. Main thread. */
@@ -157,7 +158,7 @@ object RouteRecorder {
 
     @SuppressLint("MissingPermission")
     private fun listen(ctx: Context, mode: GpsPlan.Mode) {
-        if (mode == listening) return
+        if (mode == listening && (mode != GpsPlan.Mode.OFF || sensor == null)) return
         if (mode == GpsPlan.Mode.OFF) {
             sensor?.stop()
             sensor = null
@@ -194,7 +195,10 @@ object RouteRecorder {
             listening = mode
             val id = tripId ?: return
             val app = ctx.applicationContext
-            if (sensor == null) sensor = RideSensor(app) { TripLog.onJerk(app, id, it) }
+            if (sensor == null) {
+                val events = TripLog.active(app)?.takeIf { it.start == id }?.jerks.orEmpty()
+                sensor = RideSensor(app, events) { TripLog.onJerk(app, id, it) }
+            }
         } catch (e: SecurityException) {
             AppLog.d("Route", "No location permission for the route")
         } catch (e: Exception) {
@@ -205,7 +209,7 @@ object RouteRecorder {
     private fun onLocation(loc: Location) {
         val ctx = appContext ?: return
         val id = tripId ?: return
-        sensor?.fix = loc
+        sensor?.onLocation(loc)
         fixes++
         if (fixes == 1) {
             val made = if (isMock(loc)) " (made up by a mock location app)" else ""
@@ -217,6 +221,14 @@ object RouteRecorder {
         }
         val now = Clock.now()
         plan.onFix(now, if (loc.hasSpeed()) loc.speed * 3.6f else null)
+        if (listening == GpsPlan.Mode.SLOW && loc.hasSpeed() && loc.speed >= 2.2f &&
+            plan.update(now, keyOn = true, routeOpen = false)
+        ) {
+            val mode = plan.mode
+            android.os.Handler(Looper.getMainLooper()).post {
+                if (tripId == id && plan.mode == mode) listen(ctx, mode)
+            }
+        }
         val bike = DashService.liveBike
         val gpsSpeedKmh = if (loc.hasSpeed()) loc.speed * 3.6f else 0f
         val stationary = bike?.speedKmh == 0 && gpsSpeedKmh < 3.5f

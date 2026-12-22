@@ -66,7 +66,14 @@ class RoadSenseEngine {
     }
 }
 
-data class Jerk(val at: Long, val lat: Double, val lng: Double, val peak: Double, val speedKmh: Double) {
+data class Jerk(
+    val at: Long,
+    val lat: Double,
+    val lng: Double,
+    val peak: Double,
+    val speedKmh: Double,
+    val condition: RoadCondition = RoadCondition.JERK,
+) {
     val severity get() = when {
         peak >= 12 -> "Severe"
         peak >= 7 -> "Moderate"
@@ -75,13 +82,15 @@ data class Jerk(val at: Long, val lat: Double, val lng: Double, val peak: Double
 
     companion object {
         fun encode(events: List<Jerk>) = events.joinToString("|") {
-            "${it.at},${it.lat},${it.lng},${it.peak},${it.speedKmh}"
+            "${it.at},${it.lat},${it.lng},${it.peak},${it.speedKmh},${it.condition.name}"
         }
 
         fun decode(raw: String?) = raw.orEmpty().split('|').mapNotNull {
             val f = it.split(',')
-            if (f.size != 5) null else runCatching {
-                Jerk(f[0].toLong(), f[1].toDouble(), f[2].toDouble(), f[3].toDouble(), f[4].toDouble())
+            if (f.size !in 5..6) null else runCatching {
+                val condition = f.getOrNull(5)?.let { name -> RoadCondition.entries.firstOrNull { it.name == name } }
+                    ?: RoadCondition.JERK
+                Jerk(f[0].toLong(), f[1].toDouble(), f[2].toDouble(), f[3].toDouble(), f[4].toDouble(), condition)
             }.getOrNull()
         }
     }

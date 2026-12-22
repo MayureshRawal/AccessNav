@@ -166,7 +166,11 @@ class TripsScreen(host: MainActivity) : Screen(host) {
 
     private fun setRecordRoute(on: Boolean) {
         if (syncingPlaces) return
-        if (!on) { prefs.recordRoute = false; return }
+        if (!on) {
+            prefs.recordRoute = false
+            com.mayureshraval.accessnav.trips.RouteRecorder.stop()
+            return
+        }
         host.requestTripLocation { granted ->
             prefs.recordRoute = granted
             showSwitch(routeSwitch, granted)
