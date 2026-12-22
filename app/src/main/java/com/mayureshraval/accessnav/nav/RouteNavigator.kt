@@ -43,6 +43,7 @@ object RouteNavigator {
         val remainingSeconds: Int,
         val offRoute: Boolean,
         val arrived: Boolean,
+        val voiceInstruction: String = instruction,
     )
 
     data class SnappedRoutePoint(
@@ -241,6 +242,9 @@ object RouteNavigator {
             remainingSeconds = totalRemSec.coerceAtLeast(if (distToFinal <= ARRIVAL_M) 0 else 15),
             offRoute = bestDist > OFF_ROUTE_M,
             arrived = false,
+            voiceInstruction = upcoming?.let {
+                it.instruction.ifBlank { iconForStep(it, leftHandTraffic, currentStep).label }
+            } ?: bannerInstruction,
         )
     }
 

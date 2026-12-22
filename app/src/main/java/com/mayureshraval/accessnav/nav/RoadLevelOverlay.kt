@@ -21,27 +21,14 @@ object RoadLevelOverlay {
     fun fetch(points: List<Point>): List<Span> {
         if (points.size < 2) return emptyList()
         return try {
-            val samples = sampleIndices(points, 140.0, 48)
-            if (samples.isEmpty()) return emptyList()
-            val clauses = samples.joinToString("") { i ->
-                val p = points[i]
-                String.format(Locale.US,
-                    "way(around:28,%.6f,%.6f)[bridge];way(around:28,%.6f,%.6f)[tunnel];",
-                    p.lat, p.lng, p.lat, p.lng)
+            // Give Overpass a corridor along the full route. Drop intermediate
+            // points only when they stay close to the line between their neighbours.
+            val corridor = simplify(points, 8.0).joinToString(",") {
+                String.format(Locale.US, "%.6f,%.6f", it.lat, it.lng)
             }
-            val query = "[out:json][timeout:20];($clauses);out tags geom;"
-            val conn = (URL("https://overpass-api.de/api/interpreter").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 7_000
-                readTimeout = 22_000
-                doOutput = true
-                setRequestProperty("User-Agent", "MayureshAccessNav/1.0 (route road-level styling)")
-                setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-            }
-            conn.outputStream.use { it.write(("data=" + URLEncoder.encode(query, "UTF-8")).toByteArray(Charsets.UTF_8)) }
-            if (conn.responseCode !in 200..299) return emptyList()
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            val elements = JSONObject(body).optJSONArray("elements") ?: return emptyList()
+            val query = "[out:json][timeout:20];(way(around:24,$corridor)[highway][bridge];" +
+                "way(around:24,$corridor)[highway][tunnel];);out tags geom;"
+            val elements = queryRoads(query) ?: return emptyList()
             val kinds = arrayOfNulls<String>(points.size - 1)
             val layers = IntArray(points.size - 1)
             for (e in 0 until elements.length()) {
@@ -62,10 +49,16 @@ object RoadLevelOverlay {
                         ?.takeIf { it.lat.isFinite() && it.lng.isFinite() }
                 }
                 if (road.size < 2) continue
+                val minLat = road.minOf { it.lat } - 0.00012
+                val maxLat = road.maxOf { it.lat } + 0.00012
+                val lonPad = 0.00012 / cos(Math.toRadians(road.first().lat)).coerceAtLeast(0.01)
+                val minLon = road.minOf { it.lng } - lonPad
+                val maxLon = road.maxOf { it.lng } + lonPad
                 for (i in 0 until points.lastIndex) {
-                    val mid = Point((points[i].lat + points[i + 1].lat) / 2, (points[i].lng + points[i + 1].lng) / 2)
-                    val d = minDistanceMeters(mid, road)
-                    if (d <= 18.0 && (kinds[i] == null || (kind == "bridge" && kinds[i] != "bridge"))) {
+                    val midLat = (points[i].lat + points[i + 1].lat) * 0.5
+                    val midLon = (points[i].lng + points[i + 1].lng) * 0.5
+                    if (midLat !in minLat..maxLat || midLon !in minLon..maxLon) continue
+                    if (followsRoad(points[i], points[i + 1], road) && (kinds[i] == null || (kind == "bridge" && kinds[i] != "bridge"))) {
                         kinds[i] = kind
                         layers[i] = layer
                     }
@@ -90,21 +83,75 @@ object RoadLevelOverlay {
         }
     }
 
-    private fun sampleIndices(points: List<Point>, spacingM: Double, maxSamples: Int): List<Int> {
-        val out = ArrayList<Int>()
-        for (i in points.indices) {
-            if (i == 0 || i == points.lastIndex || distance(points[out.lastOrNull() ?: 0], points[i]) >= spacingM) {
-                out += i
-                if (out.size >= maxSamples) break
+    private fun queryRoads(query: String): org.json.JSONArray? {
+        val body = ("data=" + URLEncoder.encode(query, "UTF-8")).toByteArray(Charsets.UTF_8)
+        for (endpoint in listOf("https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter")) {
+            val conn = runCatching { URL(endpoint).openConnection() as HttpURLConnection }.getOrNull() ?: continue
+            try {
+                conn.requestMethod = "POST"
+                conn.connectTimeout = 4_000
+                conn.readTimeout = 22_000
+                conn.doOutput = true
+                conn.setRequestProperty("User-Agent", "MayureshAccessNav/1.0 (route road levels)")
+                conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+                conn.outputStream.use { it.write(body) }
+                if (conn.responseCode !in 200..299) continue
+                val result = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                if (!result.has("remark")) result.optJSONArray("elements")?.let { return it }
+            } catch (_: Exception) {
+                // Try the other endpoint. Named directions are available independently.
+            } finally {
+                conn.disconnect()
             }
         }
-        return out
+        return null
     }
 
-    private fun minDistanceMeters(p: Point, line: List<Point>): Double {
-        var best = Double.MAX_VALUE
-        for (i in 0 until line.lastIndex) best = min(best, segmentDistance(p, line[i], line[i + 1]))
-        return best
+    private fun simplify(points: List<Point>, tolerance: Double): List<Point> {
+        val keep = BooleanArray(points.size)
+        keep[0] = true
+        keep[points.lastIndex] = true
+        val pending = ArrayDeque<Pair<Int, Int>>()
+        pending.add(0 to points.lastIndex)
+        while (pending.isNotEmpty()) {
+            val (start, end) = pending.removeLast()
+            var furthest = -1
+            var separation = tolerance
+            for (i in start + 1 until end) {
+                val d = segmentDistance(points[i], points[start], points[end])
+                if (d > separation) {
+                    furthest = i
+                    separation = d
+                }
+            }
+            if (furthest >= 0) {
+                keep[furthest] = true
+                pending.add(start to furthest)
+                pending.add(furthest to end)
+            }
+        }
+        return points.filterIndexed { i, _ -> keep[i] }
+    }
+
+    /** Require sustained close alignment to the tagged way, including its heading. */
+    internal fun followsRoad(a: Point, b: Point, road: List<Point>): Boolean {
+        val scale = cos(Math.toRadians(a.lat))
+        val x = (b.lng - a.lng) * scale
+        val y = b.lat - a.lat
+        val length = hypot(x, y)
+        if (length < 1e-9) return false
+        return listOf(0.2, 0.5, 0.8).all { t ->
+            val p = Point(a.lat + t * y, a.lng + t * (b.lng - a.lng))
+            (0 until road.lastIndex).any { i ->
+                val from = road[i]
+                val to = road[i + 1]
+                val dx = (to.lng - from.lng) * scale
+                val dy = to.lat - from.lat
+                val other = hypot(dx, dy)
+                other > 1e-9 && abs(x * dx + y * dy) >= 0.88 * length * other &&
+                    segmentDistance(p, from, to) <= 9.0
+            }
+        }
     }
 
     private fun segmentDistance(p: Point, a: Point, b: Point): Double {

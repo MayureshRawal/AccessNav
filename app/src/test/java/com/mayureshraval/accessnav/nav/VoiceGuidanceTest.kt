@@ -16,12 +16,14 @@ class VoiceGuidanceTest {
     }
 
     @Test fun computesAnnouncementBands() {
-        assertEquals(0, VoiceGuidance.distanceBand(500.0))
-        assertEquals(0, VoiceGuidance.distanceBand(101.0))
-        assertEquals(1, VoiceGuidance.distanceBand(100.0))
-        assertEquals(1, VoiceGuidance.distanceBand(26.0))
-        assertEquals(2, VoiceGuidance.distanceBand(25.0))
-        assertEquals(2, VoiceGuidance.distanceBand(20.0))
+        assertEquals(0, VoiceGuidance.distanceBand(501.0))
+        assertEquals(1, VoiceGuidance.distanceBand(500.0))
+        assertEquals(2, VoiceGuidance.distanceBand(400.0))
+        assertEquals(3, VoiceGuidance.distanceBand(300.0))
+        assertEquals(4, VoiceGuidance.distanceBand(200.0))
+        assertEquals(5, VoiceGuidance.distanceBand(100.0))
+        assertEquals(5, VoiceGuidance.distanceBand(26.0))
+        assertEquals(6, VoiceGuidance.distanceBand(25.0))
     }
 
     @Test fun cleansStreetAbbreviationsForSpeech() {
@@ -100,6 +102,21 @@ class VoiceGuidanceTest {
         assertNull(p.onGuidanceUpdate(guidance(meters = 20.0), "Thane Station", 2_000L))
         assertEquals("Route changed.", p.onGuidanceUpdate(guidance(offRoute = true), "Thane Station", 3_000L))
         assertEquals("Arrived.", p.onGuidanceUpdate(guidance(arrived = true), "Thane Station", 4_000L))
+    }
+
+    @Test fun announcesRealManeuverAtEachMilestoneWithoutRepeatingAfterGpsJitter() {
+        val p = VoiceGuidance.VoicePlanner(VoiceGuidance.MODE_ALL_TURNS)
+        fun update(m: Int) = p.onGuidanceUpdate(
+            guidance(meters = m.toDouble(), inst = "Continue straight").copy(
+                voiceInstruction = "Keep right onto Kapurbawdi Flyover",
+            ), "Thane", 1000L + m)
+        assertNull(update(505))
+        for (m in listOf(500, 400, 300, 200, 100)) {
+            assertEquals("In $m meters, Keep right onto Kapurbawdi Flyover", update(m))
+            assertNull(update(m + 5))
+            assertNull(update(m - 4))
+        }
+        assertEquals("Keep right onto Kapurbawdi Flyover", update(21))
     }
 
     @Test fun speechRemovesProviderClutterAndKeepsManeuver() {

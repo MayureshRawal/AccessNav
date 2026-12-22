@@ -70,6 +70,7 @@ import com.mayureshraval.accessnav.nav.NearbySearchLogic
 import com.mayureshraval.accessnav.nav.OrientationMath
 import com.mayureshraval.accessnav.nav.OsrmRouter
 import com.mayureshraval.accessnav.nav.RoadLevelOverlay
+import com.mayureshraval.accessnav.nav.FlyoverApproach
 import com.mayureshraval.accessnav.nav.RouteNavigator
 import com.mayureshraval.accessnav.nav.RouteTrafficLogic
 import com.mayureshraval.accessnav.nav.VoiceGuidance
@@ -142,6 +143,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var webView: WebView? = null
     private var mapReady = false
     private var roadLevelGen = 0
+    private var roadLevelRoute: List<GeoPoint> = emptyList()
+    private var roadLevelPoints: List<RoadLevelOverlay.Point> = emptyList()
+    private var roadLevelDistances = DoubleArray(0)
+    private var roadLevelSpans: List<RoadLevelOverlay.Span> = emptyList()
+    private var warningRoute: List<GeoPoint> = emptyList()
+    private var flyoverAhead: FlyoverApproach.Hit? = null
+    private val flyoverNotices = FlyoverApproach.Notices()
 
     // Bike-restricted roads (expressways, sea links, no-motorcycle flyovers) along the route.
     private val bikeSpanCache = HashMap<String, List<BikeRestrictions.Span>>()
@@ -458,6 +466,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val fuelGaugeView: RouteFuelGaugeView
     private val navTurnRing = TurnRingView(ui.ctx)
     private val navStatusBadge: TextView
+    private val navFlyoverPill: TextView
     private val navDistText: TextView
     private val navInstrText: TextView
     private val navThenText: TextView
@@ -864,10 +873,18 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
             )
         }
+        navFlyoverPill = ui.text("", 13f, 0xFFFFE7AA.toInt(), Ui.Weight.BOLD).apply {
+            background = ui.rounded(0xF561400C.toInt(), 12, 0xFFF1B94A.toInt())
+            setPadding(ui.dp(12), ui.dp(7), ui.dp(12), ui.dp(7))
+            visibility = View.GONE
+        }
         navTopWrap = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
             addView(navBannerCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(navFlyoverPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ui.dp(4)
+            })
             addView(navThenPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = ui.dp(4)
             })
@@ -2383,26 +2400,50 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val fuelsArr = buildFuelMarkersJsonArray()
         jsEval("setRoute(${arr}, ${spansArr}, ${altsArr}, ${fuelsArr}, ${dest.latitude}, ${dest.longitude}, $escaped, $fitFlag, $lastProgressSegIdx, ${lastProgressPoint?.latitude ?: "null"}, ${lastProgressPoint?.longitude ?: "null"}, ${activeLabelObj});")
         pushBikeRestrictions(points, alts)
-        // Enrich the chosen route off the UI thread. OSM metadata is optional:
-        // an unavailable/untagged road remains in the normal route style.
+        fetchRoadLevels(points)
+    }
+
+    private fun fetchRoadLevels(points: List<GeoPoint>) {
+        if (roadLevelRoute == points) {
+            pushRoadLevels()
+            return
+        }
+        roadLevelRoute = points
+        roadLevelSpans = emptyList()
+        roadLevelPoints = points.map { RoadLevelOverlay.Point(it.latitude, it.longitude) }
+        roadLevelDistances = FlyoverApproach.cumulativeDistances(roadLevelPoints)
+        pushRoadLevels()
         val levelGeneration = ++roadLevelGen
-        val levelPoints = points.map { RoadLevelOverlay.Point(it.latitude, it.longitude) }
+        val levelPoints = roadLevelPoints
+        if (levelPoints.size < 2) return
         Thread {
-            val levelSpans = RoadLevelOverlay.fetch(levelPoints)
-            val levelsJson = JSONArray()
-            levelSpans.forEach { span ->
-                levelsJson.put(JSONObject()
-                    .put("s", span.start)
-                    .put("e", span.end)
-                    .put("k", span.kind)
-                    .put("l", span.layer))
-            }
+            val spans = RoadLevelOverlay.fetch(levelPoints)
             host.runOnUiThread {
-                if (levelGeneration == roadLevelGen && activeRoutePoints == points) {
-                    jsEval("setRoadLevels($levelsJson);")
+                if (levelGeneration == roadLevelGen && roadLevelRoute == activeRoutePoints) {
+                    roadLevelSpans = spans
+                    pushRoadLevels()
                 }
             }
         }.start()
+    }
+
+    private fun pushRoadLevels() {
+        val json = JSONArray()
+        for (span in roadLevelSpans) json.put(JSONObject()
+            .put("s", span.start).put("e", span.end).put("k", span.kind).put("l", span.layer))
+        jsEval("setRoadLevels($json);")
+    }
+
+    private fun flyoverFor(guidance: RouteNavigator.GuidanceState): FlyoverApproach.Hit? {
+        if (guidance.offRoute || guidance.arrived || prefs.travelMode == Prefs.TRAVEL_WALK) return null
+        val named = FlyoverApproach.namedAhead(routeSteps, guidance)
+        val position = lastProgressPoint
+        val freshSnap = System.currentTimeMillis() - lastSnappedAtMs in 0L..4_000L
+        val mapped = if (position != null && freshSnap && lastProgressSegIdx >= 0 && roadLevelRoute == activeRoutePoints) {
+            FlyoverApproach.mappedAhead(roadLevelSpans, roadLevelPoints, roadLevelDistances,
+                lastProgressSegIdx, RoadLevelOverlay.Point(position.latitude, position.longitude))
+        } else null
+        return listOfNotNull(named, mapped).minByOrNull { it.metres }
     }
 
     // ---- Bike-restricted roads: preview badge, map marker, and live warning ----
@@ -4689,11 +4730,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         NavRepository.beginInAppSession(destLabel)
         voice.mode = prefs.voiceMode
         voice.initIfNeeded()
-        updateInAppGuidance()
-        if (announce) {
-            applyVoiceSettings()
-            voice.onNavigationStarted(destLabel ?: "Destination", lastGuidance)
-        }
+        flyoverNotices.reset()
+        updateInAppGuidance(announceStart = announce)
         saveActiveNavState()
     }
 
@@ -5441,9 +5479,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         voice.mode = prefs.voiceMode
         voice.initIfNeeded()
         jsEval("setNavCameraMode(true);")
-        updateInAppGuidance()
-        applyVoiceSettings()
-        voice.onNavigationStarted(destLabel ?: "Destination", lastGuidance)
+        flyoverNotices.reset()
+        updateInAppGuidance(announceStart = true)
         saveActiveNavState()
         updateScooterOnMap(animate = true)
         updateControlPills()
@@ -5473,7 +5510,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         host.toast("Navigation ended")
     }
 
-    private fun updateInAppGuidance() {
+    private fun updateInAppGuidance(announceStart: Boolean = false) {
         if (!navActive) return
         if (NavRepository.shouldYieldInAppToExternal()) {
             yieldInAppToExternalNav(NavRepository.latestExternal ?: NavRepository.current)
@@ -5500,8 +5537,18 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         lastGuidance = guidance
         routeDistanceM = guidance.remainingMeters.toInt()
         routeDurationSec = guidance.remainingSeconds
+        if (warningRoute !== activeRoutePoints) {
+            if (warningRoute != activeRoutePoints) {
+                flyoverNotices.reset()
+                voice.reset()
+            }
+            warningRoute = activeRoutePoints
+        }
+        flyoverAhead = flyoverFor(guidance)
         applyVoiceSettings()
-        voice.onGuidanceUpdate(guidance, label)
+        val flyoverNotice = flyoverAhead?.let { flyoverNotices.take(it, guidance.remainingMeters) }
+        if (announceStart) voice.onNavigationStarted(label, guidance, flyoverNotice)
+        else voice.onGuidanceUpdate(guidance, label, flyoverNotice)
 
         val etaTime = LocalTime.now().plusSeconds(guidance.remainingSeconds.toLong())
         NavRepository.update(
@@ -6512,6 +6559,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         listenerBanner.visibility = if (host.hasListenerAccess()) View.GONE else View.VISIBLE
         updateSearchBarsState()
         val tMode = prefs.travelMode
+
+        val flyover = flyoverAhead?.takeIf { navActive && lastGuidance?.offRoute == false && lastGuidance?.arrived == false }
+        navFlyoverPill.visibility = if (flyover != null) View.VISIBLE else View.GONE
+        if (flyover != null) navFlyoverPill.text = "${flyover.name} ahead · ${formatDist(flyover.metres)}"
 
         if (isNav) {
             val showSearchWhileNav = searchEditingWhileLocked && ext != null

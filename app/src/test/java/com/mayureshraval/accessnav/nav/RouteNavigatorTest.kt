@@ -149,6 +149,7 @@ class RouteNavigatorTest {
         assertTrue(far.metersToTurn > 150.0)
         assertEquals(ClusterIcon.STRAIGHT, far.icon)
         assertEquals("Continue straight", far.instruction)
+        assertEquals("Turn right onto Service Rd", far.voiceInstruction)
 
         val middle = RouteNavigator.evaluate(steps, 0, p(19.2530, 72.9700), c, "End")
         assertTrue(middle.metersToTurn > 150.0)
