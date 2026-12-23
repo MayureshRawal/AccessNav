@@ -202,6 +202,15 @@ class VoiceGuidanceTest {
         assertEquals("Keep left", VoiceGuidance.laneAdvice("Keep left onto Sion Flyover Service Road", "FORK_LEFT")?.prompt)
     }
 
+    @Test fun testRideSpeaksAfterSkippedThresholdsAndOnSubstantialCloserTaps() {
+        val planner = VoiceGuidance.VoicePlanner(VoiceGuidance.MODE_ALERTS_ONLY)
+        val initial = guidance(meters = 260.0)
+        assertTrue(planner.onGuidanceUpdate(initial, "Thane", 1000L, practice = true)!!.contains("260 meters"))
+        assertTrue(planner.onGuidanceUpdate(initial.copy(metersToTurn = 96.0), "Thane", 1001L, practice = true)!!.contains("100 meters"))
+        assertTrue(planner.onGuidanceUpdate(initial.copy(metersToTurn = 51.0), "Thane", 1002L, practice = true)!!.contains("50 meters"))
+        assertNull(planner.onGuidanceUpdate(initial.copy(metersToTurn = 50.0), "Thane", 1003L, practice = true))
+    }
+
     @Test fun volumeAndVoiceChoicesAreValid() {
         assertEquals(0.55f, VoiceGuidance.volumeMultiplier(VoiceGuidance.VOLUME_LOW))
         assertEquals(0.8f, VoiceGuidance.volumeMultiplier(VoiceGuidance.VOLUME_MEDIUM))

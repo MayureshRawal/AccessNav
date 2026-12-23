@@ -3,6 +3,7 @@ package com.mayureshraval.accessnav.ui
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
+import com.mayureshraval.accessnav.nav.FlyoverElevation
 import com.mayureshraval.accessnav.nav.RoutePractice
 import com.mayureshraval.accessnav.nav.ArrivalCheck
 import com.mayureshraval.accessnav.nav.HelpPlace
@@ -155,6 +156,17 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var roadLevelDistances = DoubleArray(0)
     private var roadLevelSpans: List<RoadLevelOverlay.Span> = emptyList()
     private var warningRoute: List<GeoPoint> = emptyList()
+    private val flyoverElevation = FlyoverElevation()
+    private var flyoverHeightChange: FlyoverElevation.Change? = null
+    private var lastPressure: Pair<Long, Double>? = null
+    private val pressureListener = object : SensorEventListener {
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+        override fun onSensorChanged(event: SensorEvent) {
+            val pressure = event.values.firstOrNull() ?: return
+            if (pressure in 250f..1100f) lastPressure = SystemClock.elapsedRealtime() to
+                SensorManager.getAltitude(SensorManager.PRESSURE_STANDARD_ATMOSPHERE, pressure).toDouble()
+        }
+    }
     private var flyoverAhead: FlyoverApproach.Hit? = null
     private val flyoverNotices = FlyoverApproach.Notices()
     private class PracticeRide(val route: RoutePractice, val voice: VoiceGuidance) {
@@ -221,6 +233,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     )
     private var activeFuelPlan: RouteFuelPredictor.RouteFuelPlan? = null
     private var activeFuelRiskNote: String? = null
+    private var dismissedFuelRisk: String? = null
     private var fuelRiskWarnedKey: String? = null
     private var fuelCheckGen = 0
     private var lastFuelUpdateMs = 0L
@@ -996,12 +1009,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             elevation = ui.dp(5).toFloat()
             setPadding(ui.dp(12), ui.dp(8), ui.dp(10), ui.dp(8))
             visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { showNearbyHelp(HelpPlace.PETROL) }
             addView(fuelRiskText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(ui.text("✕", 12.5f, 0xFFFEE2E2.toInt(), Ui.Weight.BOLD).apply {
                 setPadding(ui.dp(8), ui.dp(4), ui.dp(4), ui.dp(4))
                 isClickable = true
                 isFocusable = true
                 setOnClickListener {
+                    dismissedFuelRisk = fuelRiskMessage()
                     fuelRiskBanner.visibility = View.GONE
                     updateRightControlsTopMargin(navActive || externalNavSnap != null)
                 }
@@ -2423,7 +2440,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         practice.flyover = hit
         val notice = hit?.let { practice.notices.take(it, guidance.remainingMeters) }
         practice.voice.onGuidanceUpdate(guidance, label, notice,
-            flyoverIsNextTurn = hit?.key == "step:${guidance.stepIndex + 1}", nowMs = practice.clock)
+            flyoverIsNextTurn = hit?.key == "step:${guidance.stepIndex + 1}", nowMs = practice.clock, practice = true)
         practiceDistance.text = "Test ride · ${formatDist(position.metres)} / ${formatDist(practice.route.length)} · Tap the line"
         updateScooterOnMap(animate = false)
         refresh3dHud()
@@ -2602,6 +2619,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             return
         }
         roadLevelRoute = points
+        flyoverElevation.reset()
+        flyoverHeightChange = null
         roadLevelSpans = emptyList()
         roadLevelPoints = points.map { RoadLevelOverlay.Point(it.latitude, it.longitude) }
         roadLevelDistances = FlyoverApproach.cumulativeDistances(roadLevelPoints)
@@ -2638,7 +2657,67 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 segment, RoadLevelOverlay.Point(position.latitude, position.longitude))
         } else null
         if (named != null && mapped != null && kotlin.math.abs(named.metres - mapped.metres) < 110) return named
-        return listOfNotNull(named, mapped).minByOrNull { it.metres }
+        val mappedWithSide = if (mapped != null && abs(mapped.metres - guidance.metersToTurn) <= 55) {
+            mapped.copy(side = VoiceGuidance.laneAdvice(guidance.voiceInstruction, guidance.voiceManeuver)?.side)
+        } else mapped
+        return listOfNotNull(named, mappedWithSide).minByOrNull { it.metres }
+    }
+
+    private fun updateFlyoverElevation(loc: Location, snapped: RouteNavigator.SnappedRoutePoint?) {
+        if (!navActive || practiceRide != null || snapped == null || roadLevelRoute != activeRoutePoints) {
+            flyoverHeightChange = null
+            return
+        }
+        val start = roadLevelDistances.getOrNull(snapped.segmentIndex) ?: return
+        val a = roadLevelPoints.getOrNull(snapped.segmentIndex) ?: return
+        val at = start + RouteNavigator.haversineMeters(RouteNavigator.LatLngPoint(a.lat, a.lng), snapped.point)
+        val bridge = roadLevelSpans.asSequence().filter { span ->
+            span.kind == "bridge" && at >= roadLevelDistances[span.start] - 105 && at <= roadLevelDistances[span.end + 1] + 85
+        }.minByOrNull { span -> maxOf(roadLevelDistances[span.start] - at, at - roadLevelDistances[span.end + 1], 0.0) }
+        if (bridge == null) {
+            flyoverElevation.reset()
+            flyoverHeightChange = null
+            return
+        }
+        val pressure = lastPressure?.takeIf { SystemClock.elapsedRealtime() - it.first in 0L..3_000L }
+        val sample = if (pressure != null) FlyoverElevation.Sample(pressure.second, "Barometer")
+            else loc.altitude.takeIf { loc.hasAltitude() && loc.hasVerticalAccuracy() &&
+                loc.verticalAccuracyMeters <= 8f && loc.hasAccuracy() && loc.accuracy <= 25f }
+                ?.let { FlyoverElevation.Sample(it, "GPS estimate") }
+        flyoverHeightChange = flyoverElevation.observe(bridge.start, at < roadLevelDistances[bridge.start],
+            at > roadLevelDistances[bridge.end + 1], sample)
+    }
+
+    private fun renderFlyoverCue(hit: FlyoverApproach.Hit?, showHeight: Boolean) {
+        val elevation = flyoverHeightChange.takeIf { showHeight }
+        val hint = when (elevation?.phase) {
+            FlyoverElevation.Phase.CLIMBING -> "Flyover · Climbing ~${elevation.metres} m · ${elevation.source}"
+            FlyoverElevation.Phase.DESCENDING -> "Flyover · Descending ~${elevation.metres} m · ${elevation.source}"
+            FlyoverElevation.Phase.ELEVATED -> elevation.metres?.let { "Flyover · ~+$it m · ${elevation.source}" }
+                ?: "Mapped elevated route"
+            null -> null
+        }
+        val instruction = hit?.side?.let { "$it to take the ${hit.name.lowercase(Locale.ROOT)}" } ?: hit?.name
+        navFlyoverPill.visibility = if (hit != null || hint != null) View.VISIBLE else View.GONE
+        if (hit != null) navFlyoverPill.text = "$instruction · ${formatDist(hit.metres)}"
+        else if (hint != null) navFlyoverPill.text = hint
+        val point = when {
+            hit?.key?.startsWith("step:") == true -> hit.key.substringAfter(':').toIntOrNull()?.let { routeSteps.getOrNull(it)?.start }
+            hit?.key?.startsWith("bridge:") == true -> hit.key.substringAfter(':').toIntOrNull()
+                ?.let { roadLevelPoints.getOrNull(it) }?.let { RouteNavigator.LatLngPoint(it.lat, it.lng) }
+            else -> null
+        }
+        if (point == null || hit == null) jsEval("setFlyoverCue(null);")
+        else {
+            val side = when (hit.side) {
+                "Keep left" -> "left"
+                "Keep right" -> "right"
+                else -> "ahead"
+            }
+            val cue = JSONObject().put("lat", point.latitude).put("lng", point.longitude)
+                .put("side", side).put("label", instruction)
+            jsEval("setFlyoverCue($cue);")
+        }
     }
 
     // ---- Bike-restricted roads: preview badge, map marker, and live warning ----
@@ -3024,6 +3103,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             ?: sm.getDefaultSensor(Sensor.TYPE_GEOMAGNETIC_ROTATION_VECTOR)
             ?: return
         val magSensor = sm.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
+        sm.getDefaultSensor(Sensor.TYPE_PRESSURE)?.let { sensor ->
+            runCatching { sm.registerListener(pressureListener, sensor, SensorManager.SENSOR_DELAY_NORMAL) }
+        }
         compassListening = true
         runCatching { sm.registerListener(compassListener, rotSensor, SensorManager.SENSOR_DELAY_UI) }
         magSensor?.let { runCatching { sm.registerListener(compassListener, it, SensorManager.SENSOR_DELAY_UI) } }
@@ -3034,6 +3116,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         compassListening = false
         val sm = host.getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
         runCatching { sm.unregisterListener(compassListener) }
+        runCatching { sm.unregisterListener(pressureListener) }
+        lastPressure = null
     }
 
     private fun rideInProgress(): Boolean =
@@ -3190,6 +3274,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         } else {
             null
         }
+        updateFlyoverElevation(loc, snapped)
         currentPos = if (snapped != null) {
             val sp = GeoPoint(snapped.point.latitude, snapped.point.longitude)
             lastProgressSegIdx = snapped.segmentIndex
@@ -4389,7 +4474,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         jsEval("setHelpPins($pins, $icon, $color, $fit);")
     }
 
-    private fun showNearbyHelp() {
+    private fun showNearbyHelp(initial: HelpPlace? = null) {
         val categories = HelpPlace.entries
         val status = ui.text("Choose a service to search within 5 km.", 13f, Palette.TEXT_SOFT)
         val radii = (5..30 step 5).map { km ->
@@ -4501,6 +4586,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             }.apply { visibility = if (helpPins.isEmpty()) View.GONE else View.VISIBLE },
         )
         sheet?.setOnDismissListener { generation.incrementAndGet() }
+        initial?.let { tiles.getOrNull(categories.indexOf(it))?.performClick() }
     }
 
     /** Zero-API nearby POI finder via OpenStreetMap Overpass around [origin] (25 km radius, closest-first). */
@@ -4996,7 +5082,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             sheetDrawerContent.visibility = if (sheetExpanded) View.VISIBLE else View.GONE
             permissionBanner.visibility = if (hasLocationPermission()) View.GONE else View.VISIBLE
             listenerBanner.visibility = if (host.hasListenerAccess()) View.GONE else View.VISIBLE
-            fuelRiskBanner.visibility = if (activeFuelRiskNote.isNullOrBlank()) View.GONE else View.VISIBLE
+            fuelRiskBanner.visibility = if (visibleFuelRisk() == null) View.GONE else View.VISIBLE
         }
     }
 
@@ -6912,9 +6998,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             navInstrText.text = guidance.instruction
             navThenText.text = guidance.nextInstruction?.let { "Then · $it" }
             navThenPill.visibility = if (guidance.nextInstruction.isNullOrBlank()) View.GONE else View.VISIBLE
-            val flyover = ride.flyover
-            navFlyoverPill.visibility = if (flyover == null) View.GONE else View.VISIBLE
-            if (flyover != null) navFlyoverPill.text = listOfNotNull(flyover.name, formatDist(flyover.metres), flyover.side).joinToString(" · ")
+            renderFlyoverCue(ride.flyover, showHeight = false)
             practiceControls.visibility = View.VISIBLE
             hideBikeBanner()
             fasterAltBanner.visibility = View.GONE
@@ -6950,11 +7034,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val tMode = prefs.travelMode
 
         val flyover = flyoverAhead?.takeIf { navActive && lastGuidance?.offRoute == false && lastGuidance?.arrived == false }
-        navFlyoverPill.visibility = if (flyover != null) View.VISIBLE else View.GONE
-        if (flyover != null) navFlyoverPill.text = listOfNotNull(
-            flyover.name, formatDist(flyover.metres), flyover.side
-        ).joinToString(" · ")
-
+        renderFlyoverCue(flyover, showHeight = navActive && lastGuidance?.offRoute == false)
         if (isNav) {
             val showSearchWhileNav = searchEditingWhileLocked && ext != null
             searchBar.visibility = if (showSearchWhileNav) View.VISIBLE else View.GONE
@@ -7396,7 +7476,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     host.runOnUiThread {
                         if (gen != fuelCheckGen) return@runOnUiThread
                         activeFuelRiskNote = if (res.checkSucceeded && res.pumpsFound == 0) {
-                            "⚠ LOW FUEL ($currentBars▮) · No petrol pumps within 40 km!"
+                            "Low fuel · No pumps found in the map data. Tap to search nearby"
                         } else {
                             null
                         }
@@ -7437,12 +7517,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             activeFuelRiskNote = null
         }
         activeFuelPlan = plan
+        if ((plan.startBars ?: 0) > 2) dismissedFuelRisk = null
         refreshFuelUi()
         pushFuelMarkersToJs()
 
         val barsNow = plan.startBars
         val checkPt = when {
-            barsNow != null && barsNow <= 2 -> currentPos?.toNav() ?: plan.dropToTwoPoint ?: activeRoutePoints.firstOrNull()?.toNav()
+            barsNow != null && barsNow <= 2 -> (rawGpsPos ?: currentPos)?.toNav() ?: plan.dropToTwoPoint ?: activeRoutePoints.firstOrNull()?.toNav()
             plan.dropToTwoPoint != null -> plan.dropToTwoPoint
             else -> null
         }
@@ -7459,15 +7540,17 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 host.runOnUiThread {
                     if (gen != fuelCheckGen) return@runOnUiThread
                     val nearest = res.nearestKm
-                    val available = (plan.rangeKm ?: 0) - (dropKm ?: 0.0)
-                    if (res.checkSucceeded && nearest != null && nearest > available && barsNow != null && barsNow <= 2) {
-                        activeFuelRiskNote = "Nearest known pump beyond estimated range to reserve · Seek assistance"
+                    val available = plan.rangeKm
+                    if (res.checkSucceeded && nearest != null && available != null &&
+                        nearest > available && barsNow != null && barsNow <= 2) {
+                        val distance = formatDist(nearest * 1000)
+                        activeFuelRiskNote = "Low fuel · Nearest mapped pump $distance away in a straight line. Tap for pumps"
                     } else if (res.checkSucceeded && res.pumpsFound == 0) {
                         val msg = if (barsNow != null && barsNow <= 2) {
-                            "⚠ LOW FUEL ($barsNow▮) · No petrol pumps within 40 km!"
+                            "Low fuel · No pumps found in the map data. Tap to search nearby"
                         } else {
                             val kmStr = dropKm?.let { String.format(Locale.US, "%.0f", it) } ?: "?"
-                            "⚠ FUEL RISK: Drops to 2▮ at $kmStr km — NO pumps within 40 km!"
+                            "Fuel may drop to 2 bars at $kmStr km. Tap to search for nearby pumps"
                         }
                         activeFuelRiskNote = msg
                         val warnKey = "${destLabel.orEmpty()}:$msg"
@@ -7476,7 +7559,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                             host.toast(msg)
                         }
                     } else {
-                        activeFuelRiskNote = null
+                        activeFuelRiskNote = if (barsNow == 1) "Low fuel · Tap for nearby petrol pumps" else null
                     }
                     refreshFuelUi()
                     updateRightControlsTopMargin(navActive || externalNavSnap != null)
@@ -7555,9 +7638,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }.start()
     }
 
+    private fun fuelRiskMessage(): String? = activeFuelRiskNote
+        ?: "Low fuel · Tap for nearby petrol pumps".takeIf { activeFuelPlan?.startBars == 1 }
+
+    private fun visibleFuelRisk(): String? = fuelRiskMessage()?.takeUnless { it == dismissedFuelRisk }
+
     private fun refreshFuelUi() {
         fuelEstimateToggleBtn.text = if (fuelEstimateVisible) "Fuel markers" else "Markers off"
-        val risk = activeFuelRiskNote
+        val risk = visibleFuelRisk()
         if (!risk.isNullOrBlank()) {
             fuelRiskText.text = risk
             fuelRiskBanner.visibility = View.VISIBLE
@@ -7826,6 +7914,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun buildVectorMapHtml(apiKey: String, lat: Double, lng: Double, scheme: String): String {
         val safeKey = JSONObject.quote(apiKey).trim('"')
+        val deckScript = runCatching { host.assets.open("flyover_deck.js").bufferedReader().use { it.readText() } }.getOrDefault("")
         return """
             <!doctype html>
             <html>
@@ -7839,6 +7928,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             <body>
               <div id="map"></div>
               <script>
+                $deckScript
+                let flyoverDeck = null;
                 let map, scooterMarker, destMarker, inspectMarker, outerLine, innerLine, completedCasing, completedCore, trafficLayer;
                 let PlaceApi = null;
                 let trafficLines = [];
@@ -8004,6 +8095,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     // Google Maps markers remain attached while the camera zooms/pans.
                     // Recreating them on every camera/tiles event caused visible blinking.
                     // Ignore the browser's early context-menu gesture; pin placement requires a deliberate 5-second hold.
+                    if (typeof installFlyoverDeck === 'function') {
+                      try { flyoverDeck = installFlyoverDeck(map); } catch (_) {}
+                    }
                     map.addListener('idle', drawPracticeTicks);
                     map.addListener('click', (e) => {
                       if (practiceEnabled) return;
@@ -8281,6 +8375,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 // sections without guessing from a crossing or road curvature.
                 function drawRoadLevelOverlays(points, levels) {
                   if (!map || !Array.isArray(points) || points.length < 2 || !Array.isArray(levels)) return;
+                  if (flyoverDeck) flyoverDeck(points, levels);
                   levels.forEach(sp => {
                     const start = Math.max(0, Number(sp.s) || 0);
                     const end = Math.min(points.length - 2, Number(sp.e) || 0);
@@ -8288,8 +8383,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     const path = points.slice(start, end + 2);
                     if (path.length < 2) return;
                     const bridge = sp.k === 'bridge';
-                    const casing = bridge ? '#263238' : '#CBD5E1';
-                    const core = bridge ? '#455A64' : '#E2E8F0';
+                    const casing = bridge ? '#134E4A' : '#CBD5E1';
+                    const core = bridge ? '#5EEAD4' : '#E2E8F0';
                     const z = bridge ? 16 : 14;
                     roadLevelLines.push(new google.maps.Polyline({
                       path: path, geodesic: true, strokeColor: casing,
@@ -8856,6 +8951,33 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   }
                 };
 
+                let flyoverCue = null, flyoverPulse = null, flyoverCueKey = '';
+                window.setFlyoverCue = function(cue) {
+                  if (!map) return;
+                  const key = cue ? [cue.lat, cue.lng, cue.side, cue.label].join('|') : '';
+                  if (key === flyoverCueKey) return;
+                  flyoverCueKey = key;
+                  if (flyoverPulse !== null) { clearInterval(flyoverPulse); flyoverPulse = null; }
+                  if (flyoverCue) { flyoverCue.setMap(null); flyoverCue = null; }
+                  if (!cue) return;
+                  const arrow = cue.side === 'left' ? 'M29 28H13m0 0 7-7m-7 7 7 7' :
+                    cue.side === 'right' ? 'M13 28h16m0 0-7-7m7 7-7 7' : 'M21 36V21m0 0-6 6m6-6 6 6';
+                  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 42 48">' +
+                    '<path d="M21 46C15 38 2 28 2 21a19 19 0 1 1 38 0c0 7-13 17-19 25Z" fill="#065F58" stroke="#99F6E4" stroke-width="2"/>' +
+                    '<path d="M9 17q12-14 24 0 M9 17h24 M12 17v5m18-5v5 '+arrow+'" stroke="white" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+                  flyoverCue = new google.maps.Marker({map, position:{lat:cue.lat,lng:cue.lng},
+                    title:cue.label, zIndex:185, clickable:false, optimized:false,
+                    icon:{url:'data:image/svg+xml;charset=UTF-8,'+encodeURIComponent(svg),
+                      scaledSize:new google.maps.Size(42,48),anchor:new google.maps.Point(21,46)}});
+                  if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+                    let bright = true;
+                    flyoverPulse = setInterval(() => {
+                      bright = !bright;
+                      if (flyoverCue) flyoverCue.setOpacity(bright ? 1 : 0.55);
+                    }, 850);
+                  }
+                };
+
                 window.setSatellite = function(on) {
                   if (map) map.setMapTypeId(on ? 'hybrid' : 'roadmap');
                 };
@@ -8990,6 +9112,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   lastActiveLabel = null;
                   lastBikeSpans = [];
                   lastRoadLevels = [];
+                  if (flyoverDeck) flyoverDeck([], []);
+                  window.setFlyoverCue(null);
                   progressSegIdx = -1;
                   progressPt = null;
                   clearRouteLinesOnly();
@@ -9002,6 +9126,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   lastActiveLabel = null;
                   lastBikeSpans = [];
                   lastRoadLevels = [];
+                  if (flyoverDeck) flyoverDeck([], []);
+                  window.setFlyoverCue(null);
                   progressSegIdx = -1;
                   progressPt = null;
                   if (destMarker) { destMarker.setMap(null); destMarker = null; }
