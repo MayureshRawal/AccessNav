@@ -147,26 +147,7 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
             padDp = 14,
             radiusDp = 16,
         )
-        val expand = ui.text("⤢ Expand", 12f, Palette.TEXT).apply {
-            background = ui.rounded(android.graphics.Color.argb(200, 11, 11, 13), 12)
-            setTextColor(android.graphics.Color.rgb(221, 221, 221))
-            setPadding(ui.dp(10), ui.dp(5), ui.dp(10), ui.dp(5))
-            isClickable = true
-            isFocusable = true
-            setOnClickListener { showFullMap() }
-        }
-        val mapFrame = android.widget.FrameLayout(ui.ctx).apply {
-            addView(routeMap, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(240)))
-            addView(expand, android.widget.FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END,
-            ).apply { setMargins(0, 0, ui.dp(10), ui.dp(10)) })
-            clipToOutline = true
-            outlineProvider = object : android.view.ViewOutlineProvider() {
-                override fun getOutline(v: View, o: android.graphics.Outline) {
-                    o.setRoundRect(0, 0, v.width, v.height, ui.dp(14).toFloat())
-                }
-            }
-        }
+        val mapFrame = ExpandedRideMap.preview(ui, routeMap, ::showFullMap)
         modePicker = ui.segmented(RouteView.COLOUR_MODES, prefs.routeColours, padDp = 3, fill = true) {
             prefs.routeColours = it
             showRoute()
@@ -378,7 +359,6 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
         val stationary = t != null && Route.isStationary(route, t.distanceKm, t.topSpeedKmh, t.movingSeconds)
         if (!stationary && savedPaths.isNotEmpty()) routeMap.setPaths(savedPaths, mode, prefs.engineWarmC, prefs.engineHotC)
         else routeMap.set(route, mode, prefs.engineWarmC, prefs.engineHotC, stationaryHint = stationary)
-        routeMap.stops = t?.stopList?.mapNotNull { s -> if (s.lat != null && s.lng != null) s.lat to s.lng else null } ?: emptyList()
         routeMap.roadObservations = analyzedRoad
         val roadMode = mode == Prefs.ROUTE_ROADSENSE
         val hasRoadData = routeMap.roadObservations.isNotEmpty() && !stationary
@@ -390,9 +370,9 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
         legendHigh.text = if (engine) "Hot" else "Fast"
     }
 
-    private fun showFullMap() {
+    private fun showFullMap(satellite: Boolean) {
         val t = trip() ?: return
-        ExpandedRideMap.show(host, TripFormat.title(t), savedPaths, analyzedRoad, routeMap.stops)
+        ExpandedRideMap.show(host, TripFormat.title(t), savedPaths, analyzedRoad, satellite)
     }
 
     private fun openInMaps() {

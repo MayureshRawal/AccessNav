@@ -8,7 +8,8 @@ body,html,#map{height:100%;margin:0;background:#121622}
 <script>
 let map, info, lines = [], pins = [];
 let mode = 0;
-const rides = __RIDES__, stops = __STOPS__;
+const rides = __RIDES__;
+let worldRides, routeWidth = 4;
 const speedColors = ['#3fb6ff','#48bad9','#51bfaf','#5ad184','#9acc6d','#d5c25b','#f5b84a','#f9a052','#fc875a','#ff6b6b'];
 const status = document.querySelector('#status');
 const coords = p => ({lat:p[0],lng:p[1]});
@@ -44,19 +45,63 @@ function showSample(ride, location) {
         show(coords(nearest), value + '\n' + stamp);
     }
 }
+function adjustStroke() {
+    const projection = map.getProjection();
+    const center = map.getCenter();
+    const zoom = map.getZoom();
+    if (!projection || !center || !Number.isFinite(zoom)) return;
+    if (!worldRides) worldRides = rides.map(ride => ride.map(point =>
+        projection.fromLatLngToPoint(new google.maps.LatLng(point[0], point[1]))));
+    const frame = map.getDiv();
+    const width = frame.clientWidth, height = frame.clientHeight;
+    if (!width || !height) return;
+    const origin = projection.fromLatLngToPoint(center);
+    const scale = 2 ** zoom, cell = 24, seen = new Set();
+    let visibleLength = 0;
+    const screenX = x => (((x - origin.x + 384) % 256) - 128) * scale + width / 2;
+    const screenY = y => (y - origin.y) * scale + height / 2;
+    for (const ride of worldRides) for (let i = 1; i < ride.length; i++) {
+        const a = ride[i - 1], b = ride[i];
+        const x = screenX(a.x), y = screenY(a.y), endX = screenX(b.x), endY = screenY(b.y);
+        if (Math.max(x, endX) <= 0 || Math.min(x, endX) >= width ||
+            Math.max(y, endY) <= 0 || Math.min(y, endY) >= height) continue;
+        const dx = endX - x, dy = endY - y, length = Math.hypot(dx, dy);
+        if (Math.abs(dx) > 128 * scale) continue;
+        if (!length) continue;
+        const fx = dx === 0 ? 0 : Math.min(-x / dx, (width - x) / dx);
+        const tx = dx === 0 ? 1 : Math.max(-x / dx, (width - x) / dx);
+        const fy = dy === 0 ? 0 : Math.min(-y / dy, (height - y) / dy);
+        const ty = dy === 0 ? 1 : Math.max(-y / dy, (height - y) / dy);
+        const start = Math.max(0, fx, fy), end = Math.min(1, tx, ty);
+        if (start >= end) continue;
+        const clipped = length * (end - start);
+        const count = Math.ceil(clipped / (cell * 0.5));
+        for (let part = 0; part < count; part++) {
+            const t = start + (end - start) * (part + 0.5) / count;
+            const px = x + dx * t, py = y + dy * t;
+            seen.add(Math.floor(px / cell) + ':' + Math.floor(py / cell));
+            visibleLength += clipped / count;
+        }
+    }
+    const crowding = visibleLength / (seen.size * cell);
+    const next = seen.size ? Math.min(4, Math.max(1.6, 4 * 1.55 / crowding)) : 4;
+    if (Math.abs(routeWidth - next) < 0.05) return;
+    routeWidth = next;
+    lines.forEach(({path, casing}) => path.setOptions({strokeWeight: casing ? routeWidth * 1.75 : routeWidth}));
+}
 function drawRide(ride) {
-    function line(points, color, width, clickable) {
+    function line(points, color, clickable) {
         const path = new google.maps.Polyline({map, path:points.map(coords), strokeColor:color,
-            strokeWeight:width, strokeOpacity:1, clickable,
+            strokeWeight: clickable ? routeWidth : routeWidth * 1.75, strokeOpacity:1, clickable,
             zIndex: !clickable ? 1 : (mode === 3 && color === '#aab8ca' ? 2 : 3)});
         if (clickable) path.addListener('click', e => showSample(mode === 3 && points.length > 1 ? points.slice(1) : ride, e.latLng));
-        lines.push(path);
+        lines.push({path, casing: !clickable});
     }
-    line(ride, '#131820', 8, false);
+    line(ride, '#131820', false);
     let start = 0;
     for (let end = 2; end <= ride.length; end++) {
         if (end < ride.length && colour(ride[end]) === colour(ride[start+1])) continue;
-        line(ride.slice(start,end), colour(ride[start+1]), 4, true);
+        line(ride.slice(start,end), colour(ride[start+1]), true);
         start = end-1;
     }
 }
@@ -69,18 +114,17 @@ function dot(at, color, title, radius, action) {
 function drawPins() {
     pins.forEach(p => p.setMap(null));
     pins = [];
+    if (mode === 3) return;
     for (const ride of rides) {
         dot(coords(ride[0]), '#43d998', 'Start', 5, () => show(coords(ride[0]), 'Ride start'));
         const end = ride[ride.length - 1];
         dot(coords(end), '#ffffff', 'Finish', 5, () => show(coords(end), 'Ride finish'));
     }
-    for (const stop of stops) dot(coords(stop), '#ffc45b', 'Stop', 5, () => show(coords(stop), 'Recorded stop'));
-
 }
 window.setRideMode = function(value) {
     mode = value;
     if (!map) return;
-    lines.forEach(line => line.setMap(null));
+    lines.forEach(({path}) => path.setMap(null));
     lines = [];
     info.close();
     for (const ride of rides) drawRide(ride);
@@ -96,7 +140,11 @@ window.initRide = function() {
     for (const ride of rides) for (const p of ride) bounds.extend(coords(p));
     map.fitBounds(bounds, 24);
     map.addListener('idle', function() {
-        if (map.getZoom() > 19) map.setZoom(19);
+        if (map.getZoom() > 19) {
+            map.setZoom(19);
+        } else {
+            adjustStroke();
+        }
     });
     status.style.display = 'none';
     window.setRideMode(mode);
