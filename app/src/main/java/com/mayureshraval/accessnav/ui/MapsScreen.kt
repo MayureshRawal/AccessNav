@@ -3,6 +3,7 @@ package com.mayureshraval.accessnav.ui
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
+import com.mayureshraval.accessnav.nav.ArrivalCheck
 import com.mayureshraval.accessnav.nav.HelpPlace
 import android.content.Context
 import android.content.pm.PackageManager
@@ -26,6 +27,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.Editable
 import android.text.TextUtils
 import android.text.TextWatcher
@@ -249,7 +251,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var currentStepIdx = 0
     private var lastGuidance: RouteNavigator.GuidanceState? = null
     private var lastRerouteAtMs = 0L
-    private var parkedNearDestSinceMs = 0L
+    private val arrivalCheck = ArrivalCheck()
+    private var trackedArrivalDestination: GeoPoint? = null
+    private var arrivalDialog: AlertDialog? = null
     private var lastNavHeartbeatMs = 0L
 
     private var followScooter = true
@@ -293,6 +297,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<SearchSuggestion>>?): Boolean = size > 36
     }
     private val uiHandler = Handler(Looper.getMainLooper())
+    private val arrivalPoll = object : Runnable {
+        override fun run() {
+            if (!navActive || !screenVisible) return
+            val dest = destPos
+            if (dest != null) checkPossibleArrival(dest, destLabel ?: "Destination")
+            if (navActive && screenVisible) uiHandler.postDelayed(this, 2_000L)
+        }
+    }
     private var suggestRunnable: Runnable? = null
     private var minSuggestRunnable: Runnable? = null
 
@@ -1777,6 +1789,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             syncWithExternalNav(ext, fromShow = true)
         }
         refreshMinimal()
+        startArrivalPoll()
         if (mode == Mode.API_3D) {
             if (!hasApiKey) {
                 switchToMinimal()
@@ -1796,6 +1809,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     override fun onHide() {
         screenVisible = false
+        stopArrivalPoll()
         calDialog?.dismiss()
         NavRepository.setAppForeground(false)
         NavRepository.removeListener(navListener)
@@ -1813,6 +1827,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     fun onDestroyMap() {
+        stopArrivalPoll()
         cancelGmapsDestPrompt()
         suggestRunnable?.let { uiHandler.removeCallbacks(it) }
         minSuggestRunnable?.let { uiHandler.removeCallbacks(it) }
@@ -3009,12 +3024,26 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val isGps = loc.provider == LocationManager.GPS_PROVIDER ||
             (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && loc.provider == LocationManager.FUSED_PROVIDER)
         val acc = if (loc.hasAccuracy()) loc.accuracy else 999f
+        val rawPt = GeoPoint(loc.latitude, loc.longitude)
+        if (navActive) destPos?.let { dest ->
+            trackArrivalDestination(dest)
+            val at = loc.elapsedRealtimeNanos / 1_000_000L
+            if (SystemClock.elapsedRealtime() - at in 0L..8_000L) {
+                val speed = if (isGps && acc <= 35f && loc.hasSpeed() &&
+                    (!loc.hasSpeedAccuracy() || loc.speedAccuracyMetersPerSecond <= 2f)
+                ) (loc.speed * 3.6).takeIf { it.isFinite() && it >= 0.0 } else null
+                arrivalCheck.observe(ArrivalCheck.Fix(
+                    at, rawPt.toNav(), distanceMeters(rawPt, dest), acc, speed,
+                    loc.altitude.takeIf { isGps && loc.hasAltitude() && it.isFinite() },
+                    loc.verticalAccuracyMeters.takeIf { isGps && loc.hasVerticalAccuracy() },
+                ))
+            }
+        }
         // Reject choppy cell/Wi-Fi triangulation jumps whenever we have a recent GPS lock or poor accuracy.
         if (!isGps && (nowMs - lastGoodGpsAtMs < 10_000L || acc > 45f)) return
         if (acc > 65f && rawGpsPos != null) return
         if (isGps && acc <= 35f) lastGoodGpsAtMs = nowMs
 
-        val rawPt = GeoPoint(loc.latitude, loc.longitude)
         rawGpsPos = rawPt
         val spd = if (loc.hasSpeed()) (loc.speed * 3.6f).toInt() else 0
         currentSpeedKmh = spd
@@ -3621,6 +3650,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun yieldInAppToExternalNav(snap: NavSnapshot?) {
         if (!navActive && snap == null) return
+        resetArrivalCheck()
         navActive = false
         lastGuidance = null
         voice.reset()
@@ -4805,6 +4835,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         } else {
             startLocationUpdates()
         }
+        resetArrivalCheck()
         navActive = true
         externalNavSnap = null
         followScooter = true
@@ -4812,6 +4843,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         voice.mode = prefs.voiceMode
         voice.initIfNeeded()
         flyoverNotices.reset()
+        startArrivalPoll()
         updateInAppGuidance(announceStart = announce)
         saveActiveNavState()
     }
@@ -5403,6 +5435,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         if (!keepNavState) {
             if (navActive) {
+                resetArrivalCheck()
                 navActive = false
                 NavRepository.clearInApp()
             }
@@ -5545,6 +5578,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         hideSuggestions()
         hideKeyboard()
         exitPinDropMode()
+        resetArrivalCheck()
         navActive = true
         externalNavSnap = null
         sheetExpanded = false
@@ -5563,6 +5597,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         voice.initIfNeeded()
         jsEval("setNavCameraMode(true);")
         flyoverNotices.reset()
+        startArrivalPoll()
         updateInAppGuidance(announceStart = true)
         saveActiveNavState()
         updateScooterOnMap(animate = true)
@@ -5575,6 +5610,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun stopInAppNavigation(clearRouteToo: Boolean) {
         rerouteGen++
         rerouteInFlight = false
+        resetArrivalCheck()
         navActive = false
         lastGuidance = null
         sheetExpanded = false
@@ -5591,6 +5627,93 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         updateControlPills()
         refresh3dHud()
         host.toast("Navigation ended")
+    }
+
+    private fun startArrivalPoll() {
+        uiHandler.removeCallbacks(arrivalPoll)
+        if (navActive && screenVisible) uiHandler.postDelayed(arrivalPoll, 2_000L)
+    }
+
+    private fun stopArrivalPoll() {
+        uiHandler.removeCallbacks(arrivalPoll)
+        arrivalDialog?.dismiss()
+        arrivalDialog = null
+    }
+
+    private fun resetArrivalCheck() {
+        stopArrivalPoll()
+        trackedArrivalDestination = null
+        arrivalCheck.reset()
+    }
+
+    private fun trackArrivalDestination(dest: GeoPoint) {
+        if (trackedArrivalDestination == dest) return
+        arrivalDialog?.dismiss()
+        trackedArrivalDestination = dest
+        arrivalCheck.reset()
+    }
+
+    /** Returns true while the rider is confirming arrival or the app is waiting briefly for GPS. */
+    private fun checkPossibleArrival(dest: GeoPoint, label: String): Boolean {
+        trackArrivalDestination(dest)
+        val now = SystemClock.elapsedRealtime()
+        val dashSpeed = DashService.liveBike?.speedKmh?.takeIf {
+            System.currentTimeMillis() - prefs.lastBikeAt in 0L..9_000L
+        }
+        val hint = arrivalCheck.evaluate(now, dashSpeed)
+        if (hint != ArrivalCheck.Hint.ASK) {
+            arrivalDialog?.dismiss()
+            return hint == ArrivalCheck.Hint.HOLD_GUIDANCE
+        }
+        if (screenVisible && !host.isFinishing && !host.isDestroyed && arrivalDialog?.isShowing != true) {
+            val dialog = AlertDialog.Builder(host, host.dialogTheme)
+                .setTitle("Have you arrived?")
+                .setMessage("You were near $label. Confirm if you’ve parked or reached your destination.")
+                .setPositiveButton("Yes, end navigation") { _, _ ->
+                    if (navActive && destPos == dest) finishInAppArrival(dest, label)
+                }
+                .setNegativeButton("Keep navigating") { _, _ ->
+                    arrivalCheck.keepNavigating(SystemClock.elapsedRealtime())
+                    uiHandler.post { if (navActive && destPos == dest) updateInAppGuidance() }
+                }
+                .setOnCancelListener { arrivalCheck.keepNavigating(SystemClock.elapsedRealtime()) }
+                .create()
+            arrivalDialog = dialog
+            dialog.setOnDismissListener { if (arrivalDialog === dialog) arrivalDialog = null }
+            dialog.show()
+        }
+        return true
+    }
+
+    private fun finishInAppArrival(dest: GeoPoint, label: String) {
+        resetArrivalCheck()
+        rerouteGen++
+        rerouteInFlight = false
+        navActive = false
+        sheetExpanded = false
+        routeDistanceM = 0
+        routeDurationSec = 0
+        routeStatusNote = "Arrived at $label"
+        prefs.activeNavJson = ""
+        Parking.recordArrival(host, dest.latitude, dest.longitude, label)
+        applyVoiceSettings()
+        val arrived = RouteNavigator.GuidanceState(
+            stepIndex = currentStepIdx, icon = ClusterIcon.DESTINATION, metersToTurn = 0.0,
+            instruction = "Arrived at $label", nextInstruction = null, nextIcon = null,
+            remainingMeters = 0.0, remainingSeconds = 0, offRoute = false, arrived = true,
+        )
+        lastGuidance = arrived
+        voice.onGuidanceUpdate(arrived, label)
+        NavRepository.update(NavSnapshot(
+            icon = ClusterIcon.DESTINATION, iconSource = NavSnapshot.SOURCE_INAPP,
+            metersToTurn = 0.0, instruction = arrived.instruction, remainingMeters = 0.0,
+            eta = LocalTime.now(), destinationHint = label, remainingSeconds = 0,
+        ))
+        NavRepository.scheduleInAppEnd(6_000L)
+        host.toast("Arrived at $label")
+        jsEval("setNavCameraMode(false);")
+        refreshMinimal()
+        refresh3dHud()
     }
 
     private fun updateInAppGuidance(announceStart: Boolean = false) {
@@ -5616,6 +5739,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             bearingDeg = currentGpsBearing,
             speedKmh = currentSpeedKmh,
         )
+        if (dest != null) {
+            trackArrivalDestination(dest)
+            if (guidance.arrived && arrivalDialog?.isShowing != true &&
+                arrivalCheck.hasFreshDestinationFix(SystemClock.elapsedRealtime())
+            ) {
+                finishInAppArrival(dest, label)
+                return
+            }
+            if (checkPossibleArrival(dest, label) || guidance.arrived) return
+        }
         currentStepIdx = guidance.stepIndex
         lastGuidance = guidance
         routeDistanceM = guidance.remainingMeters.toInt()
@@ -5655,38 +5788,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         )
 
         val nowMs = System.currentTimeMillis()
-        // Car parks: the drop-off spot is often well over 30 m from the pin, and GPS drifts
-        // indoors, so the rider can sit "off route" next to the destination for ever. Treat a
-        // rider who has stopped near the destination (on the last leg, or off route) as arrived,
-        // instead of looping through reroutes.
-        var arrivedParked = false
-        if (dest != null && !guidance.arrived) {
-            val toDest = distanceMeters(rawPos, dest)
-            val onLastLeg = guidance.stepIndex >= routeSteps.lastIndex
-            val nearEnough = (onLastLeg && toDest <= 100.0) || (guidance.offRoute && toDest <= 150.0)
-            if (nearEnough && currentSpeedKmh <= 5) {
-                if (parkedNearDestSinceMs == 0L) parkedNearDestSinceMs = nowMs
-                arrivedParked = nowMs - parkedNearDestSinceMs >= 20_000L
-            } else {
-                parkedNearDestSinceMs = 0L
-            }
-        }
-        if (guidance.arrived || arrivedParked) {
-            parkedNearDestSinceMs = 0L
-            // A confirmed destination arrival is the best available parking landmark. Save it
-            // immediately so the parked card says the actual building, not only the locality.
-            dest?.let { Parking.recordArrival(host, it.latitude, it.longitude, label) }
-            routeStatusNote = "Arrived at $label"
-            host.toast("Arrived at $label")
-            navActive = false
-            sheetExpanded = false
-            prefs.activeNavJson = ""
-            NavRepository.scheduleInAppEnd(6_000L)
-            jsEval("setNavCameraMode(false);")
-            refresh3dHud()
-            return
-        }
-
         if (guidance.offRoute && dest != null) {
             // Instant 0-ms switch if the rider actually turned onto one of our already-loaded alternate routes!
             val rawNavPt = rawPos.toNav()
@@ -6542,6 +6643,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun clearRoute() {
+        resetArrivalCheck()
         hideBikeBanner()
         searchGen++
         rerouteGen++
