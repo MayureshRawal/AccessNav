@@ -8095,9 +8095,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     // Google Maps markers remain attached while the camera zooms/pans.
                     // Recreating them on every camera/tiles event caused visible blinking.
                     // Ignore the browser's early context-menu gesture; pin placement requires a deliberate 5-second hold.
-                    if (typeof installFlyoverDeck === 'function') {
-                      try { flyoverDeck = installFlyoverDeck(map); } catch (_) {}
-                    }
                     map.addListener('idle', drawPracticeTicks);
                     map.addListener('click', (e) => {
                       if (practiceEnabled) return;
