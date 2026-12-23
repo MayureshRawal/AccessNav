@@ -516,6 +516,24 @@
       return { minLat: minLat, maxLat: maxLat, minLng: minLng, maxLng: maxLng };
     }
 
+    function ensurePrepared(br) {
+      if (br.path && br.cum) return br;
+      const rawShape = br.shape || classifyShape(br.rawPts);
+      const prepped = br.skipStitch
+        ? (rawShape === 'straight' ? br.rawPts : smoothLatLng(br.rawPts, rawShape === 'roundabout' ? 1 : 2))
+        : (rawShape === 'straight' ? simplifyPath(br.rawPts, 3.0) : smoothLatLng(br.rawPts, rawShape === 'roundabout' ? 1 : 2));
+      const stepM = rawShape === 'straight' ? 18 : 10;
+      const path = densifyLatLng(prepped, stepM);
+      const cum = computeCumDist(path);
+      br.path = path;
+      br.cum = cum;
+      br.totalLength = cum[cum.length - 1] || 0;
+      br.shape = rawShape;
+      br.connectedStart = br.connectedStart || rawShape === 'roundabout';
+      br.connectedEnd = br.connectedEnd || rawShape === 'roundabout';
+      return br;
+    }
+
     function buildBridgeList(rawItems, skipStitch) {
       const items = skipStitch
         ? (rawItems || []).map(function (it) {
@@ -534,29 +552,20 @@
       return items
         .map(function (item) {
           if (!item.pts || item.pts.length < 2) return null;
-          const rawShape = item.shape || classifyShape(item.pts);
-          // Straight flyovers stay crisp without micro-jitter; curves get smooth sampling.
-          const prepped = skipStitch
-            ? (rawShape === 'straight' ? item.pts : smoothLatLng(item.pts, rawShape === 'roundabout' ? 1 : 2))
-            : (rawShape === 'straight' ? simplifyPath(item.pts, 3.0) : smoothLatLng(item.pts, rawShape === 'roundabout' ? 1 : 2));
-          const stepM = rawShape === 'straight' ? 18 : 10;
-          const path = densifyLatLng(prepped, stepM);
-          const cum = computeCumDist(path);
-          const totalLength = cum[cum.length - 1] || 0;
-          const minLen = item.onRoute ? 20 : 28;
-          if (totalLength < minLen) return null;
           return {
-            path: path,
-            cum: cum,
-            totalLength: totalLength,
-            bounds: computeBounds(path),
+            rawPts: item.pts,
+            path: null,
+            cum: null,
+            totalLength: 0,
+            bounds: computeBounds(item.pts),
             name: item.name,
             oneWay: item.oneWay,
             lanes: item.lanes,
             onRoute: item.onRoute,
-            shape: rawShape,
-            connectedStart: item.connectedStart || rawShape === 'roundabout',
-            connectedEnd: item.connectedEnd || rawShape === 'roundabout',
+            shape: item.shape,
+            skipStitch: !!skipStitch,
+            connectedStart: !!item.connectedStart,
+            connectedEnd: !!item.connectedEnd,
           };
         })
         .filter(Boolean);
@@ -712,11 +721,13 @@
     }
 
     function drawBridge(c, bridge, projection, vw, vh, zoom, tiltDeg, usedLabels) {
+      ensurePrepared(bridge);
       const rawPts = [];
       let anyVisible = false;
       const margin = 160;
       const total = bridge.totalLength;
-      const rampLen = 48;
+      if (total < (bridge.onRoute ? 20 : 28)) return null;
+      const rampLen = 78;
 
       for (let i = 0; i < bridge.path.length; i++) {
         const pt = bridge.path[i];
@@ -748,20 +759,49 @@
       const geom = buildDeckGeometry(rawPts, realHalfW, liftPx, deckThickPx, shadowDx, shadowDy);
       if (!geom) return null;
 
-      // 1. Soft cast shadow on ground under the elevated viaduct (shows gap below road)
+      // 1. Soft cast shadow on ground under the elevated viaduct (shows open gap below road)
       c.save();
-      c.fillStyle = 'rgba(2, 6, 23, 0.34)';
+      c.fillStyle = 'rgba(2, 6, 23, 0.36)';
       traceRibbon(c, geom.leftShadow, geom.rightShadow);
       c.fill();
       c.restore();
 
+      // 1b. Ground touchdown asphalt apron at unconnected entry/exit ramp ends
+      const drawApron = function (idx, dirSign) {
+        const p = rawPts[idx];
+        const nextIdx = Math.max(0, Math.min(rawPts.length - 1, idx + dirSign));
+        const q = rawPts[nextIdx];
+        if (!p || !q) return;
+        const tx = q.x - p.x;
+        const ty = q.y - p.y;
+        const tLen = Math.hypot(tx, ty) || 1;
+        const ux = (tx / tLen) * Math.min(20, realHalfW * 1.9);
+        const uy = (ty / tLen) * Math.min(20, realHalfW * 1.9);
+        const norm = geom.normals[idx];
+        const w = realHalfW * 0.98;
+        c.save();
+        c.fillStyle = 'rgba(47, 59, 76, 0.78)';
+        traceQuad(
+          c,
+          { x: p.x + norm.x * w, y: p.y + norm.y * w },
+          { x: p.x - norm.x * w, y: p.y - norm.y * w },
+          { x: p.x - ux - norm.x * w * 0.85, y: p.y - uy - norm.y * w * 0.85 },
+          { x: p.x - ux + norm.x * w * 0.85, y: p.y - uy + norm.y * w * 0.85 }
+        );
+        c.fill();
+        c.restore();
+      };
+      if (!bridge.connectedStart) drawApron(0, 1);
+      if (!bridge.connectedEnd) drawApron(rawPts.length - 1, -1);
+
       // 2. Open-air concrete support piers / pillars rising from ground to deck soffit
+      //    (placed along the raised middle span where h >= 0.56; sloped ends use retaining walls)
       const pierIndices = computePierIndices(bridge.cum, total, 44, rampLen, bridge.connectedStart, bridge.connectedEnd);
       const pierHalfW = Math.max(2.6, Math.min(5.2, realHalfW * (isOneWay ? 0.28 : 0.2)));
       for (let k = 0; k < pierIndices.length; k++) {
         const idx = pierIndices[k];
         const p = rawPts[idx];
-        if (!p || p.h < 0.28) continue;
+        if (!p || p.h < 0.56) continue;
         const norm = geom.normals[idx];
         const lift = liftPx * p.h;
         const deckThick = deckThickPx * Math.min(1, p.h * 1.6);
@@ -789,7 +829,34 @@
         c.fill();
       }
 
-      // 3. Thin concrete deck slab fascia (leaves underside open so pillars stay visible!)
+      // 2b. Solid tapered concrete retaining walls (abutments) on sloped entry/exit ramps ONLY
+      for (let i = 0; i < rawPts.length - 1; i++) {
+        const hMid = (rawPts[i].h + rawPts[i + 1].h) * 0.5;
+        if (hMid <= 0.02 || hMid >= 0.72) continue;
+        const dStart = bridge.cum[i];
+        const dEnd = total - bridge.cum[i + 1];
+        const inStartRamp = !bridge.connectedStart && dStart <= rampLen;
+        const inEndRamp = !bridge.connectedEnd && dEnd <= rampLen;
+        if (!inStartRamp && !inEndRamp) continue;
+
+        c.fillStyle = '#475569';
+        traceQuad(c, geom.leftTop[i], geom.leftTop[i + 1], geom.leftBot[i + 1], geom.leftBot[i]);
+        c.fill();
+        c.fillStyle = '#94A3B8';
+        traceQuad(c, geom.rightTop[i], geom.rightTop[i + 1], geom.rightBot[i + 1], geom.rightBot[i]);
+        c.fill();
+        // Vertical concrete expansion joint rib every step along the ramp retaining wall
+        c.strokeStyle = 'rgba(15, 23, 42, 0.35)';
+        c.lineWidth = 0.85;
+        c.beginPath();
+        c.moveTo(geom.leftTop[i].x, geom.leftTop[i].y);
+        c.lineTo(geom.leftBot[i].x, geom.leftBot[i].y);
+        c.moveTo(geom.rightTop[i].x, geom.rightTop[i].y);
+        c.lineTo(geom.rightBot[i].x, geom.rightBot[i].y);
+        c.stroke();
+      }
+
+      // 3. Thin concrete deck slab fascia (leaves middle underside open so pillars stay visible!)
       for (let i = 0; i < rawPts.length - 1; i++) {
         if ((rawPts[i].h + rawPts[i + 1].h) * 0.5 <= 0.03) continue;
         c.fillStyle = '#475569';
@@ -798,8 +865,8 @@
         c.fillStyle = '#94A3B8';
         traceQuad(c, geom.rightTop[i], geom.rightTop[i + 1], geom.rightFascia[i + 1], geom.rightFascia[i]);
         c.fill();
-        c.strokeStyle = 'rgba(15, 23, 42, 0.68)';
-        c.lineWidth = 1.0;
+        c.strokeStyle = 'rgba(15, 23, 42, 0.72)';
+        c.lineWidth = 1.1;
         c.beginPath();
         c.moveTo(geom.leftFascia[i].x, geom.leftFascia[i].y);
         c.lineTo(geom.leftFascia[i + 1].x, geom.leftFascia[i + 1].y);
@@ -878,11 +945,12 @@
       let bestLift = 0;
       const latScale = 111320;
       const lonScale = 111320 * Math.cos((riderLat * Math.PI) / 180);
-      const rampLen = 48;
+      const rampLen = 78;
 
       for (let b = 0; b < bridges.length; b++) {
         const bridge = bridges[b];
         if (!bridge.onRoute) continue;
+        ensurePrepared(bridge);
         const maxDistM = bridge.oneWay ? 9.5 : 13.5;
         const isOneWay = !!bridge.oneWay;
         const tiltBoost = 0.78 + 0.42 * Math.min(1, tiltDeg / 45);
@@ -961,16 +1029,18 @@
       const pts = [];
       let anyVisible = false;
       const margin = 40;
-      const step = bridge.path.length > 16 ? Math.ceil(bridge.path.length / 16) : 1;
-      for (let i = 0; i < bridge.path.length; i += step) {
-        const pt = bridge.path[i];
+      const src = bridge.rawPts || bridge.path;
+      if (!src || src.length < 2) return null;
+      const step = src.length > 16 ? Math.ceil(src.length / 16) : 1;
+      for (let i = 0; i < src.length; i += step) {
+        const pt = src[i];
         const cp = projection.fromLatLngToContainerPixel(new google.maps.LatLng(pt.lat, pt.lng));
         if (!cp || !Number.isFinite(cp.x) || !Number.isFinite(cp.y)) continue;
         if (cp.x >= -margin && cp.x <= vw + margin && cp.y >= -margin && cp.y <= vh + margin) anyVisible = true;
         pts.push(cp);
       }
-      if (bridge.path.length > 1 && (bridge.path.length - 1) % step !== 0) {
-        const last = bridge.path[bridge.path.length - 1];
+      if (src.length > 1 && (src.length - 1) % step !== 0) {
+        const last = src[src.length - 1];
         const cp = projection.fromLatLngToContainerPixel(new google.maps.LatLng(last.lat, last.lng));
         if (cp && Number.isFinite(cp.x) && Number.isFinite(cp.y)) {
           if (cp.x >= -margin && cp.x <= vw + margin && cp.y >= -margin && cp.y <= vh + margin) anyVisible = true;

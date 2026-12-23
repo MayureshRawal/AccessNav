@@ -278,6 +278,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var bundledPackDecks: List<RoadLevelOverlay.BridgeDeck> = emptyList()
     private var bundledPackLoaded = false
     private var bundledPackLoading = false
+    private var bundledPackPushedToJs = false
     private var layerPopupOpen = false
     private var northUpLocked = false
     private var mapHeadingDeg = 0f
@@ -2279,6 +2280,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 }
                 drawHelpPins(fit = fitHelpPinsWhenReady && practiceRide == null)
                 fitHelpPinsWhenReady = false
+                bundledPackPushedToJs = false
+                loadBundledFlyoverPackAsync(silent = true)
             }
         }
 
@@ -2744,6 +2747,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             if (deck.connectedEnd) obj.put("ce", 1)
             bridgesJson.put(obj)
         }
+        if (useBundled) bundledPackPushedToJs = true
         jsEval("setRoadLevels($json); if (window.setFlyover3dEnabled) window.setFlyover3dEnabled($flyover3dOn); if (window.setNearbyFlyovers) window.setNearbyFlyovers($bridgesJson, $useBundled);")
     }
 
@@ -2847,14 +2851,17 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         return distKm <= 155.0
     }
 
-    private fun loadBundledFlyoverPackAsync(onLoaded: (() -> Unit)? = null) {
+    private fun loadBundledFlyoverPackAsync(silent: Boolean = false, onLoaded: (() -> Unit)? = null) {
         if (bundledPackLoaded) {
+            if (!bundledPackPushedToJs && bundledPackDecks.isNotEmpty() && mapReady) {
+                pushRoadLevels()
+            }
             onLoaded?.invoke()
             return
         }
         if (bundledPackLoading) return
         bundledPackLoading = true
-        setFlyoverLoader(true, "Loading 150 km pack…")
+        if (!silent) setFlyoverLoader(true, "Loading 150 km pack…")
         Thread {
             val loaded = runCatching {
                 host.assets.open("flyovers_mumbai_150km.json.gz").use { raw ->
@@ -2896,10 +2903,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 bundledPackLoading = false
                 bundledPackLoaded = true
                 bundledPackDecks = loaded
-                setFlyoverLoader(false)
+                if (!silent) setFlyoverLoader(false)
                 AppLog.d("Flyover3D", "bundled pack loaded: ${loaded.size} flyovers (150 km Mumbai)")
-                if (flyover3dOn && loaded.isNotEmpty()) {
+                if (mapReady && loaded.isNotEmpty() && !bundledPackPushedToJs) {
                     pushRoadLevels()
+                    bundledPackPushedToJs = true
                 }
                 onLoaded?.invoke()
             }
@@ -2916,22 +2924,24 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (!flyover3dOn) {
             flyover3dGen++
             setFlyoverLoader(false)
-            // Keep all built flyovers saved in memory for instant restore when toggled back ON.
             jsEval("if (window.setFlyover3dEnabled) window.setFlyover3dEnabled(false);")
-            host.toast("3D flyover hidden (saved in memory)")
+            return
+        }
+        // Instant 0ms flip when the 150 km pack is already preloaded in JS memory.
+        if (bundledPackPushedToJs && bundledPackDecks.isNotEmpty()) {
+            setFlyoverLoader(false)
+            jsEval("if (window.setFlyover3dEnabled) window.setFlyover3dEnabled(true);")
             return
         }
         jsEval("if (window.setFlyover3dEnabled) window.setFlyover3dEnabled(true);")
         if (bundledPackLoaded && bundledPackDecks.isNotEmpty()) {
             pushRoadLevels()
-            host.toast("3D flyover ON: ${bundledPackDecks.size} pre-built flyovers ready (150 km Mumbai)")
+            bundledPackPushedToJs = true
             return
         }
         loadFlyoverCacheIfNeeded()
-        loadBundledFlyoverPackAsync {
-            if (flyover3dOn && bundledPackDecks.isNotEmpty()) {
-                host.toast("3D flyover ON: ${bundledPackDecks.size} pre-built flyovers ready (150 km Mumbai)")
-            } else if (flyover3dOn) {
+        loadBundledFlyoverPackAsync(silent = false) {
+            if (flyover3dOn && bundledPackDecks.isEmpty()) {
                 jsEval("if (window.requestFlyoverViewport) window.requestFlyoverViewport(true);")
             }
         }
