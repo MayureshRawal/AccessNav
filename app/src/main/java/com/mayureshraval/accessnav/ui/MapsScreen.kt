@@ -7930,13 +7930,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun buildVectorMapHtml(apiKey: String, lat: Double, lng: Double, scheme: String): String {
         val safeKey = JSONObject.quote(apiKey).trim('"')
         val deckScript = runCatching { host.assets.open("flyover_deck.js").bufferedReader().use { it.readText() } }.getOrDefault("")
+        val gesturesScript = runCatching { host.assets.open("map_gestures.js").bufferedReader().use { it.readText() } }.getOrDefault("")
         return """
             <!doctype html>
             <html>
             <head>
               <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
               <style>
-                html, body, #map { margin:0; padding:0; width:100%; height:100%; background:#121622; overflow:hidden; }
+                html, body, #map { margin:0; padding:0; width:100%; height:100%; background:#121622; overflow:hidden; touch-action:none; }
                 .practice-tick-label { text-shadow: 0 1px 3px #000, 0 0 4px #000; }
               </style>
             </head>
@@ -7944,6 +7945,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
               <div id="map"></div>
               <script>
                 $deckScript
+                $gesturesScript
                 let flyoverDeck = null;
                 let map, scooterMarker, destMarker, inspectMarker, outerLine, innerLine, completedCasing, completedCore, trafficLayer;
                 let PlaceApi = null;
@@ -7960,6 +7962,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 let pressTimer = null;
                 let currentTravelMode = ${prefs.travelMode};
                 let lastRelDeg = 0;
+                let camAnimToken = 0;
+                let isSettingCamera = false;
                 let lastRoute = null;
                 let lastSpans = [];
                 let lastAlts = [];
@@ -8109,11 +8113,20 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       AccessBridge.onCameraHeading(h);
                       // In a test ride the camera follows the biker, but a rider who twists the
                       // map keeps their own heading until "Face ahead" is tapped.
-                      if (practiceEnabled && !scooterAnim &&
-                          Math.abs(((h - curCamHead + 540) % 360) - 180) > 3) {
+                      if (practiceEnabled && !isSettingCamera &&
+                          Math.abs(((h - curCamHead + 540) % 360) - 180) > 1.5) {
+                        camAnimToken++;
                         practiceManualHeading = h;
                         curCamHead = h;
+                        refreshRiderIcon();
                       }
+                    });
+                    map.addListener('renderingtype_changed', () => {
+                      try {
+                        if (AccessBridge && AccessBridge.onDeckStatus && map.getRenderingType) {
+                          AccessBridge.onDeckStatus('map renderingType=' + map.getRenderingType());
+                        }
+                      } catch (_) {}
                     });
                     // Google Maps markers remain attached while the camera zooms/pans.
                     // Recreating them on every camera/tiles event caused visible blinking.
@@ -8137,9 +8150,31 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     });
 
                     const mapDiv = document.getElementById('map');
+                    if (typeof installTwoFingerRotate === 'function') {
+                      try {
+                        installTwoFingerRotate(mapDiv, map, {
+                          onTwoFinger: () => clearTimeout(pressTimer),
+                          onRotateStart: () => {
+                            camAnimToken++;
+                            clearTimeout(pressTimer);
+                            if (!practiceEnabled) AccessBridge.onUserPan();
+                          },
+                          onHeading: (h) => {
+                            curCamHead = h;
+                            if (practiceEnabled) practiceManualHeading = h;
+                            refreshRiderIcon();
+                            AccessBridge.onCameraHeading(h);
+                          }
+                        });
+                      } catch (_) {}
+                    }
                     let lastLatLng = null;
                     let downX = 0, downY = 0;
                     mapDiv.addEventListener('touchstart', (te) => {
+                      if (te.touches && te.touches.length >= 2) {
+                        clearTimeout(pressTimer);
+                        return;
+                      }
                       if (te.touches && te.touches[0]) {
                         downX = te.touches[0].clientX;
                         downY = te.touches[0].clientY;
@@ -8791,6 +8826,28 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   return ((a + d * t) + 360) % 360;
                 }
 
+                function refreshRiderIcon(force) {
+                  if (!scooterMarker) return;
+                  const relDeg = (curMarkerHead - curCamHead + 360) % 360;
+                  if (force || Math.abs(relDeg - lastRelDeg) >= 1.5) {
+                    lastRelDeg = relDeg;
+                    scooterMarker.setIcon({
+                      url: riderSvg(relDeg, currentTravelMode),
+                      scaledSize: new google.maps.Size(58, 58),
+                      anchor: new google.maps.Point(29, 29)
+                    });
+                  }
+                }
+
+                function moveCameraProgrammatic(cam) {
+                  isSettingCamera = true;
+                  try {
+                    map.moveCamera(cam);
+                  } finally {
+                    isSettingCamera = false;
+                  }
+                }
+
                 window.updateScooter = function(lat, lng, heading, recenter, tiltDeg, navMode, northUp, offsetFraction) {
                   if (!map || !scooterMarker) return;
                   const targetHeading = (practiceEnabled && recenter)
@@ -8807,6 +8864,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   const startHead = curMarkerHead, startCam = curCamHead;
                   const startMs = performance.now();
                   const durMs = 360;
+                  const myCamToken = ++camAnimToken;
                   if (scooterAnim) cancelAnimationFrame(scooterAnim);
 
                   function tick(now) {
@@ -8815,20 +8873,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     curMarkerLat = startLat + (lat - startLat) * e;
                     curMarkerLng = startLng + (lng - startLng) * e;
                     curMarkerHead = lerpAngle(startHead, targetHdg, e);
-                    curCamHead = lerpAngle(startCam, targetHeading, e);
+                    const ownsCamera = recenter && myCamToken === camAnimToken;
+                    if (ownsCamera) {
+                      curCamHead = lerpAngle(startCam, targetHeading, e);
+                    }
 
                     const pos = { lat: curMarkerLat, lng: curMarkerLng };
                     scooterMarker.setPosition(pos);
-                    const relDeg = (curMarkerHead - curCamHead + 360) % 360;
-                    if (Math.abs(relDeg - lastRelDeg) >= 1.5 || p === 1) {
-                      lastRelDeg = relDeg;
-                      scooterMarker.setIcon({
-                        url: riderSvg(relDeg, currentTravelMode),
-                        scaledSize: new google.maps.Size(58, 58),
-                        anchor: new google.maps.Point(29, 29)
-                      });
-                    }
-                    if (recenter) {
+                    refreshRiderIcon(p === 1);
+                    if (ownsCamera) {
                       const cam = { center: pos, tilt: tiltDeg < 0 ? (map.getTilt() || 0) : tiltDeg, heading: curCamHead };
                       if (practiceEnabled && practiceZoomPending) {
                         cam.zoom = 17.4;
@@ -8850,7 +8903,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                           }
                         }
                       }
-                      map.moveCamera(cam);
+                      moveCameraProgrammatic(cam);
                       if (p === 1) AccessBridge.onCameraHeading(targetHeading);
                     }
                     if (p < 1) scooterAnim = requestAnimationFrame(tick);
@@ -8861,12 +8914,18 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
                 window.setCameraHeading = function(deg) {
                   if (!map) return;
-                  map.moveCamera({ heading: deg });
-                  AccessBridge.onCameraHeading(deg);
+                  camAnimToken++;
+                  const norm = ((deg % 360) + 360) % 360;
+                  curCamHead = norm;
+                  if (practiceEnabled) practiceManualHeading = norm;
+                  moveCameraProgrammatic({ heading: norm });
+                  refreshRiderIcon(true);
+                  AccessBridge.onCameraHeading(norm);
                 };
 
                 window.focusMyLocation = function(lat, lng, bearing, tiltDeg, zoom, northUp) {
                   if (!map) return;
+                  camAnimToken++;
                   const pos = { lat: lat, lng: lng };
                   curMarkerLat = lat;
                   curMarkerLng = lng;
@@ -8876,7 +8935,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   }
                   const camHeading = northUp ? 0 : (bearing || 0);
                   curCamHead = camHeading;
-                  map.moveCamera({ center: pos, zoom: zoom || 17.5, tilt: tiltDeg || 45, heading: camHeading });
+                  moveCameraProgrammatic({ center: pos, zoom: zoom || 17.5, tilt: tiltDeg || 45, heading: camHeading });
+                  refreshRiderIcon(true);
                   AccessBridge.onCameraHeading(camHeading);
                 };
 
