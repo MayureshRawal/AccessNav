@@ -123,22 +123,8 @@
     let rafId = null;
     let pendingHeading = null;
 
-    function isRasterMap() {
-      try {
-        return !!(
-          map.getRenderingType &&
-          root.google &&
-          root.google.maps &&
-          root.google.maps.RenderingType &&
-          map.getRenderingType() === root.google.maps.RenderingType.RASTER
-        );
-      } catch (_) {
-        return false;
-      }
-    }
-
     function applyHeading(heading) {
-      if (heading === null || heading === undefined || isRasterMap()) return;
+      if (heading === null || heading === undefined) return;
       const norm = normHeading(heading);
       try {
         map.moveCamera({ heading: norm });

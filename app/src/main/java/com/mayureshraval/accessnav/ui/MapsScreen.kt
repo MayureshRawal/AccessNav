@@ -8154,10 +8154,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       try {
                         installTwoFingerRotate(mapDiv, map, {
                           onTwoFinger: () => clearTimeout(pressTimer),
-                          onRotateStart: () => {
+                          onRotateStart: (h) => {
                             camAnimToken++;
                             clearTimeout(pressTimer);
                             if (!practiceEnabled) AccessBridge.onUserPan();
+                            try {
+                              if (AccessBridge && AccessBridge.onDeckStatus) {
+                                const rt = map.getRenderingType ? map.getRenderingType() : 'unknown';
+                                AccessBridge.onDeckStatus('rotate start: type=' + rt + ' heading=' + Math.round(h || 0));
+                              }
+                            } catch (_) {}
                           },
                           onHeading: (h) => {
                             curCamHead = h;
