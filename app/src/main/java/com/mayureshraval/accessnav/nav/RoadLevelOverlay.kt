@@ -32,8 +32,10 @@ object RoadLevelOverlay {
             val corridor = simplified.joinToString(",") {
                 String.format(Locale.US, "%.6f,%.6f", it.lat, it.lng)
             }
-            // 45m corridor catches elevated flyovers running parallel beside service roads.
-            val query = "[out:json][timeout:20];(way(around:45,$corridor)[highway][bridge];" +
+            // 60m corridor catches elevated flyovers running parallel beside service roads
+            // (including those tagged by name such as "Manpada Flyover" without bridge=yes).
+            val query = "[out:json][timeout:20];(way(around:60,$corridor)[highway][bridge];" +
+                "way(around:60,$corridor)[highway][name~\"Flyover|Overpass|Viaduct\",i];" +
                 "way(around:24,$corridor)[highway][tunnel];);out tags geom;"
             val outcome = queryRoads(query)
             val elements = outcome.elements
@@ -45,9 +47,13 @@ object RoadLevelOverlay {
                 val way = elements.optJSONObject(e) ?: continue
                 val tags = way.optJSONObject("tags") ?: continue
                 val bridge = tags.optString("bridge").takeIf { it.isNotBlank() && it != "no" }
+                val name = tags.optString("name")
+                val namedFlyover = name.isNotBlank() &&
+                    Regex("""\b(?:fly[ -]?over|overpass|viaduct)\b""", RegexOption.IGNORE_CASE).containsMatchIn(name) &&
+                    !Regex("""\bservice\b""", RegexOption.IGNORE_CASE).containsMatchIn(name)
                 val tunnel = tags.optString("tunnel").takeIf { it.isNotBlank() && it != "no" }
                 val kind = when {
-                    bridge != null -> "bridge"
+                    bridge != null || namedFlyover -> "bridge"
                     tunnel != null -> "tunnel"
                     else -> continue
                 }
@@ -103,15 +109,20 @@ object RoadLevelOverlay {
     private fun queryRoads(query: String): QueryOutcome {
         val body = ("data=" + URLEncoder.encode(query, "UTF-8")).toByteArray(Charsets.UTF_8)
         val errors = ArrayList<String>()
-        for (endpoint in listOf("https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter")) {
-            val host = if (endpoint.contains("kumi")) "kumi" else "de"
+        val endpoints = listOf(
+            "coffee" to "https://overpass.private.coffee/api/interpreter",
+            "de" to "https://overpass-api.de/api/interpreter",
+            "kumi" to "https://overpass.kumi.systems/api/interpreter",
+        )
+        for ((host, endpoint) in endpoints) {
             val conn = runCatching { URL(endpoint).openConnection() as HttpURLConnection }.getOrNull() ?: continue
             try {
                 conn.requestMethod = "POST"
                 conn.connectTimeout = 4_000
-                conn.readTimeout = 22_000
+                conn.readTimeout = 20_000
                 conn.doOutput = true
                 conn.setRequestProperty("User-Agent", "MayureshAccessNav/1.0 (route road levels)")
+                conn.setRequestProperty("Accept", "application/json")
                 conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
                 conn.outputStream.use { it.write(body) }
                 val code = conn.responseCode
@@ -119,7 +130,12 @@ object RoadLevelOverlay {
                     errors += "$host:http$code"
                     continue
                 }
-                val result = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                val raw = conn.inputStream.bufferedReader().use { it.readText() }.trimStart()
+                if (!raw.startsWith("{")) {
+                    errors += "$host:nonjson(${raw.take(24).replace(Regex("\\s+"), " ")})"
+                    continue
+                }
+                val result = JSONObject(raw)
                 if (result.has("remark")) {
                     errors += "$host:remark=${result.optString("remark").take(50)}"
                     continue

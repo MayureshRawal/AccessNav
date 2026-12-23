@@ -53,4 +53,20 @@ class FlyoverApproachTest {
         assertNull(notices.take(FlyoverApproach.Hit("bridge:74", 600.0, "Elevated road"), 1690.0))
         assertNotNull(notices.take(FlyoverApproach.Hit("step:8", 950.0, "Flyover"), 1000.0))
     }
+
+    @Test fun buildsFlyoverDecksFromGoogleRouteSteps() {
+        val q = RouteNavigator.LatLngPoint(19.005, 73.0)
+        val steps = listOf(
+            RouteNavigator.RouteStep("KEEP_LEFT", "Keep left onto Manpada Flyover", 500, 30, p, q, listOf(p, q)),
+            RouteNavigator.RouteStep("STRAIGHT", "Continue under the flyover", 200, 15, p, q, listOf(p, q)),
+            RouteNavigator.RouteStep("TURN_LEFT", "Turn left onto Ghodbunder Service Road", 300, 20, p, q, listOf(p, q)),
+            RouteNavigator.RouteStep("STRAIGHT", "Take the overpass", 100, 10, p, q, emptyList()),
+        )
+        val decks = FlyoverApproach.decksFromSteps(steps)
+        assertEquals(1, decks.size)
+        assertTrue(decks[0].onRoute)
+        assertEquals(2, decks[0].points.size)
+        assertEquals(19.0, decks[0].points[0].lat, 0.0001)
+        assertEquals(19.005, decks[0].points[1].lat, 0.0001)
+    }
 }

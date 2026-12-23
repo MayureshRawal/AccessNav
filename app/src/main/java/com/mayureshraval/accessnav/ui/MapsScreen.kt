@@ -2652,8 +2652,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val json = JSONArray()
         for (span in roadLevelSpans) json.put(JSONObject()
             .put("s", span.start).put("e", span.end).put("k", span.kind).put("l", span.layer))
+        val googleDecks = FlyoverApproach.decksFromSteps(routeSteps)
+        val mergedDecks = nearbyBridgeDecks + googleDecks
+        if (googleDecks.isNotEmpty() || nearbyBridgeDecks.isNotEmpty()) {
+            AppLog.d("Flyover3D", "pushing decks: google=${googleDecks.size} overpass=${nearbyBridgeDecks.size}")
+        }
         val bridgesJson = JSONArray()
-        for (deck in nearbyBridgeDecks) {
+        for (deck in mergedDecks) {
             val pts = JSONArray()
             for (p in deck.points) pts.put(JSONObject().put("lat", p.lat).put("lng", p.lng))
             bridgesJson.put(JSONObject().put("pts", pts).put("l", deck.layer).put("onRoute", deck.onRoute))
