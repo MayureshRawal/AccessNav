@@ -1,6 +1,13 @@
 // Approximate bridge geometry for tagged route sections. Heights are illustrative.
 function installFlyoverDeck(map) {
-  if (!google.maps.WebGLOverlayView) return null;
+  // Reports each change of state to the app log (Troubleshooting) so a missing deck can be diagnosed.
+  let lastReport = '';
+  function report(message) {
+    if (message === lastReport) return;
+    lastReport = message;
+    try { if (typeof AccessBridge !== 'undefined' && AccessBridge.onDeckStatus) AccessBridge.onDeckStatus(message); } catch (_) {}
+  }
+  if (!google.maps.WebGLOverlayView) { report('unsupported: WebGLOverlayView missing'); return null; }
   const overlay = new google.maps.WebGLOverlayView();
   let context = null, program = null, matrix = null, vao = null;
   let route, levels, meshes = [];
@@ -33,18 +40,18 @@ function installFlyoverDeck(map) {
     const joints = xy.map((p, i) => {
       const a = xy[Math.max(0, i - 1)], b = xy[Math.min(xy.length - 1, i + 1)];
       const dx = b[0] - a[0], dy = b[1] - a[1], size = Math.hypot(dx, dy) || 1;
-      const height = 0.25 + Math.min(8, distances[i] * 0.09, (total - distances[i]) * 0.09);
+      const height = 0.4 + Math.min(9, distances[i] * 0.12, (total - distances[i]) * 0.12);
       return {x:p[0], y:p[1], nx:-dy / size, ny:dx / size, h:height};
     });
     const vertex = (p, offset, dz) => [p.x + p.nx * offset, p.y + p.ny * offset, p.h + dz];
     for (let i = 1; i < joints.length; i++) {
       const a = joints[i - 1], b = joints[i];
-      quad(vertex(a,-4.8,0), vertex(b,-4.8,0), vertex(b,4.8,0), vertex(a,4.8,0), deck);
+      quad(vertex(a,-6.5,0), vertex(b,-6.5,0), vertex(b,6.5,0), vertex(a,6.5,0), deck);
       for (const sign of [-1,1]) {
-        quad(vertex(a,sign*4.8,-0.2), vertex(b,sign*4.8,-0.2),
-          vertex(b,sign*4.8,-1.4), vertex(a,sign*4.8,-1.4), side);
-        quad(vertex(a,sign*4.8,0.08), vertex(b,sign*4.8,0.08),
-          vertex(b,sign*4.35,0.08), vertex(a,sign*4.35,0.08), edge);
+        quad(vertex(a,sign*6.5,-0.2), vertex(b,sign*6.5,-0.2),
+          vertex(b,sign*6.5,-3.2), vertex(a,sign*6.5,-3.2), side);
+        quad(vertex(a,sign*6.5,0.08), vertex(b,sign*6.5,0.08),
+          vertex(b,sign*5.8,0.08), vertex(a,sign*5.8,0.08), edge);
       }
     }
     return {origin, vertices:new Float32Array(data), buffer:null};
@@ -64,11 +71,11 @@ function installFlyoverDeck(map) {
   }
 
   overlay.onContextRestored = ({gl}) => {
-    if (!gl.createVertexArray) return;
+    if (!gl.createVertexArray) { report('unsupported: WebGL2 missing'); return; }
     context = gl;
     const vertex = compile(gl, gl.VERTEX_SHADER, 'attribute vec3 pos;attribute vec3 color;uniform mat4 world;varying vec3 tint;void main(){tint=color;gl_Position=world*vec4(pos,1.0);}');
     const fragment = compile(gl, gl.FRAGMENT_SHADER, 'precision mediump float;varying vec3 tint;void main(){gl_FragColor=vec4(tint,1.0);}');
-    if (!vertex || !fragment) return;
+    if (!vertex || !fragment) { report('shader compile failed'); return; }
     program = gl.createProgram();
     gl.attachShader(program, vertex);
     gl.attachShader(program, fragment);
@@ -80,8 +87,10 @@ function installFlyoverDeck(map) {
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
       gl.deleteProgram(program);
       program = null;
+      report('shader link failed');
       return;
     }
+    report('ready');
     vao = gl.createVertexArray();
     matrix = gl.getUniformLocation(program, 'world');
     dirty = true;
@@ -93,7 +102,10 @@ function installFlyoverDeck(map) {
   };
 
   overlay.onDraw = ({gl, transformer}) => {
-    if (!program || !vao || !meshes.length || !(map.getTilt() > 0)) return;
+    if (!program || !vao) return;
+    if (!meshes.length) { report('ready, no flyover on this route'); return; }
+    if (!(map.getTilt() > 0)) { report('flyover hidden: map is not tilted (' + meshes.length + ' ahead)'); return; }
+    report('drawing ' + meshes.length + ' flyover(s)');
     const oldProgram = gl.getParameter(gl.CURRENT_PROGRAM);
     const oldBuffer = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
     const oldVao = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
@@ -131,6 +143,7 @@ function installFlyoverDeck(map) {
   overlay.setMap(map);
   return (points, spans) => {
     if (route === points && levels === spans && !dirty) return;
+    report('route has ' + (spans || []).filter(s => s.k === 'bridge').length + ' bridge section(s)');
     route = points;
     levels = spans;
     if (context && !context.isContextLost()) {

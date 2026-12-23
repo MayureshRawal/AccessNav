@@ -85,4 +85,28 @@ class RoadConditionDetectorTest {
         val event = old.copy(condition = RoadCondition.POTHOLE)
         assertEquals(listOf(old, event), Jerk.decode(Jerk.encode(listOf(old, event))))
     }
+
+    private fun Run.shake(steps: Int, amplitude: Double) {
+        // Alternating sign, no single-sample spike, so it reads as steady vibration.
+        repeat(steps) { move(1, vertical = if (it % 2 == 0) amplitude else -amplitude) }
+    }
+
+    @Test fun steadyRoughRoadIsNeverCalledSmooth() {
+        val run = Run()
+        run.shake(1_500, 2.6) // 30 s of constant buzz
+        assertTrue(RoadCondition.SMOOTH !in run.kinds())
+    }
+
+    @Test fun roadTurningRoughAfterSmoothStopsBeingSmooth() {
+        val run = Run()
+        run.move(1_000) // 20 s smooth
+        assertEquals(1, run.kinds().count { it == RoadCondition.SMOOTH })
+        run.shake(1_500, 1.8) // 30 s of buzz well above the smooth baseline
+        val before = run.kinds().count { it == RoadCondition.SMOOTH }
+        run.shake(500, 1.8)
+        assertEquals(before, run.kinds().count { it == RoadCondition.SMOOTH })
+        // Back on smooth tarmac: a new smooth section is reported.
+        run.move(1_000)
+        assertEquals(before + 1, run.kinds().count { it == RoadCondition.SMOOTH })
+    }
 }
