@@ -24,6 +24,9 @@ object RoadLevelOverlay {
         val name: String = "",
         val oneWay: Boolean = false,
         val lanes: Int = 0,
+        val shape: String = "",
+        val connectedStart: Boolean = false,
+        val connectedEnd: Boolean = false,
     )
     data class Result(val spans: List<Span>, val bridges: List<BridgeDeck>, val status: String)
     private data class QueryOutcome(val elements: org.json.JSONArray?, val status: String)

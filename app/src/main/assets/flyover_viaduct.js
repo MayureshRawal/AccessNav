@@ -504,27 +504,52 @@
       return cum;
     }
 
-    function buildBridgeList(rawItems) {
-      const stitched = stitchRawBridges(rawItems);
-      return stitched
+    function computeBounds(path) {
+      let minLat = 90, maxLat = -90, minLng = 180, maxLng = -180;
+      for (let i = 0; i < path.length; i++) {
+        const p = path[i];
+        if (p.lat < minLat) minLat = p.lat;
+        if (p.lat > maxLat) maxLat = p.lat;
+        if (p.lng < minLng) minLng = p.lng;
+        if (p.lng > maxLng) maxLng = p.lng;
+      }
+      return { minLat: minLat, maxLat: maxLat, minLng: minLng, maxLng: maxLng };
+    }
+
+    function buildBridgeList(rawItems, skipStitch) {
+      const items = skipStitch
+        ? (rawItems || []).map(function (it) {
+            return {
+              pts: (it && it.pts) || [],
+              name: (it && typeof it.name === 'string') ? it.name.trim() : '',
+              oneWay: !!(it && it.oneWay),
+              lanes: (it && Number(it.lanes)) ? Number(it.lanes) : 0,
+              onRoute: !!(it && it.onRoute),
+              shape: (it && typeof it.shape === 'string') ? it.shape : null,
+              connectedStart: !!(it && it.cs),
+              connectedEnd: !!(it && it.ce),
+            };
+          })
+        : stitchRawBridges(rawItems);
+      return items
         .map(function (item) {
-          const rawShape = classifyShape(item.pts);
-          // Straight flyovers get gentle simplification so OSM node jitter doesn't cause wobbles;
-          // turns / U-turns / roundabouts get Chaikin smoothing + higher-res sampling.
-          const prepped = rawShape === 'straight'
-            ? simplifyPath(item.pts, 3.5)
-            : smoothLatLng(item.pts, rawShape === 'roundabout' ? 1 : 2);
-          const stepM = rawShape === 'straight' ? 16 : 10;
+          if (!item.pts || item.pts.length < 2) return null;
+          const rawShape = item.shape || classifyShape(item.pts);
+          // Straight flyovers stay crisp without micro-jitter; curves get smooth sampling.
+          const prepped = skipStitch
+            ? (rawShape === 'straight' ? item.pts : smoothLatLng(item.pts, rawShape === 'roundabout' ? 1 : 2))
+            : (rawShape === 'straight' ? simplifyPath(item.pts, 3.0) : smoothLatLng(item.pts, rawShape === 'roundabout' ? 1 : 2));
+          const stepM = rawShape === 'straight' ? 18 : 10;
           const path = densifyLatLng(prepped, stepM);
           const cum = computeCumDist(path);
           const totalLength = cum[cum.length - 1] || 0;
-          // Drop tiny disconnected fragments unless they belong to the active route.
-          const minLen = item.onRoute ? 20 : 38;
+          const minLen = item.onRoute ? 20 : 28;
           if (totalLength < minLen) return null;
           return {
             path: path,
             cum: cum,
             totalLength: totalLength,
+            bounds: computeBounds(path),
             name: item.name,
             oneWay: item.oneWay,
             lanes: item.lanes,
@@ -932,6 +957,91 @@
       c.restore();
     }
 
+    function drawOverviewLine(c, bridge, projection, vw, vh, zoom) {
+      const pts = [];
+      let anyVisible = false;
+      const margin = 40;
+      const step = bridge.path.length > 16 ? Math.ceil(bridge.path.length / 16) : 1;
+      for (let i = 0; i < bridge.path.length; i += step) {
+        const pt = bridge.path[i];
+        const cp = projection.fromLatLngToContainerPixel(new google.maps.LatLng(pt.lat, pt.lng));
+        if (!cp || !Number.isFinite(cp.x) || !Number.isFinite(cp.y)) continue;
+        if (cp.x >= -margin && cp.x <= vw + margin && cp.y >= -margin && cp.y <= vh + margin) anyVisible = true;
+        pts.push(cp);
+      }
+      if (bridge.path.length > 1 && (bridge.path.length - 1) % step !== 0) {
+        const last = bridge.path[bridge.path.length - 1];
+        const cp = projection.fromLatLngToContainerPixel(new google.maps.LatLng(last.lat, last.lng));
+        if (cp && Number.isFinite(cp.x) && Number.isFinite(cp.y)) {
+          if (cp.x >= -margin && cp.x <= vw + margin && cp.y >= -margin && cp.y <= vh + margin) anyVisible = true;
+          pts.push(cp);
+        }
+      }
+      if (!anyVisible || pts.length < 2) return null;
+
+      if (zoom >= 12.0) {
+        // Mid-zoom simplified elevated ribbon + soft shadow
+        const w = zoom >= 14.0 ? (bridge.oneWay ? 5.5 : 8.5) : (bridge.oneWay ? 3.5 : 5.5);
+        c.save();
+        c.lineCap = 'round';
+        c.lineJoin = 'round';
+        c.strokeStyle = 'rgba(2, 6, 23, 0.35)';
+        c.lineWidth = w + 1.5;
+        c.beginPath();
+        c.moveTo(pts[0].x + 2, pts[0].y + 3);
+        for (let i = 1; i < pts.length; i++) c.lineTo(pts[i].x + 2, pts[i].y + 3);
+        c.stroke();
+
+        c.strokeStyle = '#334155';
+        c.lineWidth = w;
+        c.beginPath();
+        c.moveTo(pts[0].x, pts[0].y - 3);
+        for (let i = 1; i < pts.length; i++) c.lineTo(pts[i].x, pts[i].y - 3);
+        c.stroke();
+
+        c.strokeStyle = '#4ADE80';
+        c.lineWidth = Math.max(1.2, w * 0.24);
+        c.beginPath();
+        c.moveTo(pts[0].x, pts[0].y - 3);
+        for (let i = 1; i < pts.length; i++) c.lineTo(pts[i].x, pts[i].y - 3);
+        c.stroke();
+        c.restore();
+      } else {
+        // Low-zoom (100-150 km overview): crisp glowing flyover marker line
+        const w = zoom >= 10.0 ? 2.6 : 1.9;
+        c.save();
+        c.lineCap = 'round';
+        c.lineJoin = 'round';
+        c.strokeStyle = bridge.onRoute ? 'rgba(56, 189, 248, 0.95)' : 'rgba(74, 222, 128, 0.85)';
+        c.lineWidth = w;
+        c.beginPath();
+        c.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) c.lineTo(pts[i].x, pts[i].y);
+        c.stroke();
+        c.restore();
+      }
+      return pts[Math.floor(pts.length / 2)];
+    }
+
+    function getCullBounds() {
+      try {
+        const b = map.getBounds && map.getBounds();
+        if (!b) return null;
+        const sw = b.getSouthWest();
+        const ne = b.getNorthEast();
+        const padLat = Math.max(0.004, (ne.lat() - sw.lat()) * 0.2);
+        const padLng = Math.max(0.004, (ne.lng() - sw.lng()) * 0.2);
+        return {
+          s: sw.lat() - padLat,
+          n: ne.lat() + padLat,
+          w: sw.lng() - padLng,
+          e: ne.lng() + padLng,
+        };
+      } catch (_) {
+        return null;
+      }
+    }
+
     let scheduled = false;
     function render() {
       scheduled = false;
@@ -964,18 +1074,24 @@
         return;
       }
       const zoom = map.getZoom() || 17;
-      if (zoom < 13.5) {
-        setMapRiderVisible(true);
-        report('viaduct hidden: zoom ' + zoom.toFixed(1) + ' < 13.5');
-        return;
-      }
       const tiltDeg = map.getTilt() || 0;
       const usedLabels = Object.create(null);
+      const cull = getCullBounds();
 
       let rendered = 0;
       let samplePt = null;
+      const fullDetail = zoom >= 15.0;
       for (let i = 0; i < bridges.length; i++) {
-        const pt = drawBridge(ctx, bridges[i], projection, vw, vh, zoom, tiltDeg, usedLabels);
+        const br = bridges[i];
+        if (cull && br.bounds) {
+          if (br.bounds.maxLat < cull.s || br.bounds.minLat > cull.n ||
+              br.bounds.maxLng < cull.w || br.bounds.minLng > cull.e) {
+            continue;
+          }
+        }
+        const pt = fullDetail
+          ? drawBridge(ctx, br, projection, vw, vh, zoom, tiltDeg, usedLabels)
+          : drawOverviewLine(ctx, br, projection, vw, vh, zoom);
         if (pt) {
           rendered++;
           if (!samplePt) samplePt = pt;
@@ -983,10 +1099,14 @@
       }
 
       // Draw rider ON TOP of elevated flyover deck whenever route puts them on a flyover
-      drawElevatedRider(ctx, projection, zoom, tiltDeg);
+      if (fullDetail) {
+        drawElevatedRider(ctx, projection, zoom, tiltDeg);
+      } else {
+        setMapRiderVisible(true);
+      }
 
       if (rendered > 0 && samplePt) {
-        report('viaduct draw: ' + rendered + '/' + bridges.length + ' visible @ (' + Math.round(samplePt.x) + ',' + Math.round(samplePt.y) + ') z=' + zoom.toFixed(1) + ' tilt=' + Math.round(tiltDeg));
+        report('viaduct draw: ' + rendered + '/' + bridges.length + ' visible @ (' + Math.round(samplePt.x) + ',' + Math.round(samplePt.y) + ') z=' + zoom.toFixed(1) + ' lod=' + (fullDetail ? '3d' : (zoom >= 12 ? 'ribbon' : 'overview')));
       } else {
         report('viaduct draw: 0/' + bridges.length + ' in viewport z=' + zoom.toFixed(1));
       }
@@ -1035,12 +1155,12 @@
           return { pts: (points || []).slice(start, end + 2), name: '', onRoute: true, oneWay: false, lanes: 0 };
         })
         .filter(Boolean);
-      routeBridges = buildBridgeList(slices);
+      routeBridges = buildBridgeList(slices, false);
       bridges = nearbyBridges.length > 0 ? nearbyBridges : routeBridges;
       scheduleRender();
     };
-    api.setBridges = function (decks) {
-      nearbyBridges = buildBridgeList(decks || []);
+    api.setBridges = function (decks, skipStitch) {
+      nearbyBridges = buildBridgeList(decks || [], !!skipStitch);
       bridges = nearbyBridges.length > 0 ? nearbyBridges : routeBridges;
       report('viaduct data: ' + bridges.length + ' bridge(s) (' + nearbyBridges.length + ' nearby, ' + routeBridges.length + ' on-route) enabled=' + enabled);
       scheduleRender();
