@@ -175,6 +175,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         var flyover: FlyoverApproach.Hit? = null
         val notices = FlyoverApproach.Notices()
         var clock = System.currentTimeMillis()
+        var cameraStarted = false
     }
     private var practiceRide: PracticeRide? = null
 
@@ -933,6 +934,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             practiceDistance,
             ui.hstack(6,
                 ui.button("Reset", Ui.Btn.SECONDARY, 42) { practiceRide?.let { movePractice(it.route.at(0.0), reset = true) } },
+                ui.button("Face ahead", Ui.Btn.SECONDARY, 42) {
+                    jsEval("resetPracticeHeading();")
+                    practiceRide?.let { movePractice(it.position) }
+                },
                 ui.button("Exit test", Ui.Btn.SECONDARY, 42) { stopPractice(resumeNavigation = true) },
             ),
         ).apply {
@@ -2268,6 +2273,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
 
         @JavascriptInterface
+        fun onDeckStatus(message: String) {
+            AppLog.d("Flyover3D", message.take(160))
+        }
+
+        @JavascriptInterface
         fun onCameraHeading(deg: Float) {
             val normalized = normalizeHeadingDeg(deg)
             host.runOnUiThread {
@@ -2374,8 +2384,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun updateScooterOnMap(animate: Boolean) {
-        practiceRide?.position?.let { point ->
-            jsEval("updateScooter(${point.point.latitude}, ${point.point.longitude}, ${point.bearing}, false, 0, true, true, 0);")
+        practiceRide?.let { ride ->
+            val point = ride.position
+            // The test-ride camera follows the biker icon (heading-up) but stays rotatable and
+            // zoomable: the first move sets the tilt, later moves keep whatever tilt the rider chose.
+            val tilt = if (ride.cameraStarted) -1 else if (is3dTilt) 48 else 0
+            ride.cameraStarted = true
+            jsEval("updateScooter(${point.point.latitude}, ${point.point.longitude}, ${point.bearing}, true, $tilt, false, false, 0);")
             jsEval("setRouteProgress(${point.segment}, ${point.point.latitude}, ${point.point.longitude});")
             return
         }
@@ -2419,7 +2434,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         practiceRide = PracticeRide(route, testVoice)
         updateControlPills()
-        jsEval("setPracticeMode(true, true);")
+        jsEval("setPracticeMode(true, false);")
         movePractice(route.at(0.0), reset = true)
     }
 
@@ -8090,7 +8105,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       AccessBridge.onMapTap();
                     });
                     map.addListener('heading_changed', () => {
-                      AccessBridge.onCameraHeading(map.getHeading() || 0);
+                      const h = map.getHeading() || 0;
+                      AccessBridge.onCameraHeading(h);
+                      // In a test ride the camera follows the biker, but a rider who twists the
+                      // map keeps their own heading until "Face ahead" is tapped.
+                      if (practiceEnabled && !scooterAnim &&
+                          Math.abs(((h - curCamHead + 540) % 360) - 180) > 3) {
+                        practiceManualHeading = h;
+                        curCamHead = h;
+                      }
                     });
                     // Google Maps markers remain attached while the camera zooms/pans.
                     // Recreating them on every camera/tiles event caused visible blinking.
@@ -8770,7 +8793,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
                 window.updateScooter = function(lat, lng, heading, recenter, tiltDeg, navMode, northUp, offsetFraction) {
                   if (!map || !scooterMarker) return;
-                  const targetHeading = recenter
+                  const targetHeading = (practiceEnabled && recenter)
+                    ? (practiceManualHeading !== null ? practiceManualHeading : (heading || 0))
+                    : recenter
                     ? (northUp ? 0 : ((navMode || outerLine) ? (heading || 0) : (map.getHeading() || 0)))
                     : (map.getHeading() || 0);
                   const targetHdg = heading || 0;
@@ -8804,7 +8829,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       });
                     }
                     if (recenter) {
-                      const cam = { center: pos, tilt: tiltDeg, heading: curCamHead };
+                      const cam = { center: pos, tilt: tiltDeg < 0 ? (map.getTilt() || 0) : tiltDeg, heading: curCamHead };
+                      if (practiceEnabled && practiceZoomPending) {
+                        cam.zoom = 17.4;
+                        practiceZoomPending = false;
+                      }
                       if (navMode) {
                         cam.zoom = 18.2;
                         const projection = map.getProjection();
@@ -8999,6 +9028,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 };
 
                 let practiceEnabled = false, practiceLine = null, practiceTicks = [], practiceMarkers = [];
+                let practiceManualHeading = null, practiceZoomPending = false;
+                window.resetPracticeHeading = function() { practiceManualHeading = null; };
 
                 function routeRuler(points) {
                   if (points.length < 2) return [];
@@ -9058,6 +9089,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 window.setPracticeMode = function(enabled, fit) {
                   const changed = practiceEnabled !== enabled;
                   practiceEnabled = enabled;
+                  if (changed) {
+                    practiceManualHeading = null;
+                    practiceZoomPending = enabled;
+                  }
                   if (changed && lastRoute && lastRoute.length >= 2) {
                     drawRouteLines(lastRoute, lastSpans, lastAlts, lastActiveLabel);
                   }
