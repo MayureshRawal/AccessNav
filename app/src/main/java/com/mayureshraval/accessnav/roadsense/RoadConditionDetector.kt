@@ -52,11 +52,6 @@ class RoadConditionDetector {
     private var lastUpward = 0.0
     private var lastImpact = Long.MIN_VALUE / 2
     private var noise = 0.65
-    // Quietest recent 2 s vibration for this mount. Unlike [noise], which follows the current
-    // shaking, this falls straight to a quieter window but rises only slowly, so a rough road
-    // is judged against the smooth road before it and is not mistaken for the new normal.
-    private var quietFloor: Double? = null
-    private var floorWindows = 0
     private var pulse: Pulse? = null
     private var verticalEnergy = 0.0
     private var windowCount = 0
@@ -105,6 +100,7 @@ class RoadConditionDetector {
         }
         lastAt = s.atMs
         val magnitude = abs(s.upward)
+        val roughLimit = max(1.2, noise * 1.7)
         val turnRate = abs(s.yaw ?: 0.0)
         val handling = (s.rotation ?: 0.0) >= 2.6
         val threshold = max(4.0, noise * 4.5)
@@ -208,19 +204,9 @@ class RoadConditionDetector {
         windowCount++
         if (s.atMs - windowStart >= 2_000) {
             val rms = sqrt(verticalEnergy / windowCount)
-            val validWindow = windowCount >= 20 && !slowing && !handling && pulse == null
-            val floor = quietFloor
-            if (validWindow && s.atMs - lastImpact >= 1_500) {
-                quietFloor = when {
-                    floor == null || rms < floor -> rms.coerceAtLeast(MIN_FLOOR)
-                    else -> floor + (rms - floor) * FLOOR_RISE
-                }
-                floorWindows++
-            }
-            val reference = quietFloor ?: rms
-            val smoothLimit = minOf(reference * SMOOTH_FACTOR + 0.1, SMOOTH_CEILING)
-            val roughLimit = max(1.2, reference * ROUGH_FACTOR)
-            if (validWindow && floorWindows >= 2 && rms <= smoothLimit && s.atMs - lastImpact >= 2_000) {
+            if (windowCount >= 20 && rms <= roughLimit && !slowing && !handling && pulse == null &&
+                s.atMs - lastImpact >= 2_000
+            ) {
                 smoothWindows++
                 if (smoothWindows >= 2) {
                     val reading = Reading(RoadCondition.SMOOTH, rms)
@@ -241,14 +227,5 @@ class RoadConditionDetector {
             windowStart = s.atMs
         }
         return Result(events, visual)
-    }
-
-    private companion object {
-        const val MIN_FLOOR = 0.15
-        const val FLOOR_RISE = 0.015
-        const val SMOOTH_FACTOR = 1.35
-        const val ROUGH_FACTOR = 1.9
-        // Above this vertical vibration a surface is never called smooth, whatever the baseline.
-        const val SMOOTH_CEILING = 2.0
     }
 }

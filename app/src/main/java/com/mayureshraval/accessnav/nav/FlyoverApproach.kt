@@ -7,8 +7,7 @@ internal object FlyoverApproach {
     data class Hit(val key: String, val metres: Double, val name: String, val side: String? = null) {
         fun notice(): String {
             val spokenDistance = if (metres >= 950) "one kilometer" else VoiceGuidance.formatSpokenDistance(metres)
-            return side?.let { "$it to take the ${name.lowercase(java.util.Locale.ROOT)} in $spokenDistance" }
-                ?: "$name in $spokenDistance"
+            return "$name in $spokenDistance" + (side?.let { ". $it for it" } ?: "")
         }
     }
 
@@ -26,7 +25,7 @@ internal object FlyoverApproach {
             if (match != null && !serviceRoad.containsMatchIn(instruction) &&
                 !incidental.containsMatchIn(instruction.substring(0, match.range.first))
             ) {
-                return Hit("step:$index", metres, "Flyover", VoiceGuidance.laneAdvice(instruction, steps[index].maneuver)?.side)
+                return Hit("step:$index", metres, "Flyover", VoiceGuidance.keepDirection(instruction))
             }
             metres += steps[index].distanceMeters.coerceAtLeast(0)
         }

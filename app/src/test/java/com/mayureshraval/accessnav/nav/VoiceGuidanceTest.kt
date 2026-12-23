@@ -17,12 +17,13 @@ class VoiceGuidanceTest {
 
     @Test fun computesAnnouncementBands() {
         assertEquals(0, VoiceGuidance.distanceBand(501.0))
-        assertEquals(0, VoiceGuidance.distanceBand(301.0))
-        assertEquals(1, VoiceGuidance.distanceBand(300.0))
-        assertEquals(2, VoiceGuidance.distanceBand(200.0))
-        assertEquals(3, VoiceGuidance.distanceBand(100.0))
-        assertEquals(3, VoiceGuidance.distanceBand(26.0))
-        assertEquals(4, VoiceGuidance.distanceBand(25.0))
+        assertEquals(1, VoiceGuidance.distanceBand(500.0))
+        assertEquals(1, VoiceGuidance.distanceBand(400.0))
+        assertEquals(2, VoiceGuidance.distanceBand(300.0))
+        assertEquals(3, VoiceGuidance.distanceBand(150.0))
+        assertEquals(4, VoiceGuidance.distanceBand(100.0))
+        assertEquals(4, VoiceGuidance.distanceBand(26.0))
+        assertEquals(5, VoiceGuidance.distanceBand(25.0))
     }
 
     @Test fun cleansStreetAbbreviationsForSpeech() {
@@ -81,7 +82,7 @@ class VoiceGuidanceTest {
     @Test fun allTurnsSpeaksStartApproachAndFinalTurn() {
         val p = VoiceGuidance.VoicePlanner(VoiceGuidance.MODE_ALL_TURNS)
         assertEquals(
-            "Starting two wheeler navigation to Thane Station.",
+            "Starting two wheeler navigation to Thane Station. In 450 meters, Turn left toward Waghbil Road",
             p.onNavigationStarted("Thane Station", guidance(meters = 450.0)),
         )
         assertEquals(
@@ -105,44 +106,17 @@ class VoiceGuidanceTest {
 
     @Test fun announcesRealManeuverAtEachMilestoneWithoutRepeatingAfterGpsJitter() {
         val p = VoiceGuidance.VoicePlanner(VoiceGuidance.MODE_ALL_TURNS)
-        var now = 1_000L
         fun update(m: Int) = p.onGuidanceUpdate(
             guidance(meters = m.toDouble(), inst = "Continue straight").copy(
-                voiceInstruction = "Keep right at the fork",
-            ), "Thane", now.also { now += 2_000L })
+                voiceInstruction = "Keep right onto Kapurbawdi Flyover",
+            ), "Thane", 1000L + m)
         assertNull(update(505))
-        for (m in listOf(300, 200, 100)) {
+        for (m in listOf(500, 300, 150, 100)) {
             assertEquals("In $m meters, Keep right", update(m))
             assertNull(update(m + 5))
             assertNull(update(m - 4))
         }
-        assertEquals("Keep right now", update(21))
-    }
-
-    @Test fun skipsMissedWarningsAndDoesNotReplayThemAfterAGpsJump() {
-        val planner = VoiceGuidance.VoicePlanner()
-        fun cue(meters: Double, inst: String = "Turn left toward Waghbil Rd") =
-            planner.onGuidanceUpdate(guidance(meters = meters, inst = inst), "Thane")
-        assertEquals("In 300 meters, Turn left toward Waghbil Road", cue(300.0))
-        assertNull(cue(150.0))
-        assertNull(cue(195.0))
-        assertNull(cue(50.0))
-        assertNull(cue(98.0, "Turn left onto Waghbil Road"))
-        assertEquals("Turn left onto Waghbil Road", cue(24.0, "Turn left onto Waghbil Road"))
-    }
-
-    @Test fun gpsJumpAcrossTwoThresholdsInQuickSuccessionDoesNotInterruptTheFirstCue() {
-        val planner = VoiceGuidance.VoicePlanner()
-        assertTrue(planner.onGuidanceUpdate(guidance(meters = 299.0), "Thane", 1_000L)!!.contains("300 meters"))
-        assertNull(planner.onGuidanceUpdate(guidance(meters = 199.0), "Thane", 2_000L))
-        assertNull(planner.onGuidanceUpdate(guidance(meters = 198.0), "Thane", 6_000L))
-        assertTrue(planner.onGuidanceUpdate(guidance(meters = 99.0), "Thane", 10_000L)!!.contains("100 meters"))
-    }
-
-    @Test fun conciseKeepsTheTurnCueWhenTheHundredMetreWarningWasSkipped() {
-        val planner = VoiceGuidance.VoicePlanner(VoiceGuidance.MODE_CONCISE)
-        assertNull(planner.onGuidanceUpdate(guidance(meters = 52.0), "Thane", 1_000L))
-        assertEquals("Turn left", planner.onGuidanceUpdate(guidance(meters = 24.0), "Thane", 5_000L))
+        assertEquals("Keep right onto Kapurbawdi Flyover", update(21))
     }
 
     @Test fun speechRemovesProviderClutterAndKeepsManeuver() {
@@ -163,52 +137,25 @@ class VoiceGuidanceTest {
         assertEquals("Destination will be on the left", VoiceGuidance.conciseInstruction("Destination will be on the left"))
     }
 
-    @Test fun roundaboutExitIsOnlyAnnouncedOnceWithoutAnExtraFollowingTurn() {
+    @Test fun roundaboutPromptIncludesFollowingTurnAndGapDistance() {
         val p = VoiceGuidance.VoicePlanner(VoiceGuidance.MODE_ALL_TURNS)
         val roundabout = RouteNavigator.GuidanceState(
             stepIndex = 0,
             icon = ClusterIcon.RAB_CW_270,
-            metersToTurn = 280.0,
+            metersToTurn = 480.0,
             instruction = "At roundabout, take the 3rd exit",
             nextInstruction = "Turn right onto Service Road",
             nextIcon = ClusterIcon.TURN_RIGHT,
-            nextMetersToTurn = 780.0,
+            nextMetersToTurn = 980.0,
             remainingMeters = 1_200.0,
             remainingSeconds = 150,
             offRoute = false,
             arrived = false,
         )
         val prompt = p.onNavigationStarted("Destination", roundabout)
-        assertTrue(prompt!!.contains("Take the third exit"))
-        assertTrue(!prompt.contains("Service Road"))
-        assertNull(p.onGuidanceUpdate(roundabout.copy(metersToTurn = 200.0), "Destination"))
-        assertNull(p.onGuidanceUpdate(roundabout.copy(metersToTurn = 100.0), "Destination"))
-        assertNull(p.onGuidanceUpdate(roundabout.copy(metersToTurn = 20.0), "Destination"))
-    }
-
-    @Test fun usesTheRouteSideForAnElevatedForkWithoutRepeatingTheFullMessage() {
-        val p = VoiceGuidance.VoicePlanner()
-        val state = guidance(meters = 300.0, inst = "Take Kapurbawdi Flyover").copy(voiceManeuver = "FORK_LEFT")
-        assertEquals("Keep left to take the flyover in 300 meters", p.onGuidanceUpdate(state, "Thane", 1_000))
-        assertNull(p.onGuidanceUpdate(state.copy(metersToTurn = 200.0), "Thane", 15_000))
-        assertNull(p.onGuidanceUpdate(state.copy(metersToTurn = 100.0), "Thane", 30_000))
-        assertEquals("Keep left now", p.onGuidanceUpdate(state.copy(metersToTurn = 20.0), "Thane", 40_000))
-    }
-
-    @Test fun laneAdviceDoesNotInventASideOrMistakeAServiceRoadForAFlyover() {
-        assertNull(VoiceGuidance.laneAdvice("Take Kapurbawdi Flyover", "STRAIGHT"))
-        assertEquals("Keep right to take the ramp", VoiceGuidance.laneAdvice("Take the exit", "RAMP_RIGHT")?.prompt)
-        assertEquals("Keep left", VoiceGuidance.laneAdvice("Keep left under the flyover", "FORK_LEFT")?.prompt)
-        assertEquals("Keep left", VoiceGuidance.laneAdvice("Keep left onto Sion Flyover Service Road", "FORK_LEFT")?.prompt)
-    }
-
-    @Test fun testRideSpeaksAfterSkippedThresholdsAndOnSubstantialCloserTaps() {
-        val planner = VoiceGuidance.VoicePlanner(VoiceGuidance.MODE_ALERTS_ONLY)
-        val initial = guidance(meters = 260.0)
-        assertTrue(planner.onGuidanceUpdate(initial, "Thane", 1000L, practice = true)!!.contains("260 meters"))
-        assertTrue(planner.onGuidanceUpdate(initial.copy(metersToTurn = 96.0), "Thane", 1001L, practice = true)!!.contains("100 meters"))
-        assertTrue(planner.onGuidanceUpdate(initial.copy(metersToTurn = 51.0), "Thane", 1002L, practice = true)!!.contains("50 meters"))
-        assertNull(planner.onGuidanceUpdate(initial.copy(metersToTurn = 50.0), "Thane", 1003L, practice = true))
+        assertTrue(prompt!!.contains("At roundabout, take the 3rd exit"))
+        assertTrue(prompt.contains("Turn right onto Service Road"))
+        assertTrue(prompt.contains("500 meters"))
     }
 
     @Test fun volumeAndVoiceChoicesAreValid() {

@@ -44,7 +44,6 @@ object RouteNavigator {
         val offRoute: Boolean,
         val arrived: Boolean,
         val voiceInstruction: String = instruction,
-        val voiceManeuver: String = "",
     )
 
     data class SnappedRoutePoint(
@@ -246,7 +245,6 @@ object RouteNavigator {
             voiceInstruction = upcoming?.let {
                 it.instruction.ifBlank { iconForStep(it, leftHandTraffic, currentStep).label }
             } ?: bannerInstruction,
-            voiceManeuver = upcoming?.maneuver.orEmpty(),
         )
     }
 
