@@ -17,11 +17,64 @@ import kotlin.math.*
 object RoadLevelOverlay {
     data class Point(val lat: Double, val lng: Double)
     data class Span(val start: Int, val end: Int, val kind: String, val layer: Int)
-    data class BridgeDeck(val points: List<Point>, val layer: Int, val onRoute: Boolean)
+    data class BridgeDeck(val points: List<Point>, val layer: Int, val onRoute: Boolean, val name: String = "")
     data class Result(val spans: List<Span>, val bridges: List<BridgeDeck>, val status: String)
     private data class QueryOutcome(val elements: org.json.JSONArray?, val status: String)
 
+    private val flyoverNameRegex = Regex("""\b(?:fly[ -]?over|overpass|viaduct)\b""", RegexOption.IGNORE_CASE)
+    private val serviceNameRegex = Regex("""\bservice\b""", RegexOption.IGNORE_CASE)
+
     fun fetch(points: List<Point>): List<Span> = fetchWithBridges(points).spans
+
+    fun fetchInBounds(south: Double, west: Double, north: Double, east: Double): Result {
+        if (!south.isFinite() || !west.isFinite() || !north.isFinite() || !east.isFinite()) {
+            return Result(emptyList(), emptyList(), "invalid viewport bounds")
+        }
+        val s = min(south, north)
+        val n = max(south, north)
+        val w = min(west, east)
+        val e = max(west, east)
+        // Guard against huge continent-sized queries
+        if (n - s > 0.12 || e - w > 0.12) {
+            return Result(emptyList(), emptyList(), "zoom in closer to load flyovers")
+        }
+        return try {
+            val bbox = String.format(Locale.US, "%.6f,%.6f,%.6f,%.6f", s, w, n, e)
+            val query = "[out:json][timeout:18];(way[highway][bridge]($bbox);" +
+                "way[highway][name~\"Flyover|Overpass|Viaduct\",i]($bbox););out tags geom;"
+            val outcome = queryRoads(query)
+            val elements = outcome.elements
+                ?: return Result(emptyList(), emptyList(), "bbox ${outcome.status}")
+            val bridges = parseBridges(elements)
+            Result(emptyList(), bridges, "ok bbox elems=${elements.length()} bridges=${bridges.size}")
+        } catch (ex: Exception) {
+            Result(emptyList(), emptyList(), "err=${ex.javaClass.simpleName}: ${ex.message?.take(60)}")
+        }
+    }
+
+    private fun parseBridges(elements: org.json.JSONArray): List<BridgeDeck> {
+        val bridges = ArrayList<BridgeDeck>()
+        for (i in 0 until elements.length()) {
+            val way = elements.optJSONObject(i) ?: continue
+            val tags = way.optJSONObject("tags") ?: continue
+            val bridge = tags.optString("bridge").takeIf { it.isNotBlank() && it != "no" }
+            val name = tags.optString("name").trim()
+            val namedFlyover = name.isNotBlank() &&
+                flyoverNameRegex.containsMatchIn(name) &&
+                !serviceNameRegex.containsMatchIn(name)
+            if (bridge == null && !namedFlyover) continue
+            val layer = tags.optString("layer").toIntOrNull() ?: 1
+            val geom = way.optJSONArray("geometry") ?: continue
+            if (geom.length() < 2) continue
+            val road = (0 until geom.length()).mapNotNull { j ->
+                geom.optJSONObject(j)?.let { Point(it.optDouble("lat", Double.NaN), it.optDouble("lon", Double.NaN)) }
+                    ?.takeIf { it.lat.isFinite() && it.lng.isFinite() }
+            }
+            if (road.size < 2) continue
+            bridges += BridgeDeck(road, layer, onRoute = false, name = name)
+        }
+        return bridges
+    }
 
     fun fetchWithBridges(points: List<Point>): Result {
         if (points.size < 2) return Result(emptyList(), emptyList(), "skipped: <2 route pts")
@@ -47,10 +100,10 @@ object RoadLevelOverlay {
                 val way = elements.optJSONObject(e) ?: continue
                 val tags = way.optJSONObject("tags") ?: continue
                 val bridge = tags.optString("bridge").takeIf { it.isNotBlank() && it != "no" }
-                val name = tags.optString("name")
+                val name = tags.optString("name").trim()
                 val namedFlyover = name.isNotBlank() &&
-                    Regex("""\b(?:fly[ -]?over|overpass|viaduct)\b""", RegexOption.IGNORE_CASE).containsMatchIn(name) &&
-                    !Regex("""\bservice\b""", RegexOption.IGNORE_CASE).containsMatchIn(name)
+                    flyoverNameRegex.containsMatchIn(name) &&
+                    !serviceNameRegex.containsMatchIn(name)
                 val tunnel = tags.optString("tunnel").takeIf { it.isNotBlank() && it != "no" }
                 val kind = when {
                     bridge != null || namedFlyover -> "bridge"
@@ -84,7 +137,7 @@ object RoadLevelOverlay {
                     }
                 }
                 if (kind == "bridge") {
-                    bridges += BridgeDeck(road, layer, matchedRoute)
+                    bridges += BridgeDeck(road, layer, matchedRoute, name)
                 }
             }
             val spans = ArrayList<Span>()

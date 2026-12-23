@@ -267,6 +267,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var pinDropMode = false
     private var sheetExpanded = false
     private var satelliteOn = false
+    private var flyover3dOn = false
+    private var flyover3dLoading = false
+    private var flyover3dGen = 0
+    private var flyoverBboxKey = ""
+    private var viewportBridgeDecks: List<RoadLevelOverlay.BridgeDeck> = emptyList()
     private var layerPopupOpen = false
     private var northUpLocked = false
     private var mapHeadingDeg = 0f
@@ -542,6 +547,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val voicePopupStrip: LinearLayout
     private val voicePopupButtons: List<Pair<Int, TextView>>
     private val satelliteCircleBtn: LayersButtonView
+    private val flyover3dBtn: TextView
+    private val flyover3dLoader: LinearLayout
+    private val flyover3dLoaderText: TextView
     private val layerPopupCard: LinearLayout
     private val layerModeRows: List<Triple<Int, LinearLayout, TextView>>
     private val layerTrafficPill: TextView
@@ -1364,6 +1372,34 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 updateControlPills()
             }
         }
+        flyover3dBtn = TextView(ui.ctx).apply {
+            text = "3D"
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = ui.floatingPanel(withAlpha(Palette.SHEET, 0xF2), 20, Palette.BORDER)
+            setTextColor(Palette.TEXT)
+            elevation = ui.dp(4).toFloat()
+            contentDescription = "Toggle 3D flyover viaducts"
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { toggleFlyover3d() }
+        }
+        flyover3dLoaderText = ui.text("Building 3D…", 11.5f, Color.WHITE, Ui.Weight.BOLD).apply {
+            isSingleLine = true
+        }
+        flyover3dLoader = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = ui.rounded(0xEE0F172A.toInt(), 16, 0xFF34D399.toInt())
+            elevation = ui.dp(5).toFloat()
+            setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6))
+            visibility = View.GONE
+            addView(android.widget.ProgressBar(ui.ctx, null, android.R.attr.progressBarStyleSmall).apply {
+                indeterminateTintList = android.content.res.ColorStateList.valueOf(0xFF4ADE80.toInt())
+            }, LinearLayout.LayoutParams(ui.dp(15), ui.dp(15)).apply { rightMargin = ui.dp(6) })
+            addView(flyover3dLoaderText)
+        }
         val ytIcon = MusicControl.YtMusicIconView(ui.ctx, ui::dp, 24)
         musicCircleBtn = FrameLayout(ui.ctx).apply {
             background = ui.floatingPanel(withAlpha(Palette.SHEET, 0xF2), 20, Palette.BORDER)
@@ -1445,6 +1481,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             addView(voiceFloatingRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = ui.dp(8) })
             addView(satelliteCircleBtn, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)).apply { bottomMargin = ui.dp(8) })
             addView(musicCircleBtn, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)).apply { bottomMargin = ui.dp(8) })
+            addView(LinearLayout(ui.ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL or Gravity.END
+                addView(flyover3dLoader, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    rightMargin = ui.dp(8)
+                })
+                addView(flyover3dBtn, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)))
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = ui.dp(8) })
             addView(locateMeBtn, LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)))
         }
 
@@ -2274,6 +2318,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
 
         @JavascriptInterface
+        fun onFlyoverViewport(south: Double, west: Double, north: Double, east: Double, zoom: Double, forceToast: Boolean) {
+            host.runOnUiThread {
+                handleFlyoverViewport(south, west, north, east, zoom, forceToast)
+            }
+        }
+
+        @JavascriptInterface
         fun onCameraHeading(deg: Float) {
             val normalized = normalizeHeadingDeg(deg)
             host.runOnUiThread {
@@ -2653,17 +2704,104 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         for (span in roadLevelSpans) json.put(JSONObject()
             .put("s", span.start).put("e", span.end).put("k", span.kind).put("l", span.layer))
         val googleDecks = FlyoverApproach.decksFromSteps(routeSteps)
-        val mergedDecks = nearbyBridgeDecks + googleDecks
-        if (googleDecks.isNotEmpty() || nearbyBridgeDecks.isNotEmpty()) {
-            AppLog.d("Flyover3D", "pushing decks: google=${googleDecks.size} overpass=${nearbyBridgeDecks.size}")
+        val mergedDecks = (viewportBridgeDecks + nearbyBridgeDecks + googleDecks).distinctBy {
+            val first = it.points.firstOrNull()
+            val last = it.points.lastOrNull()
+            "${it.name}:${first?.lat?.toString()?.take(7)},${first?.lng?.toString()?.take(7)}:${last?.lat?.toString()?.take(7)},${last?.lng?.toString()?.take(7)}"
+        }
+        if (mergedDecks.isNotEmpty()) {
+            AppLog.d("Flyover3D", "pushing decks: total=${mergedDecks.size} (vp=${viewportBridgeDecks.size} route=${nearbyBridgeDecks.size} google=${googleDecks.size})")
         }
         val bridgesJson = JSONArray()
         for (deck in mergedDecks) {
             val pts = JSONArray()
             for (p in deck.points) pts.put(JSONObject().put("lat", p.lat).put("lng", p.lng))
-            bridgesJson.put(JSONObject().put("pts", pts).put("l", deck.layer).put("onRoute", deck.onRoute))
+            bridgesJson.put(JSONObject()
+                .put("pts", pts)
+                .put("l", deck.layer)
+                .put("onRoute", deck.onRoute)
+                .put("name", deck.name))
         }
-        jsEval("setRoadLevels($json); if (window.setNearbyFlyovers) window.setNearbyFlyovers($bridgesJson);")
+        jsEval("setRoadLevels($json); if (window.setFlyover3dEnabled) window.setFlyover3dEnabled($flyover3dOn); if (window.setNearbyFlyovers) window.setNearbyFlyovers($bridgesJson);")
+    }
+
+    private fun setFlyoverLoader(show: Boolean, label: String = "Building 3D…") {
+        flyover3dLoading = show
+        flyover3dLoaderText.text = label
+        flyover3dLoader.visibility = if (show) View.VISIBLE else View.GONE
+    }
+
+    private fun toggleFlyover3d() {
+        if (!mapReady) {
+            host.toast("Can't build 3D flyover: Map is still loading")
+            return
+        }
+        flyover3dOn = !flyover3dOn
+        updateControlPills()
+        if (!flyover3dOn) {
+            flyover3dGen++
+            setFlyoverLoader(false)
+            jsEval("if (window.setFlyover3dEnabled) window.setFlyover3dEnabled(false);")
+            host.toast("3D flyover off")
+            return
+        }
+        jsEval("if (window.setFlyover3dEnabled) window.setFlyover3dEnabled(true);")
+        pushRoadLevels()
+        setFlyoverLoader(true, "Building 3D…")
+        jsEval("if (window.requestFlyoverViewport) window.requestFlyoverViewport(true);")
+    }
+
+    private fun handleFlyoverViewport(south: Double, west: Double, north: Double, east: Double, zoom: Double, forceToast: Boolean) {
+        if (!flyover3dOn) {
+            setFlyoverLoader(false)
+            return
+        }
+        if (zoom < 14.0) {
+            setFlyoverLoader(false)
+            if (forceToast) {
+                host.toast("Can't build 3D flyover: Zoom in closer (zoom ${String.format(Locale.US, "%.1f", zoom)} < 14.0)")
+            }
+            return
+        }
+        val key = String.format(Locale.US, "%.3f,%.3f,%.3f,%.3f", south, west, north, east)
+        if (!forceToast && key == flyoverBboxKey && viewportBridgeDecks.isNotEmpty()) {
+            setFlyoverLoader(false)
+            return
+        }
+        flyoverBboxKey = key
+        val gen = ++flyover3dGen
+        setFlyoverLoader(true, "Building 3D…")
+        Thread {
+            val result = RoadLevelOverlay.fetchInBounds(south, west, north, east)
+            host.runOnUiThread {
+                if (gen != flyover3dGen || !flyover3dOn) return@runOnUiThread
+                setFlyoverLoader(false)
+                AppLog.d("Flyover3D", "viewport: ${result.status}")
+                if (result.bridges.isNotEmpty()) {
+                    viewportBridgeDecks = result.bridges
+                    pushRoadLevels()
+                    if (forceToast) {
+                        val namedCount = result.bridges.count { it.name.isNotBlank() }
+                        host.toast("3D flyover built: ${result.bridges.size} bridge(s)" + if (namedCount > 0) " ($namedCount named)" else "")
+                    }
+                } else {
+                    val hasFallback = nearbyBridgeDecks.isNotEmpty() || FlyoverApproach.decksFromSteps(routeSteps).isNotEmpty()
+                    if (hasFallback) {
+                        pushRoadLevels()
+                        if (forceToast && !result.status.startsWith("ok")) {
+                            host.toast("Using route flyover (Overpass: ${result.status})")
+                        }
+                    } else if (forceToast) {
+                        val reason = if (result.status.startsWith("ok")) {
+                            "No flyovers found in this view — pan or zoom over a flyover"
+                        } else {
+                            "Overpass failed: ${result.status}"
+                        }
+                        host.toast("Can't build 3D flyover: $reason")
+                    }
+                }
+            }
+        }.start()
     }
 
     private fun flyoverFor(guidance: RouteNavigator.GuidanceState, simulated: RoutePractice.Position? = null): FlyoverApproach.Hit? {
@@ -3853,6 +3991,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             ui.floatingPanel(withAlpha(Palette.SHEET, 0xF2), 22, Palette.BORDER)
         }
         satelliteCircleBtn.setActive(satelliteOn || layerPopupOpen)
+        flyover3dBtn.background = if (flyover3dOn) {
+            ui.rounded(0xEE065F46.toInt(), 20, 0xFF4ADE80.toInt())
+        } else {
+            ui.floatingPanel(withAlpha(Palette.SHEET, 0xF2), 20, Palette.BORDER)
+        }
+        flyover3dBtn.setTextColor(if (flyover3dOn) 0xFFDCFCE7.toInt() else Palette.TEXT)
         locateMeBtn.setActive(followScooter && hasLocationPermission())
         compassBtn.setHeading(mapHeadingDeg, northUpLocked)
 
@@ -8125,7 +8269,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     } else {
                       try { AccessBridge.onDeckStatus('viaduct missing'); } catch (_) {}
                     }
-                    map.addListener('idle', drawPracticeTicks);
+                    let flyoverIdleTimer = null;
+                    map.addListener('idle', () => {
+                      drawPracticeTicks();
+                      if (flyoverDeck && flyoverDeck.isEnabled && flyoverDeck.isEnabled()) {
+                        clearTimeout(flyoverIdleTimer);
+                        flyoverIdleTimer = setTimeout(() => {
+                          if (window.requestFlyoverViewport) window.requestFlyoverViewport(false);
+                        }, 550);
+                      }
+                    });
                     map.addListener('click', (e) => {
                       if (practiceEnabled) return;
                       if (pinModeActive && e && e.latLng) {
@@ -8410,7 +8563,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     const path = points.slice(start, end + 2);
                     if (path.length < 2) return;
                     const bridge = sp.k === 'bridge';
-                    if (bridge && flyoverDeck) return;
+                    if (bridge && flyoverDeck && flyoverDeck.isEnabled && flyoverDeck.isEnabled()) return;
                     const casing = bridge ? '#134E4A' : '#CBD5E1';
                     const core = bridge ? '#5EEAD4' : '#E2E8F0';
                     const z = bridge ? 16 : 14;
@@ -8435,6 +8588,32 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 window.setNearbyFlyovers = function(decks) {
                   if (flyoverDeck && typeof flyoverDeck.setBridges === 'function') {
                     flyoverDeck.setBridges(Array.isArray(decks) ? decks : []);
+                  }
+                };
+
+                window.setFlyover3dEnabled = function(on) {
+                  if (flyoverDeck && typeof flyoverDeck.setEnabled === 'function') {
+                    flyoverDeck.setEnabled(!!on);
+                  }
+                  if (map && lastRoute && lastRoute.length >= 2) {
+                    drawRouteLines(lastRoute, lastSpans, lastAlts, lastActiveLabel);
+                  }
+                };
+
+                window.requestFlyoverViewport = function(forceToast) {
+                  if (!map) return;
+                  const b = map.getBounds();
+                  const z = map.getZoom() || 0;
+                  if (!b) {
+                    if (forceToast && AccessBridge && AccessBridge.onDeckStatus) {
+                      AccessBridge.onDeckStatus('viewport bounds not ready');
+                    }
+                    return;
+                  }
+                  const sw = b.getSouthWest();
+                  const ne = b.getNorthEast();
+                  if (AccessBridge && AccessBridge.onFlyoverViewport) {
+                    AccessBridge.onFlyoverViewport(sw.lat(), sw.lng(), ne.lat(), ne.lng(), z, !!forceToast);
                   }
                 };
 
