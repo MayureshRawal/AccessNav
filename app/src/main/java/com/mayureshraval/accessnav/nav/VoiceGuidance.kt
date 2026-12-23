@@ -123,10 +123,11 @@ class VoiceGuidance(context: Context) {
 
     fun onGuidanceUpdate(
         state: RouteNavigator.GuidanceState, destLabel: String, flyoverNotice: String? = null,
-        flyoverIsNextTurn: Boolean = false, nowMs: Long = System.currentTimeMillis(),
+        flyoverIsNextTurn: Boolean = false, nowMs: Long = System.currentTimeMillis(), practice: Boolean = false,
     ) {
-        val turn = planner.onGuidanceUpdate(state, destLabel, nowMs)
-        val spoken = listOfNotNull(turn.takeUnless { flyoverNotice != null && flyoverIsNextTurn }, flyoverNotice)
+        val turn = planner.onGuidanceUpdate(state, destLabel, nowMs, practice)
+        val spoken = listOfNotNull(turn.takeUnless { !practice && flyoverNotice != null && flyoverIsNextTurn },
+            flyoverNotice.takeUnless { practice && turn != null })
             .joinToString(". ")
         if (spoken.isNotEmpty()) speak(spoken)
     }
@@ -191,7 +192,7 @@ class VoiceGuidance(context: Context) {
         private var lastStep = -1
         private var arrivalSpoken = false
         private var lastMilestoneBand: Int = -1
-        private data class Approach(val band: Int, val at: Long)
+        private data class Approach(val band: Int, val at: Long, val metres: Double)
         private var lastApproach: Approach? = null
         private var lastSpokenRerouteAt: Long = 0L
 
@@ -215,7 +216,7 @@ class VoiceGuidance(context: Context) {
             return "Starting two wheeler navigation to $destLabel." + if (suppressTurn) "" else firstPart
         }
 
-        private fun turnPrompt(state: RouteNavigator.GuidanceState, band: Int, nowMs: Long): String? {
+        private fun turnPrompt(state: RouteNavigator.GuidanceState, band: Int, nowMs: Long, practice: Boolean = false): String? {
             if (state.stepIndex < lastStep) return null
             if (state.stepIndex != lastStep) {
                 lastStep = state.stepIndex
@@ -223,28 +224,30 @@ class VoiceGuidance(context: Context) {
                 lastApproach = null
             }
             val previousBand = lastMilestoneBand
-            if (band <= previousBand) return null
+            val movedCloserInTest = practice && band == previousBand && band in 1 until FINAL_TURN_BAND &&
+                lastApproach?.let { it.metres - state.metersToTurn >= 30 } == true
+            if (band <= previousBand && !movedCloserInTest) return null
             lastMilestoneBand = band
             val final = band == FINAL_TURN_BAND
             // A jump past a window consumes it. Never announce the missed distance later.
-            if (!final && (state.metersToTurn < approachMeters[band - 1] - 25 ||
+            if (!practice && !final && (state.metersToTurn < approachMeters[band - 1] - 25 ||
                     lastApproach?.let { nowMs - it.at < 3_000L } == true)
             ) return null
-            if (mode == MODE_ALERTS_ONLY && !final) return null
+            if (!practice && mode == MODE_ALERTS_ONLY && !final) return null
             val lane = laneAdvice(state.voiceInstruction, state.voiceManeuver)
             val roundabout = ROUNDABOUT_WORD.containsMatchIn(state.voiceInstruction)
-            if (roundabout && lastApproach != null) return null
+            if (!practice && roundabout && lastApproach != null) return null
             if (lane != null) {
                 if (final) return if (lastApproach == null) lane.prompt else "${lane.side} now"
-                if (lastApproach != null && lane.target != null) return null
-                lastApproach = Approach(band, nowMs)
+                if (!practice && lastApproach != null && lane.target != null) return null
+                lastApproach = Approach(band, nowMs, state.metersToTurn)
                 return if (lane.target != null) "${lane.prompt} in ${formatSpokenDistance(state.metersToTurn)}"
                     else "In ${formatSpokenDistance(state.metersToTurn)}, ${lane.prompt}"
             }
-            if (mode == MODE_CONCISE && final && lastApproach?.band == FINAL_TURN_BAND - 1) return null
+            if (!practice && mode == MODE_CONCISE && final && lastApproach?.band == FINAL_TURN_BAND - 1) return null
             val instruction = if (roundabout || mode == MODE_CONCISE) conciseInstruction(state.voiceInstruction)
                 else cleanInstruction(state.voiceInstruction)
-            if (!final) lastApproach = Approach(band, nowMs)
+            if (!final) lastApproach = Approach(band, nowMs, state.metersToTurn)
             return if (final) instruction else "In ${formatSpokenDistance(state.metersToTurn)}, $instruction"
         }
 
@@ -252,6 +255,7 @@ class VoiceGuidance(context: Context) {
             state: RouteNavigator.GuidanceState,
             destLabel: String,
             nowMs: Long = System.currentTimeMillis(),
+            practice: Boolean = false,
         ): String? {
             if (mode == MODE_MUTE) return null
             if (state.arrived) {
@@ -268,7 +272,7 @@ class VoiceGuidance(context: Context) {
                 }
                 return null
             }
-            return turnPrompt(state, distanceBand(state.metersToTurn), nowMs)
+            return turnPrompt(state, distanceBand(state.metersToTurn), nowMs, practice)
         }
     }
 

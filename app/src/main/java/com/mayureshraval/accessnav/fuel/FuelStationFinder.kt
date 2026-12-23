@@ -23,37 +23,39 @@ object FuelStationFinder {
         val nearestName: String? = null,
     )
 
-    private val cache = HashMap<String, PumpCheckResult>()
+    private data class Cached(val result: PumpCheckResult, val at: Long)
+    private val cache = LinkedHashMap<String, Cached>()
 
     private fun cacheKey(lat: Double, lng: Double): String =
-        String.format(Locale.US, "%.2f,%.2f", lat, lng)
+        String.format(Locale.US, "%.4f,%.4f", lat, lng)
 
     fun checkPumpsWithin40Km(lat: Double, lng: Double): PumpCheckResult {
         val key = cacheKey(lat, lng)
+        val now = System.currentTimeMillis()
         synchronized(cache) {
-            cache[key]?.let { return it }
+            cache[key]?.takeIf { now - it.at in 0L..300_000L }?.let { return it.result }
         }
-        val query = String.format(
-            Locale.US,
-            "[out:json][timeout:10];(node[\"amenity\"=\"fuel\"](around:%d,%.5f,%.5f);way[\"amenity\"=\"fuel\"](around:%d,%.5f,%.5f););out center 15;",
-            SEARCH_RADIUS_METERS, lat, lng,
-            SEARCH_RADIUS_METERS, lat, lng,
-        )
         val endpoints = listOf(
             "https://overpass-api.de/api/interpreter",
             "https://overpass.kumi.systems/api/interpreter",
         )
-        for (ep in endpoints) {
-            val res = queryEndpoint(ep, query, lat, lng)
-            if (res.checkSucceeded) {
-                synchronized(cache) { cache[key] = res }
+        // Search nearest first. Overpass's output limit is in element order, not distance order.
+        for (radius in listOf(6_000, 12_000, SEARCH_RADIUS_METERS)) {
+            val query = "[out:json][timeout:7];nwr[\"amenity\"=\"fuel\"](around:$radius,$lat,$lng);out center;"
+            val res = endpoints.asSequence().map { queryEndpoint(it, query, lat, lng, radius) }
+                .firstOrNull { it.checkSucceeded } ?: continue
+            if (res.pumpsFound > 0 || radius == SEARCH_RADIUS_METERS) {
+                synchronized(cache) {
+                    if (cache.size >= 128) cache.remove(cache.keys.first())
+                    cache[key] = Cached(res, now)
+                }
                 return res
             }
         }
         return PumpCheckResult(checkSucceeded = false, pumpsFound = 0)
     }
 
-    private fun queryEndpoint(endpoint: String, ql: String, refLat: Double, refLng: Double): PumpCheckResult {
+    private fun queryEndpoint(endpoint: String, ql: String, refLat: Double, refLng: Double, radius: Int): PumpCheckResult {
         return try {
             val body = "data=" + URLEncoder.encode(ql, "UTF-8")
             val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
@@ -69,15 +71,16 @@ object FuelStationFinder {
                 return PumpCheckResult(checkSucceeded = false, pumpsFound = 0)
             }
             val text = conn.inputStream.bufferedReader().use { it.readText() }
-            parseOverpassResponse(text, refLat, refLng)
+            parseOverpassResponse(text, refLat, refLng, radius)
         } catch (_: Exception) {
             PumpCheckResult(checkSucceeded = false, pumpsFound = 0)
         }
     }
 
-    fun parseOverpassResponse(jsonText: String, refLat: Double, refLng: Double): PumpCheckResult {
+    fun parseOverpassResponse(jsonText: String, refLat: Double, refLng: Double, radius: Int = SEARCH_RADIUS_METERS): PumpCheckResult {
         return try {
-            val elements = JSONObject(jsonText).optJSONArray("elements")
+            val response = JSONObject(jsonText)
+            val elements = response.takeUnless { it.has("remark") }?.optJSONArray("elements")
                 ?: return PumpCheckResult(checkSucceeded = false, pumpsFound = 0)
             val ref = LatLngPoint(refLat, refLng)
             var count = 0
@@ -88,9 +91,9 @@ object FuelStationFinder {
                 val center = el.optJSONObject("center")
                 val lat = center?.optDouble("lat", Double.NaN) ?: el.optDouble("lat", Double.NaN)
                 val lng = center?.optDouble("lon", Double.NaN) ?: el.optDouble("lon", Double.NaN)
-                if (lat.isNaN() || lng.isNaN()) continue
+                if (lat !in -90.0..90.0 || lng !in -180.0..180.0) continue
                 val dKm = RouteNavigator.haversineMeters(ref, LatLngPoint(lat, lng)) / 1000.0
-                if (dKm <= SEARCH_RADIUS_METERS / 1000.0) {
+                if (dKm <= radius / 1000.0) {
                     count++
                     if (minDistKm == null || dKm < minDistKm) {
                         minDistKm = dKm
