@@ -155,6 +155,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var roadLevelPoints: List<RoadLevelOverlay.Point> = emptyList()
     private var roadLevelDistances = DoubleArray(0)
     private var roadLevelSpans: List<RoadLevelOverlay.Span> = emptyList()
+    private var nearbyBridgeDecks: List<RoadLevelOverlay.BridgeDeck> = emptyList()
     private var warningRoute: List<GeoPoint> = emptyList()
     private val flyoverElevation = FlyoverElevation()
     private var flyoverHeightChange: FlyoverElevation.Change? = null
@@ -2268,6 +2269,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
 
         @JavascriptInterface
+        fun onDeckStatus(message: String) {
+            AppLog.d("Flyover3D", message.take(160))
+        }
+
+        @JavascriptInterface
         fun onCameraHeading(deg: Float) {
             val normalized = normalizeHeadingDeg(deg)
             host.runOnUiThread {
@@ -2622,6 +2628,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         flyoverElevation.reset()
         flyoverHeightChange = null
         roadLevelSpans = emptyList()
+        nearbyBridgeDecks = emptyList()
         roadLevelPoints = points.map { RoadLevelOverlay.Point(it.latitude, it.longitude) }
         roadLevelDistances = FlyoverApproach.cumulativeDistances(roadLevelPoints)
         pushRoadLevels()
@@ -2629,10 +2636,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val levelPoints = roadLevelPoints
         if (levelPoints.size < 2) return
         Thread {
-            val spans = RoadLevelOverlay.fetch(levelPoints)
+            val result = RoadLevelOverlay.fetchWithBridges(levelPoints)
             host.runOnUiThread {
                 if (levelGeneration == roadLevelGen && roadLevelRoute == activeRoutePoints) {
-                    roadLevelSpans = spans
+                    roadLevelSpans = result.spans
+                    nearbyBridgeDecks = result.bridges
+                    AppLog.d("Flyover3D", "Overpass: ${result.status}")
                     pushRoadLevels()
                 }
             }
@@ -2643,7 +2652,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val json = JSONArray()
         for (span in roadLevelSpans) json.put(JSONObject()
             .put("s", span.start).put("e", span.end).put("k", span.kind).put("l", span.layer))
-        jsEval("setRoadLevels($json);")
+        val bridgesJson = JSONArray()
+        for (deck in nearbyBridgeDecks) {
+            val pts = JSONArray()
+            for (p in deck.points) pts.put(JSONObject().put("lat", p.lat).put("lng", p.lng))
+            bridgesJson.put(JSONObject().put("pts", pts).put("l", deck.layer).put("onRoute", deck.onRoute))
+        }
+        jsEval("setRoadLevels($json); if (window.setNearbyFlyovers) window.setNearbyFlyovers($bridgesJson);")
     }
 
     private fun flyoverFor(guidance: RouteNavigator.GuidanceState, simulated: RoutePractice.Position? = null): FlyoverApproach.Hit? {
@@ -7914,7 +7929,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun buildVectorMapHtml(apiKey: String, lat: Double, lng: Double, scheme: String): String {
         val safeKey = JSONObject.quote(apiKey).trim('"')
-        val deckScript = runCatching { host.assets.open("flyover_deck.js").bufferedReader().use { it.readText() } }.getOrDefault("")
+        val viaductScript = runCatching { host.assets.open("flyover_viaduct.js").bufferedReader().use { it.readText() } }.getOrDefault("")
         return """
             <!doctype html>
             <html>
@@ -7928,7 +7943,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             <body>
               <div id="map"></div>
               <script>
-                $deckScript
+                $viaductScript
+                // flyover_deck.js (google.maps.WebGLOverlayView) is intentionally not attached:
+                // attaching it broke 3D and test-ride map rotation on device (bisected at v1.0.86).
+                // flyover_viaduct.js uses a plain 2D <canvas> OverlayView with zero WebGL conflict.
                 let flyoverDeck = null;
                 let map, scooterMarker, destMarker, inspectMarker, outerLine, innerLine, completedCasing, completedCore, trafficLayer;
                 let PlaceApi = null;
@@ -8095,6 +8113,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     // Google Maps markers remain attached while the camera zooms/pans.
                     // Recreating them on every camera/tiles event caused visible blinking.
                     // Ignore the browser's early context-menu gesture; pin placement requires a deliberate 5-second hold.
+                    if (typeof installFlyoverViaduct === 'function') {
+                      try { flyoverDeck = installFlyoverViaduct(map); } catch (err) {
+                        try { AccessBridge.onDeckStatus('viaduct init error: ' + err); } catch (_) {}
+                      }
+                    } else {
+                      try { AccessBridge.onDeckStatus('viaduct missing'); } catch (_) {}
+                    }
                     map.addListener('idle', drawPracticeTicks);
                     map.addListener('click', (e) => {
                       if (practiceEnabled) return;
@@ -8380,6 +8405,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     const path = points.slice(start, end + 2);
                     if (path.length < 2) return;
                     const bridge = sp.k === 'bridge';
+                    if (bridge && flyoverDeck) return;
                     const casing = bridge ? '#134E4A' : '#CBD5E1';
                     const core = bridge ? '#5EEAD4' : '#E2E8F0';
                     const z = bridge ? 16 : 14;
@@ -8398,6 +8424,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   lastRoadLevels = Array.isArray(levels) ? levels : [];
                   if (map && lastRoute && lastRoute.length >= 2) {
                     drawRouteLines(lastRoute, lastSpans, lastAlts, lastActiveLabel);
+                  }
+                };
+
+                window.setNearbyFlyovers = function(decks) {
+                  if (flyoverDeck && typeof flyoverDeck.setBridges === 'function') {
+                    flyoverDeck.setBridges(Array.isArray(decks) ? decks : []);
                   }
                 };
 
@@ -9110,6 +9142,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   lastBikeSpans = [];
                   lastRoadLevels = [];
                   if (flyoverDeck) flyoverDeck([], []);
+                  window.setNearbyFlyovers([]);
                   window.setFlyoverCue(null);
                   progressSegIdx = -1;
                   progressPt = null;
@@ -9124,6 +9157,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   lastBikeSpans = [];
                   lastRoadLevels = [];
                   if (flyoverDeck) flyoverDeck([], []);
+                  window.setNearbyFlyovers([]);
                   window.setFlyoverCue(null);
                   progressSegIdx = -1;
                   progressPt = null;
