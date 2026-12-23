@@ -1,7 +1,7 @@
 package com.mayureshraval.accessnav.nav
 
 import android.content.Context
-import com.mayureshraval.accessnav.AppLog
+import com.mayureshraval.accessnav.util.AppLog
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -179,10 +179,10 @@ object FlyoverPackStore {
                 }
                 val root = JSONObject(String(jsonBytes, Charsets.UTF_8))
                 val decks = root.optJSONArray("decks")
-                    ?: run {
-                        errors += "$label:no-decks-array"
-                        continue
-                    }
+                if (decks == null) {
+                    errors += "$label:no-decks-array"
+                    continue
+                }
                 val count = decks.length()
                 val region = root.optString("region", "Mumbai + Thane (150 km)")
 
