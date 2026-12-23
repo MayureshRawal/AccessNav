@@ -273,6 +273,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var flyover3dGen = 0
     private var flyoverBboxKey = ""
     private var viewportBridgeDecks: List<RoadLevelOverlay.BridgeDeck> = emptyList()
+    private val flyoverTileCache = LinkedHashMap<String, List<RoadLevelOverlay.BridgeDeck>>()
+    private var flyoverCacheLoaded = false
     private var layerPopupOpen = false
     private var northUpLocked = false
     private var mapHeadingDeg = 0f
@@ -2734,6 +2736,89 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         flyover3dLoader.visibility = if (show) View.VISIBLE else View.GONE
     }
 
+    private fun loadFlyoverCacheIfNeeded() {
+        if (flyoverCacheLoaded) return
+        flyoverCacheLoaded = true
+        runCatching {
+            val file = java.io.File(host.cacheDir, "flyover_cache.json")
+            if (!file.exists()) return
+            val root = JSONObject(file.readText())
+            val tiles = root.optJSONObject("tiles") ?: return
+            val keys = tiles.keys()
+            val merged = ArrayList<RoadLevelOverlay.BridgeDeck>()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val arr = tiles.optJSONArray(key) ?: continue
+                val list = ArrayList<RoadLevelOverlay.BridgeDeck>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val ptsArr = obj.optJSONArray("pts") ?: continue
+                    val pts = ArrayList<RoadLevelOverlay.Point>()
+                    for (j in 0 until ptsArr.length()) {
+                        val p = ptsArr.optJSONObject(j) ?: continue
+                        val lat = p.optDouble("lat", Double.NaN)
+                        val lng = p.optDouble("lng", Double.NaN)
+                        if (lat.isFinite() && lng.isFinite()) pts += RoadLevelOverlay.Point(lat, lng)
+                    }
+                    if (pts.size < 2) continue
+                    list += RoadLevelOverlay.BridgeDeck(
+                        points = pts,
+                        layer = obj.optInt("l", 1),
+                        onRoute = false,
+                        name = obj.optString("name", ""),
+                        oneWay = obj.optBoolean("oneWay", false),
+                        lanes = obj.optInt("lanes", 0),
+                    )
+                }
+                if (list.isNotEmpty()) {
+                    flyoverTileCache[key] = list
+                    merged += list
+                }
+            }
+            if (merged.isNotEmpty()) {
+                viewportBridgeDecks = merged
+                AppLog.d("Flyover3D", "loaded cache: ${flyoverTileCache.size} tile(s), ${merged.size} deck(s)")
+            }
+        }
+    }
+
+    private fun saveFlyoverCacheAsync() {
+        val snapshot = synchronized(flyoverTileCache) {
+            LinkedHashMap(flyoverTileCache)
+        }
+        Thread {
+            runCatching {
+                val tilesObj = JSONObject()
+                for ((key, decks) in snapshot) {
+                    val arr = JSONArray()
+                    for (deck in decks) {
+                        val pts = JSONArray()
+                        for (p in deck.points) pts.put(JSONObject().put("lat", p.lat).put("lng", p.lng))
+                        arr.put(
+                            JSONObject()
+                                .put("pts", pts)
+                                .put("l", deck.layer)
+                                .put("name", deck.name)
+                                .put("oneWay", deck.oneWay)
+                                .put("lanes", deck.lanes)
+                        )
+                    }
+                    tilesObj.put(key, arr)
+                }
+                val file = java.io.File(host.cacheDir, "flyover_cache.json")
+                file.writeText(JSONObject().put("tiles", tilesObj).toString())
+            }
+        }.start()
+    }
+
+    private fun rebuildViewportDecksFromCache() {
+        val combined = ArrayList<RoadLevelOverlay.BridgeDeck>()
+        synchronized(flyoverTileCache) {
+            for (list in flyoverTileCache.values) combined += list
+        }
+        viewportBridgeDecks = combined
+    }
+
     private fun toggleFlyover3d() {
         if (!mapReady) {
             host.toast("Can't build 3D flyover: Map is still loading")
@@ -2744,13 +2829,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (!flyover3dOn) {
             flyover3dGen++
             setFlyoverLoader(false)
+            // Keep all built flyovers saved in memory for instant restore when toggled back ON.
             jsEval("if (window.setFlyover3dEnabled) window.setFlyover3dEnabled(false);")
-            host.toast("3D flyover off")
+            host.toast("3D flyover hidden (saved in memory)")
             return
         }
+        loadFlyoverCacheIfNeeded()
         jsEval("if (window.setFlyover3dEnabled) window.setFlyover3dEnabled(true);")
         pushRoadLevels()
-        setFlyoverLoader(true, "Building 3D…")
         jsEval("if (window.requestFlyoverViewport) window.requestFlyoverViewport(true);")
     }
 
@@ -2766,12 +2852,27 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             }
             return
         }
-        val key = String.format(Locale.US, "%.3f,%.3f,%.3f,%.3f", south, west, north, east)
-        if (!forceToast && key == flyoverBboxKey && viewportBridgeDecks.isNotEmpty()) {
+        loadFlyoverCacheIfNeeded()
+        // Quantize to ~1.1km center tile so small pans reuse cached roads instantly.
+        val cLat = Math.round(((south + north) * 0.5) * 100.0) / 100.0
+        val cLng = Math.round(((west + east) * 0.5) * 100.0) / 100.0
+        val tileKey = String.format(Locale.US, "%.2f,%.2f", cLat, cLng)
+        val cachedForTile = synchronized(flyoverTileCache) { flyoverTileCache[tileKey] }
+        if (cachedForTile != null && cachedForTile.isNotEmpty()) {
+            setFlyoverLoader(false)
+            flyoverBboxKey = tileKey
+            pushRoadLevels()
+            if (forceToast) {
+                val namedCount = cachedForTile.count { it.name.isNotBlank() }
+                host.toast("3D flyover restored from cache: ${cachedForTile.size} bridge(s)" + if (namedCount > 0) " ($namedCount named)" else "")
+            }
+            return
+        }
+        if (!forceToast && tileKey == flyoverBboxKey && viewportBridgeDecks.isNotEmpty()) {
             setFlyoverLoader(false)
             return
         }
-        flyoverBboxKey = key
+        flyoverBboxKey = tileKey
         val gen = ++flyover3dGen
         setFlyoverLoader(true, "Building 3D…")
         Thread {
@@ -2781,18 +2882,26 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 setFlyoverLoader(false)
                 AppLog.d("Flyover3D", "viewport: ${result.status}")
                 if (result.bridges.isNotEmpty()) {
-                    viewportBridgeDecks = result.bridges
+                    synchronized(flyoverTileCache) {
+                        while (flyoverTileCache.size >= 40) {
+                            val oldest = flyoverTileCache.keys.firstOrNull() ?: break
+                            flyoverTileCache.remove(oldest)
+                        }
+                        flyoverTileCache[tileKey] = result.bridges
+                    }
+                    rebuildViewportDecksFromCache()
+                    saveFlyoverCacheAsync()
                     pushRoadLevels()
                     if (forceToast) {
                         val namedCount = result.bridges.count { it.name.isNotBlank() }
                         host.toast("3D flyover built: ${result.bridges.size} bridge(s)" + if (namedCount > 0) " ($namedCount named)" else "")
                     }
                 } else {
-                    val hasFallback = nearbyBridgeDecks.isNotEmpty() || FlyoverApproach.decksFromSteps(routeSteps).isNotEmpty()
+                    val hasFallback = viewportBridgeDecks.isNotEmpty() || nearbyBridgeDecks.isNotEmpty() || FlyoverApproach.decksFromSteps(routeSteps).isNotEmpty()
                     if (hasFallback) {
                         pushRoadLevels()
                         if (forceToast && !result.status.startsWith("ok")) {
-                            host.toast("Using route flyover (Overpass: ${result.status})")
+                            host.toast("Using saved/route flyovers (Overpass: ${result.status})")
                         }
                     } else if (forceToast) {
                         val reason = if (result.status.startsWith("ok")) {

@@ -51,17 +51,29 @@ object RoadLevelOverlay {
         if (!south.isFinite() || !west.isFinite() || !north.isFinite() || !east.isFinite()) {
             return Result(emptyList(), emptyList(), "invalid viewport bounds")
         }
-        val s = min(south, north)
-        val n = max(south, north)
-        val w = min(west, east)
-        val e = max(west, east)
+        var s = min(south, north)
+        var n = max(south, north)
+        var w = min(west, east)
+        var e = max(west, east)
         // Guard against huge continent-sized queries
         if (n - s > 0.12 || e - w > 0.12) {
             return Result(emptyList(), emptyList(), "zoom in closer to load flyovers")
         }
+        // Clamp large viewports to a tight ~2.7km box around screen center so Overpass responds fast instead of 504.
+        val maxSpan = 0.024
+        val cLat = (s + n) * 0.5
+        val cLng = (w + e) * 0.5
+        if (n - s > maxSpan) {
+            s = cLat - maxSpan * 0.5
+            n = cLat + maxSpan * 0.5
+        }
+        if (e - w > maxSpan) {
+            w = cLng - maxSpan * 0.5
+            e = cLng + maxSpan * 0.5
+        }
         return try {
-            val bbox = String.format(Locale.US, "%.6f,%.6f,%.6f,%.6f", s, w, n, e)
-            val query = "[out:json][timeout:18];(way[highway][bridge]($bbox);" +
+            val bbox = String.format(Locale.US, "%.5f,%.5f,%.5f,%.5f", s, w, n, e)
+            val query = "[out:json][timeout:8];(way[highway][bridge]($bbox);" +
                 "way[highway][name~\"Flyover|Overpass|Viaduct\",i]($bbox););out tags geom;"
             val outcome = queryRoads(query)
             val elements = outcome.elements
@@ -187,6 +199,7 @@ object RoadLevelOverlay {
         val errors = ArrayList<String>()
         val endpoints = listOf(
             "coffee" to "https://overpass.private.coffee/api/interpreter",
+            "lz4" to "https://lz4.overpass-api.de/api/interpreter",
             "de" to "https://overpass-api.de/api/interpreter",
             "kumi" to "https://overpass.kumi.systems/api/interpreter",
         )
@@ -194,8 +207,8 @@ object RoadLevelOverlay {
             val conn = runCatching { URL(endpoint).openConnection() as HttpURLConnection }.getOrNull() ?: continue
             try {
                 conn.requestMethod = "POST"
-                conn.connectTimeout = 4_000
-                conn.readTimeout = 20_000
+                conn.connectTimeout = 3_500
+                conn.readTimeout = 9_500
                 conn.doOutput = true
                 conn.setRequestProperty("User-Agent", "MayureshAccessNav/1.0 (route road levels)")
                 conn.setRequestProperty("Accept", "application/json")
