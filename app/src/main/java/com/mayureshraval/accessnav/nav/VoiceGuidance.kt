@@ -181,8 +181,11 @@ class VoiceGuidance(context: Context) {
                 field = value.coerceIn(MODE_MUTE, MODE_CONCISE)
             }
 
-        private var lastSpokenKey: String = ""
+        private var lastStep = -1
+        private var arrivalSpoken = false
         private var lastMilestoneBand: Int = -1
+        private data class Approach(val band: Int, val at: Long)
+        private var lastApproach: Approach? = null
         private var lastSpokenRerouteAt: Long = 0L
 
         private fun instructionWithFollowing(state: RouteNavigator.GuidanceState): String {
@@ -194,8 +197,10 @@ class VoiceGuidance(context: Context) {
         }
 
         fun reset() {
-            lastSpokenKey = ""
+            lastStep = -1
+            arrivalSpoken = false
             lastMilestoneBand = -1
+            lastApproach = null
             lastSpokenRerouteAt = 0L
         }
 
@@ -206,29 +211,35 @@ class VoiceGuidance(context: Context) {
             val firstPart = if (firstGuidance != null && !firstGuidance.arrived && !firstGuidance.offRoute &&
                 distanceBand(firstGuidance.metersToTurn) > 0
             ) {
-                " " + turnPrompt(firstGuidance, distanceBand(firstGuidance.metersToTurn)).orEmpty()
+                turnPrompt(firstGuidance, distanceBand(firstGuidance.metersToTurn), System.currentTimeMillis())?.let { " $it" }.orEmpty()
             } else ""
             return "Starting two wheeler navigation to $destLabel.$firstPart"
         }
 
-        private fun turnPrompt(state: RouteNavigator.GuidanceState, band: Int): String? {
-            val key = "${state.stepIndex}|${state.voiceInstruction}"
-            if (key != lastSpokenKey) {
-                lastSpokenKey = key
+        private fun turnPrompt(state: RouteNavigator.GuidanceState, band: Int, nowMs: Long): String? {
+            if (state.stepIndex < lastStep) return null
+            if (state.stepIndex != lastStep) {
+                lastStep = state.stepIndex
                 lastMilestoneBand = 0
+                lastApproach = null
             }
             val previousBand = lastMilestoneBand
             if (band <= previousBand) return null
             lastMilestoneBand = band
             val final = band == FINAL_TURN_BAND
+            // A jump past a window consumes it. Never announce the missed distance later.
+            if (!final && (state.metersToTurn < approachMeters[band - 1] - 25 ||
+                    lastApproach?.let { nowMs - it.at < 3_000L } == true)
+            ) return null
             if (mode == MODE_ALERTS_ONLY && !final) return null
-            if (mode == MODE_CONCISE && final && previousBand == FINAL_TURN_BAND - 1) return null
+            if (mode == MODE_CONCISE && final && lastApproach?.band == FINAL_TURN_BAND - 1) return null
             val side = keepDirection(state.voiceInstruction)
             val instruction = when {
                 side != null && !final -> side
                 mode == MODE_CONCISE -> conciseInstruction(state.voiceInstruction)
                 else -> instructionWithFollowing(state)
             }
+            if (!final) lastApproach = Approach(band, nowMs)
             return if (final) instruction else "In ${formatSpokenDistance(state.metersToTurn)}, $instruction"
         }
 
@@ -239,9 +250,8 @@ class VoiceGuidance(context: Context) {
         ): String? {
             if (mode == MODE_MUTE) return null
             if (state.arrived) {
-                val key = "arrived|$destLabel"
-                if (lastSpokenKey != key) {
-                    lastSpokenKey = key
+                if (!arrivalSpoken) {
+                    arrivalSpoken = true
                     return if (mode == MODE_CONCISE) "Arrived." else "You have arrived at $destLabel."
                 }
                 return null
@@ -253,7 +263,7 @@ class VoiceGuidance(context: Context) {
                 }
                 return null
             }
-            return turnPrompt(state, distanceBand(state.metersToTurn))
+            return turnPrompt(state, distanceBand(state.metersToTurn), nowMs)
         }
     }
 
@@ -290,17 +300,14 @@ class VoiceGuidance(context: Context) {
             else -> "All"
         }
 
-        private const val FINAL_TURN_BAND = 5
+        private const val FINAL_TURN_BAND = 4
+        private val approachMeters = doubleArrayOf(300.0, 200.0, 100.0)
 
-        /** Increasing bands at 500, 300, 150, 100 and 25 metres. */
+        /** Advance reminders at 300, 200 and 100 metres, followed by the turn itself. */
         internal fun distanceBand(meters: Double): Int = when {
             !meters.isFinite() -> 0
             meters <= 25.0 -> FINAL_TURN_BAND
-            meters <= 100.0 -> 4
-            meters <= 150.0 -> 3
-            meters <= 300.0 -> 2
-            meters <= 500.0 -> 1
-            else -> 0
+            else -> approachMeters.indexOfLast { meters <= it } + 1
         }
 
         private val keepSide = Regex("""\b(?:keep|bear|stay)\s+(left|right)\b""", RegexOption.IGNORE_CASE)
