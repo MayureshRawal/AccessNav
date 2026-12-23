@@ -2,6 +2,7 @@ package com.mayureshraval.accessnav.ui
 
 import android.app.Dialog
 import android.net.Uri
+import android.view.Gravity
 import android.view.View
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -17,8 +18,24 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 internal object ExpandedRideMap {
+    fun preview(ui: Ui, canvas: RouteView, open: (satellite: Boolean) -> Unit): FrameLayout =
+        FrameLayout(ui.ctx).apply {
+            background = ui.rounded(Palette.INSET, 14)
+            clipToOutline = true
+            canvas.bottomControlsDp = 54
+            addView(canvas, FrameLayout.LayoutParams(-1, ui.dp(292)))
+            val controls = ui.hstack(8,
+                ui.button("Expand", Ui.Btn.SECONDARY, 44) { open(false) },
+                ui.button("View in Satellite", Ui.Btn.SECONDARY, 44) { open(true) },
+            )
+            addView(controls, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
+                marginEnd = ui.dp(8)
+                bottomMargin = ui.dp(8)
+            })
+        }
+
     fun show(host: MainActivity, title: String, paths: List<List<RoutePoint>>,
-        observations: List<RideHistoryAnalysis.Observation>, stops: List<Pair<Double, Double>>) {
+        observations: List<RideHistoryAnalysis.Observation>, startInSatellite: Boolean = false) {
         val ui = host.ui
         val prefs = host.prefs
         var mode = prefs.routeColours
@@ -26,7 +43,6 @@ internal object ExpandedRideMap {
             .filter { it.size >= 2 }
         val canvas = RouteView(ui.ctx, zoomable = true).apply {
             roadObservations = observations
-            this.stops = stops
             onObservationTap = { showObservations(host, it) }
         }
         val mapFrame = FrameLayout(ui.ctx).apply { addView(canvas, FrameLayout.LayoutParams(-1, -1)) }
@@ -47,7 +63,7 @@ internal object ExpandedRideMap {
                 else -> "Recorded GPS path"
             }
         }
-        val sourcePicker = ui.segmented(listOf("Canvas", "Satellite"), 0, fill = true) { source ->
+        fun showSource(source: Int) {
             canvas.visibility = if (source == 0) View.VISIBLE else View.GONE
             satelliteMessage.visibility = View.GONE
             satellite?.visibility = if (source == 0) View.GONE else View.VISIBLE
@@ -72,7 +88,7 @@ internal object ExpandedRideMap {
                     satellite = web
                     mapFrame.addView(web, FrameLayout.LayoutParams(-1, -1))
                     Thread {
-                        val html = buildSatellitePage(host, key, recorded, observations, stops)
+                        val html = buildSatellitePage(host, key, recorded, observations)
                         host.runOnUiThread {
                             if (dialog.isShowing && satellite === web) {
                                 web.loadDataWithBaseURL("https://localhost/", html, "text/html", "UTF-8", null)
@@ -82,6 +98,8 @@ internal object ExpandedRideMap {
                 }
             }
         }
+        val initialSource = if (startInSatellite) 1 else 0
+        val sourcePicker = ui.segmented(listOf("Canvas", "Satellite"), initialSource, fill = true, onPick = ::showSource)
         val controls = ui.vstack(7,
             ui.hstack(8, ui.text(title, 17f, Palette.TEXT, Ui.Weight.BOLD), ui.button("Close", Ui.Btn.SECONDARY, 42) {
                 dialog.dismiss()
@@ -114,6 +132,7 @@ internal object ExpandedRideMap {
         syncMode()
         dialog.show()
         dialog.window?.setLayout(-1, -1)
+        showSource(initialSource)
     }
 
     fun showObservations(host: MainActivity, observations: List<RideHistoryAnalysis.Observation>) {
@@ -129,7 +148,7 @@ internal object ExpandedRideMap {
     }
 
     private fun buildSatellitePage(host: MainActivity, key: String, paths: List<List<RoutePoint>>,
-        observations: List<RideHistoryAnalysis.Observation>, stops: List<Pair<Double, Double>>): String {
+        observations: List<RideHistoryAnalysis.Observation>): String {
         val prefs = host.prefs
         val top = paths.asSequence().flatten().maxOf { it.speedKmh }.coerceAtLeast(30)
         fun color(value: Int) = "#%06x".format(value and 0xffffff)
@@ -149,12 +168,8 @@ internal object ExpandedRideMap {
             }
             rides.put(samples)
         }
-        val stopLocations = JSONArray()
-        for ((lat, lng) in stops) if (lat in -90.0..90.0 && lng in -180.0..180.0)
-            stopLocations.put(JSONArray().put(lat).put(lng))
         return host.assets.open("ride_satellite.html").bufferedReader().use { it.readText() }
-            .replace("__RIDES__", rides.toString())
-            .replace("__STOPS__", stopLocations.toString()).replace("__API_KEY__", Uri.encode(key))
+            .replace("__RIDES__", rides.toString()).replace("__API_KEY__", Uri.encode(key))
     }
 
     private val JSONObjectNull = org.json.JSONObject.NULL

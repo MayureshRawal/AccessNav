@@ -137,9 +137,8 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
         invalidate()
     }
 
-    /** Where the trip stopped, drawn as amber dots. */
-    var stops: List<Pair<Double, Double>> = emptyList()
-        set(v) { field = v; invalidate() }
+    /** Reserve space for controls over the bottom of a preview. */
+    internal var bottomControlsDp = 0
 
     internal var roadObservations: List<RideHistoryAnalysis.Observation> = emptyList()
         set(value) {
@@ -164,7 +163,7 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
     override fun onDraw(canvas: Canvas) {
         drawnRoadPoints = FloatArray(0)
         val wf = width.toFloat()
-        val hf = height.toFloat()
+        val hf = (height - bottomControlsDp * d).coerceAtLeast(1f)
         canvas.drawColor(if (Palette.isLight) Color.rgb(236, 237, 242) else Color.rgb(18, 19, 24))
         if (!thumbnail) drawGrid(canvas)
         if (xy.size < 2 || stationary || Route.isStationary(points)) {
@@ -206,7 +205,7 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
         }
         if (zoomable) view.mapPoints(pts)
 
-        val w = (if (thumbnail) 3f else 4f) * d
+        val w = if (thumbnail) 3f * d else routeStrokeWidth(pts, segmentStarts, wf, hf, d)
         path.reset()
         path.moveTo(pts[0], pts[1])
         for (i in 1 until xy.size) {
@@ -214,7 +213,7 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
             else path.lineTo(pts[2 * i], pts[2 * i + 1])
         }
         if (!thumbnail) {
-            shadow.strokeWidth = w + 3 * d
+            shadow.strokeWidth = w * 1.75f
             canvas.drawPath(path, shadow)
         }
         line.strokeWidth = w
@@ -241,7 +240,7 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
                 canvas.drawLine(pts[2 * i - 2], pts[2 * i - 1], pts[2 * i], pts[2 * i + 1], line)
             }
         }
-        if (thumbnail) return
+        if (thumbnail || mode == Prefs.ROUTE_ROADSENSE) return
 
         // Start (green) and end (white ring).
         val r = 6 * d
@@ -258,18 +257,6 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
         dot.color = Color.rgb(18, 19, 24)
         canvas.drawCircle(ex, ey, r * 0.4f, dot)
 
-        // Stops are plotted at their recorded GPS coordinates.
-        val lat0 = (points.minOf { it.lat } + points.maxOf { it.lat }) / 2
-        val lngScale = Math.cos(Math.toRadians(lat0)) * 111_320.0
-        fun marker(lat: Double, lng: Double, color: Int, radius: Float) {
-            val position = floatArrayOf((lng * lngScale * s + ox).toFloat(), (-lat * 111_320.0 * s + oy).toFloat())
-            if (zoomable) view.mapPoints(position)
-            dot.color = Color.rgb(18, 19, 24)
-            canvas.drawCircle(position[0], position[1], radius + 1.5f * d, dot)
-            dot.color = color
-            canvas.drawCircle(position[0], position[1], radius, dot)
-        }
-        for ((lat, lng) in stops) marker(lat, lng, Palette.WARN, r * 0.85f)
         // Top speed marker.
         val f = Route.fastest(points)
         if (mode == Prefs.ROUTE_SPEED && f >= 0 && points[f].speedKmh > 0) {
