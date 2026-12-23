@@ -129,7 +129,9 @@
       try {
         map.moveCamera({ heading: norm });
       } catch (_) {}
-      if (onHeading) onHeading(norm);
+      // Always report the map's actual heading so the compass and rider icon
+      // never spin out of sync when the map ignores heading (e.g. RASTER mode).
+      if (onHeading) onHeading(normHeading(readHeading()));
     }
 
     function scheduleHeading(heading) {
