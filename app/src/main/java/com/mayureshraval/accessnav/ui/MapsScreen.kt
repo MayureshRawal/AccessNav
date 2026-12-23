@@ -3,6 +3,7 @@ package com.mayureshraval.accessnav.ui
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
+import com.mayureshraval.accessnav.nav.RoutePractice
 import com.mayureshraval.accessnav.nav.ArrivalCheck
 import com.mayureshraval.accessnav.nav.HelpPlace
 import android.content.Context
@@ -156,6 +157,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var warningRoute: List<GeoPoint> = emptyList()
     private var flyoverAhead: FlyoverApproach.Hit? = null
     private val flyoverNotices = FlyoverApproach.Notices()
+    private class PracticeRide(val route: RoutePractice, val voice: VoiceGuidance) {
+        var position = route.at(0.0)
+        var guidance: RouteNavigator.GuidanceState? = null
+        var flyover: FlyoverApproach.Hit? = null
+        val notices = FlyoverApproach.Notices()
+        var clock = System.currentTimeMillis()
+    }
+    private var practiceRide: PracticeRide? = null
 
     // Bike-restricted roads (expressways, sea links, no-motorcycle flyovers) along the route.
     private val bikeSpanCache = HashMap<String, List<BikeRestrictions.Span>>()
@@ -301,7 +310,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         override fun run() {
             if (!navActive || !screenVisible) return
             val dest = destPos
-            if (dest != null) checkPossibleArrival(dest, destLabel ?: "Destination")
+            if (dest != null && practiceRide == null) checkPossibleArrival(dest, destLabel ?: "Destination")
             if (navActive && screenVisible) uiHandler.postDelayed(this, 2_000L)
         }
     }
@@ -476,6 +485,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     // 3D API Map HUD widgets
     private val navTopWrap: LinearLayout
+    private val practiceControls: LinearLayout
+    private val practiceDistance: TextView
     private val navBannerCard: LinearLayout
     private val navThenPill: LinearLayout
     private val fasterAltBanner: LinearLayout
@@ -904,6 +915,18 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             setPadding(ui.dp(12), ui.dp(7), ui.dp(12), ui.dp(7))
             visibility = View.GONE
         }
+        practiceDistance = ui.text("", 12f, Palette.TEXT, Ui.Weight.BOLD)
+        practiceControls = ui.vstack(4,
+            practiceDistance,
+            ui.hstack(6,
+                ui.button("Reset", Ui.Btn.SECONDARY, 42) { practiceRide?.let { movePractice(it.route.at(0.0), reset = true) } },
+                ui.button("Exit test", Ui.Btn.SECONDARY, 42) { stopPractice(resumeNavigation = true) },
+            ),
+        ).apply {
+            background = ui.floatingPanel(Palette.SHEET, 14, Palette.BORDER)
+            setPadding(ui.dp(8), ui.dp(6), ui.dp(8), ui.dp(6))
+            visibility = View.GONE
+        }
         navTopWrap = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -913,6 +936,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             })
             addView(navThenPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = ui.dp(4)
+            })
+            addView(practiceControls, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ui.dp(6)
             })
             addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
                 if (visibility == View.VISIBLE && (navActive || externalNavSnap != null)) {
@@ -1385,6 +1411,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 bottomMargin = ui.dp(8)
             })
             addView(ui.hstack(6, layerTrafficPill, layerTiltPill, weighted = true))
+            addView(ui.button("Test ride", Ui.Btn.SECONDARY, 44) { startPractice() })
         }
 
         rightControlsCol = LinearLayout(ui.ctx).apply {
@@ -1809,6 +1836,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     override fun onHide() {
         screenVisible = false
+        stopPractice()
         stopArrivalPoll()
         calDialog?.dismiss()
         NavRepository.setAppForeground(false)
@@ -1827,6 +1855,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     fun onDestroyMap() {
+        stopPractice()
         stopArrivalPoll()
         cancelGmapsDestPrompt()
         suggestRunnable?.let { uiHandler.removeCallbacks(it) }
@@ -1847,6 +1876,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     fun clearRouteIfOpen(): Boolean {
+        if (practiceRide != null) {
+            stopPractice(resumeNavigation = true)
+            return true
+        }
         if (layerPopupOpen || voicePopupOpen) {
             layerPopupOpen = false
             voicePopupOpen = false
@@ -2029,6 +2062,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun switchToMinimal() {
+        stopPractice()
         prefs.mapsView3d = false
         mode = Mode.MINIMAL
         pause3dMap()
@@ -2171,9 +2205,27 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     refreshDestPhotos(dest, destPlaceId, destPhotoNames, destLabel)
                 }
                 jsEval("setTilt(${if (is3dTilt) (if (isNav) 56 else 48) else 0}); setTraffic($trafficOn); setSatellite($satelliteOn); setTravelMode(${prefs.travelMode}); setNavCameraMode($isNav); setPinMode($pinDropMode);")
-                drawHelpPins(fit = fitHelpPinsWhenReady)
+                if (practiceRide != null) {
+                    jsEval("setPracticeMode(true, false);")
+                    updateScooterOnMap(animate = false)
+                }
+                drawHelpPins(fit = fitHelpPinsWhenReady && practiceRide == null)
                 fitHelpPinsWhenReady = false
             }
+        }
+
+        @JavascriptInterface
+        fun onPracticeTap(lat: Double, lng: Double) {
+            if (!lat.isFinite() || !lng.isFinite() || lat !in -90.0..90.0 || lng !in -180.0..180.0) return
+            host.runOnUiThread {
+                practiceRide?.route?.nearest(RouteNavigator.LatLngPoint(lat, lng))?.let { movePractice(it) }
+            }
+        }
+
+        @JavascriptInterface
+        fun onPracticeTick(metres: Double) {
+            if (!metres.isFinite()) return
+            host.runOnUiThread { practiceRide?.route?.at(metres)?.let { movePractice(it) } }
         }
 
         @JavascriptInterface
@@ -2192,7 +2244,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         @JavascriptInterface
         fun onSelectAltRoute(idx: Int) {
             host.runOnUiThread {
-                if (idx in routeOptions.indices && idx != selectedRouteIndex) {
+                if (practiceRide == null && idx in routeOptions.indices && idx != selectedRouteIndex) {
                     previewRouteOption(idx)
                 }
             }
@@ -2220,6 +2272,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         @JavascriptInterface
         fun onLongPress(lat: Double, lng: Double) {
             host.runOnUiThread {
+                if (practiceRide != null) return@runOnUiThread
                 exitPinDropMode()
                 clearInspectedPlace(keepRouteClear = true)
                 setDestination(GeoPoint(lat, lng), "Pinned Destination")
@@ -2304,6 +2357,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun updateScooterOnMap(animate: Boolean) {
+        practiceRide?.position?.let { point ->
+            jsEval("updateScooter(${point.point.latitude}, ${point.point.longitude}, ${point.bearing}, false, 0, true, true, 0);")
+            jsEval("setRouteProgress(${point.segment}, ${point.point.latitude}, ${point.point.longitude});")
+            return
+        }
         val pos = currentPos ?: return
         val lock = if (animate && followScooter) "true" else "false"
         val isNav = navActive || externalNavSnap != null
@@ -2317,6 +2375,74 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val offsetFraction = if (isNav && followScooter) riderCameraOffset() else 0f
         jsEval("updateScooter(${pos.latitude}, ${pos.longitude}, $currentBearing, $lock, $tiltDeg, $navFlag, $northFlag, $offsetFraction);")
         pushRouteProgressToJs(force = false)
+    }
+
+    private fun startPractice() {
+        if (!mapReady || destPos == null || activeRoutePoints.size < 2 || routeSteps.isEmpty() || rerouteInFlight) {
+            host.toast("Plan a route with turn directions before starting a test ride")
+            return
+        }
+        if (externalNavSnap != null) {
+            host.toast("End Google Maps navigation before starting a test ride")
+            return
+        }
+        layerPopupOpen = false
+        voicePopupOpen = false
+        hideSuggestions()
+        searchInput.clearFocus()
+        hideKeyboard()
+        exitPinDropMode()
+        arrivalDialog?.dismiss()
+        voice.pauseAudio()
+        val route = RoutePractice(activeRoutePoints.map { it.toNav() }, routeSteps)
+        val testVoice = VoiceGuidance(host).apply {
+            mode = prefs.voiceMode
+            speechVolume = prefs.navVoiceVolume
+            speechLocale = prefs.navVoiceLocale
+        }
+        practiceRide = PracticeRide(route, testVoice)
+        updateControlPills()
+        jsEval("setPracticeMode(true, true);")
+        movePractice(route.at(0.0), reset = true)
+    }
+
+    private fun movePractice(position: RoutePractice.Position, reset: Boolean = false) {
+        val practice = practiceRide ?: return
+        val dest = destPos ?: return
+        val label = destLabel ?: "Destination"
+        if (reset || position.metres + 1.0 < practice.position.metres) {
+            practice.voice.reset()
+            practice.notices.reset()
+        }
+        val elapsed = (abs(position.metres - practice.position.metres) * 120).toLong()
+        practice.clock += elapsed
+        practice.position = position
+        val guidance = practice.route.guidance(position, dest.toNav(), label, prefs.leftHandTraffic)
+        practice.guidance = guidance
+        val hit = flyoverFor(guidance, position)
+        practice.flyover = hit
+        val notice = hit?.let { practice.notices.take(it, guidance.remainingMeters) }
+        practice.voice.onGuidanceUpdate(guidance, label, notice,
+            flyoverIsNextTurn = hit?.key == "step:${guidance.stepIndex + 1}", nowMs = practice.clock)
+        practiceDistance.text = "Test ride · ${formatDist(position.metres)} / ${formatDist(practice.route.length)} · Tap the line"
+        updateScooterOnMap(animate = false)
+        refresh3dHud()
+    }
+
+    private fun stopPractice(resumeNavigation: Boolean = false) {
+        val practice = practiceRide ?: return
+        practiceRide = null
+        practice.voice.shutdown()
+        jsEval("setPracticeMode(false, false);")
+        if (lastProgressSegIdx < 0 || lastProgressPoint == null) jsEval("setRouteProgress(-1, null, null);")
+        else pushRouteProgressToJs(force = true)
+        practiceControls.visibility = View.GONE
+        if (resumeNavigation) {
+            updateScooterOnMap(animate = followScooter)
+            if (navActive) updateInAppGuidance()
+            updateControlPills()
+            refresh3dHud()
+        }
     }
 
     private fun riderCameraOffset(): Float {
@@ -2501,14 +2627,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         jsEval("setRoadLevels($json);")
     }
 
-    private fun flyoverFor(guidance: RouteNavigator.GuidanceState): FlyoverApproach.Hit? {
+    private fun flyoverFor(guidance: RouteNavigator.GuidanceState, simulated: RoutePractice.Position? = null): FlyoverApproach.Hit? {
         if (guidance.offRoute || guidance.arrived || prefs.travelMode == Prefs.TRAVEL_WALK) return null
         val named = FlyoverApproach.namedAhead(routeSteps, guidance)
-        val position = lastProgressPoint
-        val freshSnap = System.currentTimeMillis() - lastSnappedAtMs in 0L..4_000L
-        val mapped = if (position != null && freshSnap && lastProgressSegIdx >= 0 && roadLevelRoute == activeRoutePoints) {
+        val position = simulated?.point?.let { GeoPoint(it.latitude, it.longitude) } ?: lastProgressPoint
+        val segment = simulated?.segment ?: lastProgressSegIdx
+        val freshSnap = simulated != null || System.currentTimeMillis() - lastSnappedAtMs in 0L..4_000L
+        val mapped = if (position != null && freshSnap && segment >= 0 && roadLevelRoute == activeRoutePoints) {
             FlyoverApproach.mappedAhead(roadLevelSpans, roadLevelPoints, roadLevelDistances,
-                lastProgressSegIdx, RoadLevelOverlay.Point(position.latitude, position.longitude))
+                segment, RoadLevelOverlay.Point(position.latitude, position.longitude))
         } else null
         if (named != null && mapped != null && kotlin.math.abs(named.metres - mapped.metres) < 110) return named
         return listOfNotNull(named, mapped).minByOrNull { it.metres }
@@ -3114,7 +3241,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 AppLog.d("Maps", "Guidance update failed: ${e.javaClass.simpleName}: ${e.message}")
             }
         }
-        checkBikeRestrictionAhead()
+        if (practiceRide == null) checkBikeRestrictionAhead()
         if (mode == Mode.API_3D) {
             updateScooterOnMap(animate = followScooter)
             refresh3dHud()
@@ -3649,6 +3776,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun yieldInAppToExternalNav(snap: NavSnapshot?) {
+        stopPractice()
         if (!navActive && snap == null) return
         resetArrivalCheck()
         navActive = false
@@ -4852,7 +4980,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun syncBottomChrome() {
         if (!viewsReady) return
-        val hideForEditing = searchEditingWhileLocked || searchInput.hasFocus() || suggestionsCard.visibility == View.VISIBLE
+        val hideForEditing = practiceRide != null || searchEditingWhileLocked || searchInput.hasFocus() || suggestionsCard.visibility == View.VISIBLE
         bottomStack.visibility = if (hideForEditing) View.GONE else View.VISIBLE
         rightControlsCol.visibility = if (hideForEditing) View.GONE else View.VISIBLE
         if (hideForEditing) {
@@ -5405,6 +5533,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         photoNames: List<String> = emptyList(),
         startNavOnReady: Boolean = false,
     ) {
+        stopPractice()
         val samePlace = (placeId != null && placeId == destPlaceId) ||
             (destPos != null && abs(destPos!!.latitude - target.latitude) < 1e-4 && abs(destPos!!.longitude - target.longitude) < 1e-4 && label == destLabel)
         val mergedPhotoNames = when {
@@ -5608,6 +5737,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun stopInAppNavigation(clearRouteToo: Boolean) {
+        stopPractice()
         rerouteGen++
         rerouteInFlight = false
         resetArrivalCheck()
@@ -5717,7 +5847,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun updateInAppGuidance(announceStart: Boolean = false) {
-        if (!navActive) return
+        if (!navActive || practiceRide != null) return
         if (NavRepository.shouldYieldInAppToExternal()) {
             yieldInAppToExternalNav(NavRepository.latestExternal ?: NavRepository.current)
             return
@@ -5768,8 +5898,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         flyoverAhead = flyoverFor(guidance)
         applyVoiceSettings()
         val flyoverNotice = flyoverAhead?.let { flyoverNotices.take(it, guidance.remainingMeters) }
-        if (announceStart) voice.onNavigationStarted(label, guidance, flyoverNotice)
-        else voice.onGuidanceUpdate(guidance, label, flyoverNotice)
+        val flyoverIsNext = flyoverAhead?.key == "step:${guidance.stepIndex + 1}"
+        if (announceStart) voice.onNavigationStarted(label, guidance, flyoverNotice, flyoverIsNext)
+        else voice.onGuidanceUpdate(guidance, label, flyoverNotice, flyoverIsNext)
 
         val etaTime = LocalTime.now().plusSeconds(remainingSeconds.toLong())
         NavRepository.update(
@@ -6643,6 +6774,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun clearRoute() {
+        stopPractice()
         resetArrivalCheck()
         hideBikeBanner()
         searchGen++
@@ -6767,6 +6899,29 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun refresh3dHud() {
+        practiceRide?.let { ride ->
+            val guidance = ride.guidance ?: return
+            searchBar.visibility = View.GONE
+            pinBanner.visibility = View.GONE
+            navTopWrap.visibility = View.VISIBLE
+            navStatusBadge.text = "TEST RIDE"
+            navStatusBadge.setTextColor(0xFFFFE08A.toInt())
+            navStatusBadge.visibility = View.VISIBLE
+            navTurnRing.set(TurnArt.of(guidance.icon), guidance.metersToTurn)
+            navDistText.text = formatDist(guidance.metersToTurn)
+            navInstrText.text = guidance.instruction
+            navThenText.text = guidance.nextInstruction?.let { "Then · $it" }
+            navThenPill.visibility = if (guidance.nextInstruction.isNullOrBlank()) View.GONE else View.VISIBLE
+            val flyover = ride.flyover
+            navFlyoverPill.visibility = if (flyover == null) View.GONE else View.VISIBLE
+            if (flyover != null) navFlyoverPill.text = listOfNotNull(flyover.name, formatDist(flyover.metres), flyover.side).joinToString(" · ")
+            practiceControls.visibility = View.VISIBLE
+            hideBikeBanner()
+            fasterAltBanner.visibility = View.GONE
+            navSpeedBubble.visibility = View.GONE
+            syncBottomChrome()
+            return
+        }
         val liveSpeed = DashService.liveBike?.speedKmh ?: currentSpeedKmh
         speedChip.text = "$liveSpeed km/h"
         val dest = destPos
@@ -7678,6 +7833,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
               <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
               <style>
                 html, body, #map { margin:0; padding:0; width:100%; height:100%; background:#121622; overflow:hidden; }
+                .practice-tick-label { text-shadow: 0 1px 3px #000, 0 0 4px #000; }
               </style>
             </head>
             <body>
@@ -7848,7 +8004,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     // Google Maps markers remain attached while the camera zooms/pans.
                     // Recreating them on every camera/tiles event caused visible blinking.
                     // Ignore the browser's early context-menu gesture; pin placement requires a deliberate 5-second hold.
+                    map.addListener('idle', drawPracticeTicks);
                     map.addListener('click', (e) => {
+                      if (practiceEnabled) return;
                       if (pinModeActive && e && e.latLng) {
                         pinModeActive = false;
                         AccessBridge.onLongPress(e.latLng.lat(), e.latLng.lng());
@@ -8443,6 +8601,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
                 function drawRouteLines(points, spans, alts, activeLabel) {
                   clearRouteLinesOnly();
+                  if (practiceEnabled) alts = [];
                   if (!map || !points || points.length < 2) return;
                   const activeIndex = activeLabel && activeLabel.number ? activeLabel.number - 1 : 0;
                   const all = [{ idx: activeIndex, pts: points }]
@@ -8717,6 +8876,89 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   map.panTo(dest);
                 };
 
+                let practiceEnabled = false, practiceLine = null, practiceTicks = [], practiceMarkers = [];
+
+                function routeRuler(points) {
+                  if (points.length < 2) return [];
+                  const ticks = [{position: points[0], metres: 0, bearing: 0}];
+                  let total = 0, next = 50;
+                  for (let i = 1; i < points.length; i++) {
+                    const a = points[i - 1], b = points[i];
+                    const radians = Math.PI / 180;
+                    const q = Math.sin((b.lat - a.lat) * radians / 2) ** 2 +
+                      Math.cos(a.lat * radians) * Math.cos(b.lat * radians) *
+                      Math.sin((b.lng - a.lng) * radians / 2) ** 2;
+                    const length = 6371000 * 2 * Math.asin(Math.sqrt(Math.min(1, q)));
+                    const bearing = Math.atan2((b.lng - a.lng) * Math.cos(a.lat * Math.PI / 180), b.lat - a.lat) * 180 / Math.PI;
+                    if (i === 1) ticks[0].bearing = bearing;
+                    if (length > 0) while (next <= total + length) {
+                      const t = (next - total) / length;
+                      ticks.push({position: {lat: a.lat + (b.lat - a.lat) * t, lng: a.lng + (b.lng - a.lng) * t},
+                        metres: next, bearing});
+                      next += 50;
+                    }
+                    total += length;
+                    if (i === points.length - 1 && total - ticks[ticks.length - 1].metres > 1) {
+                      ticks.push({position: b, metres: total, bearing, finish: true});
+                    }
+                  }
+                  return ticks;
+                }
+
+                function drawPracticeTicks() {
+                  if (!practiceEnabled || !map) return;
+                  const bounds = map.getBounds(), zoom = map.getZoom() || 0;
+                  if (!bounds) return;
+                  const interval = zoom >= 15 ? 50 : zoom >= 13 ? 250 : 1000;
+                  const visible = practiceTicks.filter(tick => bounds.contains(tick.position) &&
+                    (tick.finish || tick.metres % interval === 0));
+                  const stride = Math.max(1, Math.ceil(visible.length / 160));
+                  practiceMarkers.forEach(marker => marker.setMap(null));
+                  practiceMarkers = [];
+                  visible.forEach((tick, i) => {
+                    if (i % stride !== 0 && !tick.finish) return;
+                    const major = tick.finish || tick.metres % (zoom >= 15 ? 250 : 1000) === 0;
+                    const text = tick.metres >= 1000
+                      ? (Math.round(tick.metres / 50) / 20) + ' km'
+                      : Math.round(tick.metres) + ' m';
+                    const marker = new google.maps.Marker({map, position: tick.position, title: text,
+                      zIndex: 190, optimized: false,
+                      label: major ? {text, color: '#FFFFFF', fontSize: '11px', fontWeight: '700',
+                        className: 'practice-tick-label'} : null,
+                      icon: {path: major ? 'M -7,0 L 7,0' : 'M -4,0 L 4,0',
+                        rotation: tick.bearing, strokeWeight: major ? 3 : 2,
+                        strokeColor: '#D4FBEF', strokeOpacity: 1, labelOrigin: new google.maps.Point(0, -13)}});
+                    marker.addListener('click', () => AccessBridge.onPracticeTick(tick.metres));
+                    practiceMarkers.push(marker);
+                  });
+                }
+
+                window.setPracticeMode = function(enabled, fit) {
+                  const changed = practiceEnabled !== enabled;
+                  practiceEnabled = enabled;
+                  if (changed && lastRoute && lastRoute.length >= 2) {
+                    drawRouteLines(lastRoute, lastSpans, lastAlts, lastActiveLabel);
+                  }
+                  if (practiceLine) { practiceLine.setMap(null); practiceLine = null; }
+                  practiceMarkers.forEach(marker => marker.setMap(null));
+                  practiceMarkers = [];
+                  practiceTicks = [];
+                  if (!enabled || !map || !lastRoute || lastRoute.length < 2) return;
+                  const route = lastRoute;
+                  practiceTicks = routeRuler(route);
+                  practiceLine = new google.maps.Polyline({path: route, map, clickable: true, geodesic: true,
+                    strokeColor: '#FFFFFF', strokeOpacity: 0.01, strokeWeight: 32, zIndex: 160});
+                  practiceLine.addListener('click', e => {
+                    if (e.latLng) AccessBridge.onPracticeTap(e.latLng.lat(), e.latLng.lng());
+                  });
+                  if (fit) {
+                    const bounds = new google.maps.LatLngBounds();
+                    route.forEach(p => bounds.extend(p));
+                    map.fitBounds(bounds, {top: 210, bottom: 50, left: 42, right: 42});
+                  }
+                  drawPracticeTicks();
+                };
+
                 window.setRoute = function(points, spans, alts, fuels, dLat, dLng, label, fitCamera, progSeg, progLat, progLng, activeLabel) {
                   if (!map) return;
                   clearRoute();
@@ -8731,6 +8973,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   lastBikeSpans = [];
                   drawRouteLines(points, lastSpans, lastAlts, lastActiveLabel);
                   window.setFuelMarkers(fuels || []);
+                  if (practiceEnabled) window.setPracticeMode(true, false);
                   if (fitCamera !== false) {
                     const bounds = new google.maps.LatLngBounds();
                     points.forEach(p => bounds.extend(p));

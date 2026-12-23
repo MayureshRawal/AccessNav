@@ -114,17 +114,24 @@ class VoiceGuidance(context: Context) {
 
     fun onNavigationStarted(
         destLabel: String, firstGuidance: RouteNavigator.GuidanceState?, flyoverNotice: String? = null,
+        flyoverIsNextTurn: Boolean = false,
     ) {
         stopSpeaking()
-        val start = planner.onNavigationStarted(destLabel, firstGuidance)
+        val start = planner.onNavigationStarted(destLabel, firstGuidance, suppressTurn = flyoverNotice != null && flyoverIsNextTurn)
         speak(listOfNotNull(start, flyoverNotice).joinToString(". "))
     }
 
-    fun onGuidanceUpdate(state: RouteNavigator.GuidanceState, destLabel: String, flyoverNotice: String? = null) {
-        val turn = planner.onGuidanceUpdate(state, destLabel, System.currentTimeMillis())
-        val spoken = listOfNotNull(turn, flyoverNotice).joinToString(". ")
+    fun onGuidanceUpdate(
+        state: RouteNavigator.GuidanceState, destLabel: String, flyoverNotice: String? = null,
+        flyoverIsNextTurn: Boolean = false, nowMs: Long = System.currentTimeMillis(),
+    ) {
+        val turn = planner.onGuidanceUpdate(state, destLabel, nowMs)
+        val spoken = listOfNotNull(turn.takeUnless { flyoverNotice != null && flyoverIsNextTurn }, flyoverNotice)
+            .joinToString(". ")
         if (spoken.isNotEmpty()) speak(spoken)
     }
+
+    internal fun pauseAudio() = stopSpeaking()
 
     /** Speaks a one-off warning (e.g. bikes not allowed ahead). Silent in mute mode, like all prompts. */
     fun announce(text: String) = speak(text)
@@ -188,14 +195,6 @@ class VoiceGuidance(context: Context) {
         private var lastApproach: Approach? = null
         private var lastSpokenRerouteAt: Long = 0L
 
-        private fun instructionWithFollowing(state: RouteNavigator.GuidanceState): String {
-            val current = cleanInstruction(state.voiceInstruction)
-            val next = state.nextInstruction?.takeIf { it.isNotBlank() } ?: return current
-            if (!state.voiceInstruction.contains("roundabout", ignoreCase = true)) return current
-            val gap = ((state.nextMetersToTurn ?: state.metersToTurn) - state.metersToTurn).coerceAtLeast(0.0)
-            return "$current. Then ${cleanInstruction(next)} after ${formatSpokenDistance(gap)}"
-        }
-
         fun reset() {
             lastStep = -1
             arrivalSpoken = false
@@ -204,7 +203,7 @@ class VoiceGuidance(context: Context) {
             lastSpokenRerouteAt = 0L
         }
 
-        fun onNavigationStarted(destLabel: String, firstGuidance: RouteNavigator.GuidanceState?): String? {
+        fun onNavigationStarted(destLabel: String, firstGuidance: RouteNavigator.GuidanceState?, suppressTurn: Boolean = false): String? {
             reset()
             if (mode == MODE_MUTE) return null
             if (mode != MODE_ALL_TURNS) return null
@@ -213,7 +212,7 @@ class VoiceGuidance(context: Context) {
             ) {
                 turnPrompt(firstGuidance, distanceBand(firstGuidance.metersToTurn), System.currentTimeMillis())?.let { " $it" }.orEmpty()
             } else ""
-            return "Starting two wheeler navigation to $destLabel.$firstPart"
+            return "Starting two wheeler navigation to $destLabel." + if (suppressTurn) "" else firstPart
         }
 
         private fun turnPrompt(state: RouteNavigator.GuidanceState, band: Int, nowMs: Long): String? {
@@ -232,13 +231,19 @@ class VoiceGuidance(context: Context) {
                     lastApproach?.let { nowMs - it.at < 3_000L } == true)
             ) return null
             if (mode == MODE_ALERTS_ONLY && !final) return null
-            if (mode == MODE_CONCISE && final && lastApproach?.band == FINAL_TURN_BAND - 1) return null
-            val side = keepDirection(state.voiceInstruction)
-            val instruction = when {
-                side != null && !final -> side
-                mode == MODE_CONCISE -> conciseInstruction(state.voiceInstruction)
-                else -> instructionWithFollowing(state)
+            val lane = laneAdvice(state.voiceInstruction, state.voiceManeuver)
+            val roundabout = ROUNDABOUT_WORD.containsMatchIn(state.voiceInstruction)
+            if (roundabout && lastApproach != null) return null
+            if (lane != null) {
+                if (final) return if (lastApproach == null) lane.prompt else "${lane.side} now"
+                if (lastApproach != null && lane.target != null) return null
+                lastApproach = Approach(band, nowMs)
+                return if (lane.target != null) "${lane.prompt} in ${formatSpokenDistance(state.metersToTurn)}"
+                    else "In ${formatSpokenDistance(state.metersToTurn)}, ${lane.prompt}"
             }
+            if (mode == MODE_CONCISE && final && lastApproach?.band == FINAL_TURN_BAND - 1) return null
+            val instruction = if (roundabout || mode == MODE_CONCISE) conciseInstruction(state.voiceInstruction)
+                else cleanInstruction(state.voiceInstruction)
             if (!final) lastApproach = Approach(band, nowMs)
             return if (final) instruction else "In ${formatSpokenDistance(state.metersToTurn)}, $instruction"
         }
@@ -314,6 +319,35 @@ class VoiceGuidance(context: Context) {
 
         internal fun keepDirection(instruction: String): String? =
             keepSide.find(instruction)?.groupValues?.get(1)?.lowercase(Locale.ROOT)?.let { "Keep $it" }
+
+        internal data class LaneAdvice(val side: String, val target: String?) {
+            val prompt get() = target?.let { "$side to take the $it" } ?: side
+        }
+
+        private val directionalLane = Regex("""\b(?:use|take) the (left|right)(?:-hand)? (?:lane|ramp|exit)\b""", RegexOption.IGNORE_CASE)
+        private val elevatedTarget = Regex("""\b(?:fly[ -]?over|overpass|viaduct)\b""", RegexOption.IGNORE_CASE)
+        private val incidentalTarget = Regex("""\b(?:under|beneath|below|past|towards?)\b|\bpass by\b""", RegexOption.IGNORE_CASE)
+        private val frontageRoad = Regex("""\b(?:service|frontage) (?:road|rd)\b""", RegexOption.IGNORE_CASE)
+        private val rampTarget = Regex("""\b(?:ramp|slip road|exit ramp)\b""", RegexOption.IGNORE_CASE)
+
+        internal fun laneAdvice(instruction: String, maneuver: String): LaneAdvice? {
+            if (ROUNDABOUT_WORD.containsMatchIn(instruction)) return null
+            val kind = maneuver.uppercase(Locale.ROOT).replace('-', '_')
+            val explicit = directionalLane.find(instruction)?.groupValues?.get(1)?.lowercase(Locale.ROOT)
+            val side = keepDirection(instruction) ?: explicit?.let { "Keep $it" } ?: when (kind) {
+                "FORK_LEFT", "RAMP_LEFT", "KEEP_LEFT" -> "Keep left"
+                "FORK_RIGHT", "RAMP_RIGHT", "KEEP_RIGHT" -> "Keep right"
+                else -> return null
+            }
+            val flyover = elevatedTarget.find(instruction)
+            val target = when {
+                flyover != null && !frontageRoad.containsMatchIn(instruction) &&
+                    !incidentalTarget.containsMatchIn(instruction.substring(0, flyover.range.first)) -> "flyover"
+                rampTarget.containsMatchIn(instruction) || kind.startsWith("RAMP_") -> "ramp"
+                else -> null
+            }
+            return LaneAdvice(side, target)
+        }
 
         internal fun formatSpokenDistance(meters: Double): String {
             if (meters < 1000.0) {
