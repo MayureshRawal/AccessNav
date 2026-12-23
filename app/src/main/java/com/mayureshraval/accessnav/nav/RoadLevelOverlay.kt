@@ -17,20 +17,26 @@ import kotlin.math.*
 object RoadLevelOverlay {
     data class Point(val lat: Double, val lng: Double)
     data class Span(val start: Int, val end: Int, val kind: String, val layer: Int)
+    data class BridgeDeck(val points: List<Point>, val layer: Int, val onRoute: Boolean)
+    data class Result(val spans: List<Span>, val bridges: List<BridgeDeck>)
 
-    fun fetch(points: List<Point>): List<Span> {
-        if (points.size < 2) return emptyList()
+    fun fetch(points: List<Point>): List<Span> = fetchWithBridges(points).spans
+
+    fun fetchWithBridges(points: List<Point>): Result {
+        if (points.size < 2) return Result(emptyList(), emptyList())
         return try {
             // Give Overpass a corridor along the full route. Drop intermediate
             // points only when they stay close to the line between their neighbours.
             val corridor = simplify(points, 8.0).joinToString(",") {
                 String.format(Locale.US, "%.6f,%.6f", it.lat, it.lng)
             }
-            val query = "[out:json][timeout:20];(way(around:24,$corridor)[highway][bridge];" +
+            // 45m corridor catches elevated flyovers running parallel beside service roads.
+            val query = "[out:json][timeout:20];(way(around:45,$corridor)[highway][bridge];" +
                 "way(around:24,$corridor)[highway][tunnel];);out tags geom;"
-            val elements = queryRoads(query) ?: return emptyList()
+            val elements = queryRoads(query) ?: return Result(emptyList(), emptyList())
             val kinds = arrayOfNulls<String>(points.size - 1)
             val layers = IntArray(points.size - 1)
+            val bridges = ArrayList<BridgeDeck>()
             for (e in 0 until elements.length()) {
                 val way = elements.optJSONObject(e) ?: continue
                 val tags = way.optJSONObject("tags") ?: continue
@@ -54,14 +60,21 @@ object RoadLevelOverlay {
                 val lonPad = 0.00012 / cos(Math.toRadians(road.first().lat)).coerceAtLeast(0.01)
                 val minLon = road.minOf { it.lng } - lonPad
                 val maxLon = road.maxOf { it.lng } + lonPad
+                var matchedRoute = false
                 for (i in 0 until points.lastIndex) {
                     val midLat = (points[i].lat + points[i + 1].lat) * 0.5
                     val midLon = (points[i].lng + points[i + 1].lng) * 0.5
                     if (midLat !in minLat..maxLat || midLon !in minLon..maxLon) continue
-                    if (followsRoad(points[i], points[i + 1], road) && (kinds[i] == null || (kind == "bridge" && kinds[i] != "bridge"))) {
-                        kinds[i] = kind
-                        layers[i] = layer
+                    if (followsRoad(points[i], points[i + 1], road)) {
+                        matchedRoute = true
+                        if (kinds[i] == null || (kind == "bridge" && kinds[i] != "bridge")) {
+                            kinds[i] = kind
+                            layers[i] = layer
+                        }
                     }
+                }
+                if (kind == "bridge") {
+                    bridges += BridgeDeck(road, layer, matchedRoute)
                 }
             }
             val spans = ArrayList<Span>()
@@ -77,9 +90,9 @@ object RoadLevelOverlay {
                     layer = if (next == null) 0 else layers[i]
                 }
             }
-            spans
+            Result(spans, bridges)
         } catch (_: Exception) {
-            emptyList()
+            Result(emptyList(), emptyList())
         }
     }
 

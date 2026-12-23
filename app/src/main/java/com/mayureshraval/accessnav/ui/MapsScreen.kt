@@ -155,6 +155,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var roadLevelPoints: List<RoadLevelOverlay.Point> = emptyList()
     private var roadLevelDistances = DoubleArray(0)
     private var roadLevelSpans: List<RoadLevelOverlay.Span> = emptyList()
+    private var nearbyBridgeDecks: List<RoadLevelOverlay.BridgeDeck> = emptyList()
     private var warningRoute: List<GeoPoint> = emptyList()
     private val flyoverElevation = FlyoverElevation()
     private var flyoverHeightChange: FlyoverElevation.Change? = null
@@ -2622,6 +2623,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         flyoverElevation.reset()
         flyoverHeightChange = null
         roadLevelSpans = emptyList()
+        nearbyBridgeDecks = emptyList()
         roadLevelPoints = points.map { RoadLevelOverlay.Point(it.latitude, it.longitude) }
         roadLevelDistances = FlyoverApproach.cumulativeDistances(roadLevelPoints)
         pushRoadLevels()
@@ -2629,10 +2631,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val levelPoints = roadLevelPoints
         if (levelPoints.size < 2) return
         Thread {
-            val spans = RoadLevelOverlay.fetch(levelPoints)
+            val result = RoadLevelOverlay.fetchWithBridges(levelPoints)
             host.runOnUiThread {
                 if (levelGeneration == roadLevelGen && roadLevelRoute == activeRoutePoints) {
-                    roadLevelSpans = spans
+                    roadLevelSpans = result.spans
+                    nearbyBridgeDecks = result.bridges
+                    AppLog.d("Flyover3D", "Overpass: ${result.bridges.size} nearby bridge(s), ${result.spans.count { it.kind == "bridge" }} on-route span(s)")
                     pushRoadLevels()
                 }
             }
@@ -2643,7 +2647,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val json = JSONArray()
         for (span in roadLevelSpans) json.put(JSONObject()
             .put("s", span.start).put("e", span.end).put("k", span.kind).put("l", span.layer))
-        jsEval("setRoadLevels($json);")
+        val bridgesJson = JSONArray()
+        for (deck in nearbyBridgeDecks) {
+            val pts = JSONArray()
+            for (p in deck.points) pts.put(JSONObject().put("lat", p.lat).put("lng", p.lng))
+            bridgesJson.put(JSONObject().put("pts", pts).put("l", deck.layer).put("onRoute", deck.onRoute))
+        }
+        jsEval("setRoadLevels($json); setNearbyFlyovers($bridgesJson);")
     }
 
     private fun flyoverFor(guidance: RouteNavigator.GuidanceState, simulated: RoutePractice.Position? = null): FlyoverApproach.Hit? {
@@ -9114,6 +9124,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   lastBikeSpans = [];
                   lastRoadLevels = [];
                   if (flyoverDeck) flyoverDeck([], []);
+                  window.setNearbyFlyovers([]);
                   window.setFlyoverCue(null);
                   progressSegIdx = -1;
                   progressPt = null;
@@ -9128,6 +9139,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   lastBikeSpans = [];
                   lastRoadLevels = [];
                   if (flyoverDeck) flyoverDeck([], []);
+                  window.setNearbyFlyovers([]);
                   window.setFlyoverCue(null);
                   progressSegIdx = -1;
                   progressPt = null;

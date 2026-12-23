@@ -393,27 +393,61 @@
       map.addListener('bounds_changed', scheduleRender),
     ];
 
-    const api = function (points, spans) {
-      bridges = (spans || [])
-        .filter(function (s) { return s && s.k === 'bridge'; })
-        .map(function (s) {
-          const start = Math.max(0, Number(s.s) || 0);
-          const end = Math.min((points || []).length - 2, Number(s.e) || 0);
-          if (end < start) return null;
-          const slice = (points || []).slice(start, end + 2);
-          if (slice.length < 2) return null;
+    let lastReport = '';
+    function report(message) {
+      if (message === lastReport) return;
+      lastReport = message;
+      try {
+        if (typeof AccessBridge !== 'undefined' && AccessBridge.onDeckStatus) {
+          AccessBridge.onDeckStatus(message);
+        }
+      } catch (_) {}
+    }
+
+    let nearbyBridges = [];
+    let routeBridges = [];
+
+    function buildBridgeList(rawPaths) {
+      return (rawPaths || [])
+        .map(function (slice) {
+          if (!slice || slice.length < 2) return null;
           const path = densifyLatLng(slice, 16);
           const cum = computeCumDist(path);
           const totalLength = cum[cum.length - 1] || 0;
           return totalLength >= 18 ? { path, cum, totalLength } : null;
         })
         .filter(Boolean);
+    }
+
+    const api = function (points, spans) {
+      const slices = (spans || [])
+        .filter(function (s) { return s && s.k === 'bridge'; })
+        .map(function (s) {
+          const start = Math.max(0, Number(s.s) || 0);
+          const end = Math.min((points || []).length - 2, Number(s.e) || 0);
+          if (end < start) return null;
+          return (points || []).slice(start, end + 2);
+        })
+        .filter(Boolean);
+      routeBridges = buildBridgeList(slices);
+      bridges = nearbyBridges.length > 0 ? nearbyBridges : routeBridges;
+      report('viaduct: ' + bridges.length + ' bridge(s) (' + nearbyBridges.length + ' nearby, ' + routeBridges.length + ' on-route)');
+      scheduleRender();
+    };
+    api.setBridges = function (decks) {
+      const slices = (decks || [])
+        .map(function (d) { return d && Array.isArray(d.pts) ? d.pts : null; })
+        .filter(function (pts) { return pts && pts.length >= 2; });
+      nearbyBridges = buildBridgeList(slices);
+      bridges = nearbyBridges.length > 0 ? nearbyBridges : routeBridges;
+      report('viaduct: ' + bridges.length + ' bridge(s) (' + nearbyBridges.length + ' nearby, ' + routeBridges.length + ' on-route)');
       scheduleRender();
     };
     api.destroy = function () {
       extraListeners.forEach(function (l) { if (l && l.remove) l.remove(); });
       overlay.setMap(null);
     };
+    report('viaduct overlay ready');
     return api;
   }
 
