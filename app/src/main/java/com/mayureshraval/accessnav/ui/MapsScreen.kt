@@ -7937,16 +7937,18 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             <head>
               <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
               <style>
-                html, body, #map { margin:0; padding:0; width:100%; height:100%; background:#121622; overflow:hidden; touch-action:none; }
+                html, body, #map-viewport, #map { margin:0; padding:0; width:100%; height:100%; background:#121622; overflow:hidden; touch-action:none; }
+                #map-viewport { position:relative; }
                 .practice-tick-label { text-shadow: 0 1px 3px #000, 0 0 4px #000; }
               </style>
             </head>
             <body>
-              <div id="map"></div>
+              <div id="map-viewport"><div id="map"></div></div>
               <script>
                 $deckScript
                 $gesturesScript
                 let flyoverDeck = null;
+                let rotateCtrl = null;
                 let map, scooterMarker, destMarker, inspectMarker, outerLine, innerLine, completedCasing, completedCore, trafficLayer;
                 let PlaceApi = null;
                 let trafficLines = [];
@@ -8848,6 +8850,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 function moveCameraProgrammatic(cam) {
                   isSettingCamera = true;
                   try {
+                    if (rotateCtrl && typeof cam.heading === 'number') {
+                      rotateCtrl.setHeading(cam.heading);
+                    }
                     map.moveCamera(cam);
                   } finally {
                     isSettingCamera = false;

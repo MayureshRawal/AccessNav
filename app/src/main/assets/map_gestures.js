@@ -114,24 +114,106 @@
     };
   }
 
-  function installTwoFingerRotate(mapDiv, map, hooks) {
-    if (!mapDiv || !map) return null;
+  function installTwoFingerRotate(touchEl, map, hooks) {
+    if (!touchEl || !map) return null;
+    const rotateEl = (hooks && hooks.rotateEl) || touchEl;
     const tracker = createRotateTracker(hooks);
     const onRotateStart = hooks && hooks.onRotateStart;
     const onHeading = hooks && hooks.onHeading;
     const onTwoFinger = hooks && hooks.onTwoFinger;
     let rafId = null;
     let pendingHeading = null;
+    let cssHeading = 0;
+    let cssActive = false;
 
-    function applyHeading(heading) {
+    function isRasterMap() {
+      try {
+        return !!(
+          map.getRenderingType &&
+          root.google &&
+          root.google.maps &&
+          root.google.maps.RenderingType &&
+          map.getRenderingType() === root.google.maps.RenderingType.RASTER
+        );
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function applyCssRotation(heading) {
+      const norm = normHeading(heading);
+      cssHeading = norm;
+      if (Math.abs(shortestAngleDelta(0, norm)) < 0.25) {
+        cssHeading = 0;
+        if (cssActive) {
+          cssActive = false;
+          rotateEl.style.width = '100%';
+          rotateEl.style.height = '100%';
+          rotateEl.style.left = '0';
+          rotateEl.style.top = '0';
+          rotateEl.style.position = '';
+          rotateEl.style.transform = '';
+          rotateEl.style.transformOrigin = '';
+          rotateEl.style.willChange = '';
+        }
+        return 0;
+      }
+      const vw = touchEl.clientWidth || root.innerWidth || 0;
+      const vh = touchEl.clientHeight || root.innerHeight || 0;
+      const side = Math.ceil(Math.hypot(vw, vh));
+      if (side > 0) {
+        rotateEl.style.position = 'absolute';
+        rotateEl.style.width = side + 'px';
+        rotateEl.style.height = side + 'px';
+        rotateEl.style.left = '50%';
+        rotateEl.style.top = '50%';
+      }
+      rotateEl.style.transformOrigin = '50% 50%';
+      rotateEl.style.willChange = 'transform';
+      rotateEl.style.transform = 'translate(-50%, -50%) rotate(' + (-norm) + 'deg)';
+      cssActive = true;
+      return norm;
+    }
+
+    function clearCssRotation() {
+      if (cssActive || cssHeading !== 0) {
+        applyCssRotation(0);
+      }
+    }
+
+    function readNativeHeading() {
+      try {
+        return map.getHeading() || 0;
+      } catch (_) {
+        return 0;
+      }
+    }
+
+    function readHeading() {
+      if (cssActive || isRasterMap()) return cssHeading;
+      return normHeading(readNativeHeading());
+    }
+
+    function applyHeading(heading, allowCss) {
       if (heading === null || heading === undefined) return;
       const norm = normHeading(heading);
-      try {
-        map.moveCamera({ heading: norm });
-      } catch (_) {}
-      // Always report the map's actual heading so the compass and rider icon
-      // never spin out of sync when the map ignores heading (e.g. RASTER mode).
-      if (onHeading) onHeading(normHeading(readHeading()));
+      if (!isRasterMap()) {
+        clearCssRotation();
+        try {
+          map.moveCamera({ heading: norm });
+        } catch (_) {}
+        const actual = normHeading(readNativeHeading());
+        if (onHeading) onHeading(actual);
+        return;
+      }
+      // On RASTER maps Google Maps JS ignores moveCamera({ heading }), so rotate the
+      // oversized map layer around the viewport center with a GPU CSS transform.
+      if (allowCss !== false) {
+        const applied = applyCssRotation(norm);
+        if (onHeading) onHeading(applied);
+      } else if (onHeading) {
+        onHeading(cssHeading);
+      }
     }
 
     function scheduleHeading(heading) {
@@ -141,7 +223,7 @@
         rafId = null;
         const h = pendingHeading;
         pendingHeading = null;
-        if (h !== null) applyHeading(h);
+        if (h !== null) applyHeading(h, true);
       });
     }
 
@@ -153,15 +235,7 @@
       if (pendingHeading !== null) {
         const h = pendingHeading;
         pendingHeading = null;
-        applyHeading(h);
-      }
-    }
-
-    function readHeading() {
-      try {
-        return map.getHeading() || 0;
-      } catch (_) {
-        return 0;
+        applyHeading(h, true);
       }
     }
 
@@ -179,20 +253,36 @@
       flushHeading();
     }
 
+    function handleResize() {
+      if (cssActive) applyCssRotation(cssHeading);
+    }
+
     const opts = { capture: true, passive: true };
-    mapDiv.addEventListener('touchstart', handleTouch, opts);
-    mapDiv.addEventListener('touchmove', handleTouch, opts);
-    mapDiv.addEventListener('touchend', handleTouch, opts);
-    mapDiv.addEventListener('touchcancel', handleCancel, opts);
+    touchEl.addEventListener('touchstart', handleTouch, opts);
+    touchEl.addEventListener('touchmove', handleTouch, opts);
+    touchEl.addEventListener('touchend', handleTouch, opts);
+    touchEl.addEventListener('touchcancel', handleCancel, opts);
+    if (root.addEventListener) root.addEventListener('resize', handleResize);
 
     return {
       uninstall: function () {
         handleCancel();
-        mapDiv.removeEventListener('touchstart', handleTouch, opts);
-        mapDiv.removeEventListener('touchmove', handleTouch, opts);
-        mapDiv.removeEventListener('touchend', handleTouch, opts);
-        mapDiv.removeEventListener('touchcancel', handleCancel, opts);
+        clearCssRotation();
+        touchEl.removeEventListener('touchstart', handleTouch, opts);
+        touchEl.removeEventListener('touchmove', handleTouch, opts);
+        touchEl.removeEventListener('touchend', handleTouch, opts);
+        touchEl.removeEventListener('touchcancel', handleCancel, opts);
+        if (root.removeEventListener) root.removeEventListener('resize', handleResize);
       },
+      setHeading: function (deg) {
+        if (isRasterMap()) {
+          return applyCssRotation(deg);
+        }
+        clearCssRotation();
+        return normHeading(deg);
+      },
+      getHeading: readHeading,
+      isCssActive: function () { return cssActive; },
       isEngaged: tracker.isEngaged,
     };
   }
