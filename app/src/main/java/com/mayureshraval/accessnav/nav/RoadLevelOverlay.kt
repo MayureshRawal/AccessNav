@@ -17,12 +17,33 @@ import kotlin.math.*
 object RoadLevelOverlay {
     data class Point(val lat: Double, val lng: Double)
     data class Span(val start: Int, val end: Int, val kind: String, val layer: Int)
-    data class BridgeDeck(val points: List<Point>, val layer: Int, val onRoute: Boolean, val name: String = "")
+    data class BridgeDeck(
+        val points: List<Point>,
+        val layer: Int,
+        val onRoute: Boolean,
+        val name: String = "",
+        val oneWay: Boolean = false,
+        val lanes: Int = 0,
+    )
     data class Result(val spans: List<Span>, val bridges: List<BridgeDeck>, val status: String)
     private data class QueryOutcome(val elements: org.json.JSONArray?, val status: String)
 
     private val flyoverNameRegex = Regex("""\b(?:fly[ -]?over|overpass|viaduct)\b""", RegexOption.IGNORE_CASE)
     private val serviceNameRegex = Regex("""\bservice\b""", RegexOption.IGNORE_CASE)
+
+    private fun parseWayMeta(tags: JSONObject, road: List<Point>): Triple<List<Point>, Boolean, Int> {
+        val onewayTag = tags.optString("oneway").trim().lowercase(Locale.US)
+        val highwayTag = tags.optString("highway").trim().lowercase(Locale.US)
+        val junctionTag = tags.optString("junction").trim().lowercase(Locale.US)
+        val oneWay = when (onewayTag) {
+            "yes", "1", "true", "-1", "reverse" -> true
+            "no", "0", "false" -> false
+            else -> highwayTag.endsWith("_link") || junctionTag == "roundabout"
+        }
+        val directedRoad = if (onewayTag == "-1" || onewayTag == "reverse") road.asReversed() else road
+        val lanes = tags.optString("lanes").toIntOrNull()?.coerceIn(0, 12) ?: 0
+        return Triple(directedRoad, oneWay, lanes)
+    }
 
     fun fetch(points: List<Point>): List<Span> = fetchWithBridges(points).spans
 
@@ -71,7 +92,8 @@ object RoadLevelOverlay {
                     ?.takeIf { it.lat.isFinite() && it.lng.isFinite() }
             }
             if (road.size < 2) continue
-            bridges += BridgeDeck(road, layer, onRoute = false, name = name)
+            val (directedRoad, oneWay, lanes) = parseWayMeta(tags, road)
+            bridges += BridgeDeck(directedRoad, layer, onRoute = false, name = name, oneWay = oneWay, lanes = lanes)
         }
         return bridges
     }
@@ -137,7 +159,8 @@ object RoadLevelOverlay {
                     }
                 }
                 if (kind == "bridge") {
-                    bridges += BridgeDeck(road, layer, matchedRoute, name)
+                    val (directedRoad, oneWay, lanes) = parseWayMeta(tags, road)
+                    bridges += BridgeDeck(directedRoad, layer, matchedRoute, name, oneWay, lanes)
                 }
             }
             val spans = ArrayList<Span>()

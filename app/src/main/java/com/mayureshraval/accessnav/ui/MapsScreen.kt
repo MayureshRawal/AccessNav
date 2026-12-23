@@ -2721,7 +2721,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 .put("pts", pts)
                 .put("l", deck.layer)
                 .put("onRoute", deck.onRoute)
-                .put("name", deck.name))
+                .put("name", deck.name)
+                .put("oneWay", deck.oneWay)
+                .put("lanes", deck.lanes))
         }
         jsEval("setRoadLevels($json); if (window.setFlyover3dEnabled) window.setFlyover3dEnabled($flyover3dOn); if (window.setNearbyFlyovers) window.setNearbyFlyovers($bridgesJson);")
     }
@@ -8264,7 +8266,22 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     // Recreating them on every camera/tiles event caused visible blinking.
                     // Ignore the browser's early context-menu gesture; pin placement requires a deliberate 5-second hold.
                     if (typeof installFlyoverViaduct === 'function') {
-                      try { flyoverDeck = installFlyoverViaduct(map); } catch (err) {
+                      try {
+                        flyoverDeck = installFlyoverViaduct(map);
+                        if (flyoverDeck && typeof flyoverDeck.setRiderProvider === 'function') {
+                          flyoverDeck.setRiderProvider(function() {
+                            if (!scooterMarker) return null;
+                            const pos = scooterMarker.getPosition();
+                            if (!pos) return null;
+                            return {
+                              marker: scooterMarker,
+                              lat: pos.lat(),
+                              lng: pos.lng(),
+                              svgUrl: riderSvg(lastRelDeg || 0, currentTravelMode || 0)
+                            };
+                          });
+                        }
+                      } catch (err) {
                         try { AccessBridge.onDeckStatus('viaduct init error: ' + err); } catch (_) {}
                       }
                     } else {
@@ -9037,6 +9054,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       }
                       map.moveCamera(cam);
                       if (p === 1) AccessBridge.onCameraHeading(targetHeading);
+                    }
+                    if (flyoverDeck && typeof flyoverDeck.refreshRider === 'function') {
+                      flyoverDeck.refreshRider();
                     }
                     if (p < 1) scooterAnim = requestAnimationFrame(tick);
                     else scooterAnim = null;
