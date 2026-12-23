@@ -3,18 +3,18 @@
 // AND avoids panes.overlayLayer (hidden/clipped behind Google Maps JS VECTOR WebGL tiles).
 // Mounted on document.body with pointer-events:none so all gestures pass straight through.
 (function (root) {
-  function rampFactor(distFromStart, totalLength, rampLength, keepStart, keepEnd) {
+  function rampFactor(distFromStart, totalLength, startRampLength, keepStart, keepEnd, endRampLength) {
     if (totalLength <= 0) return 0;
-    const r = Math.min(rampLength, totalLength * 0.36);
-    if (r <= 0) return 1;
+    const rStart = Math.min(startRampLength, totalLength * 0.38);
+    const rEnd = Math.min(endRampLength != null ? endRampLength : startRampLength, totalLength * 0.38);
     let factor = 1;
-    if (!keepStart) {
-      const tStart = Math.min(1, Math.max(0, distFromStart) / r);
+    if (!keepStart && rStart > 0) {
+      const tStart = Math.min(1, Math.max(0, distFromStart) / rStart);
       const s = tStart * tStart * (3 - 2 * tStart);
       if (s < factor) factor = s;
     }
-    if (!keepEnd) {
-      const tEnd = Math.min(1, Math.max(0, totalLength - distFromStart) / r);
+    if (!keepEnd && rEnd > 0) {
+      const tEnd = Math.min(1, Math.max(0, totalLength - distFromStart) / rEnd);
       const s = tEnd * tEnd * (3 - 2 * tEnd);
       if (s < factor) factor = s;
     }
@@ -546,6 +546,8 @@
               shape: (it && typeof it.shape === 'string') ? it.shape : null,
               connectedStart: !!(it && it.cs),
               connectedEnd: !!(it && it.ce),
+              rampStartM: (it && Number(it.rs) > 0) ? Number(it.rs) : 0,
+              rampEndM: (it && Number(it.re) > 0) ? Number(it.re) : 0,
             };
           })
         : stitchRawBridges(rawItems);
@@ -566,6 +568,8 @@
             skipStitch: !!skipStitch,
             connectedStart: !!item.connectedStart,
             connectedEnd: !!item.connectedEnd,
+            rampStartM: item.rampStartM || 0,
+            rampEndM: item.rampEndM || 0,
           };
         })
         .filter(Boolean);
@@ -727,7 +731,10 @@
       const margin = 160;
       const total = bridge.totalLength;
       if (total < (bridge.onRoute ? 20 : 28)) return null;
-      const rampLen = 78;
+      const defaultRamp = Math.min(84, Math.max(42, total * 0.24));
+      const startRampM = bridge.rampStartM > 0 ? Math.max(36, bridge.rampStartM) : defaultRamp;
+      const endRampM = bridge.rampEndM > 0 ? Math.max(36, bridge.rampEndM) : defaultRamp;
+      const maxRampM = Math.max(startRampM, endRampM);
 
       for (let i = 0; i < bridge.path.length; i++) {
         const pt = bridge.path[i];
@@ -739,7 +746,7 @@
         rawPts.push({
           x: cp.x,
           y: cp.y,
-          h: rampFactor(bridge.cum[i], total, rampLen, bridge.connectedStart, bridge.connectedEnd),
+          h: rampFactor(bridge.cum[i], total, startRampM, bridge.connectedStart, bridge.connectedEnd, endRampM),
         });
       }
       if (!anyVisible || rawPts.length < 2) return null;
@@ -775,33 +782,40 @@
         const tx = q.x - p.x;
         const ty = q.y - p.y;
         const tLen = Math.hypot(tx, ty) || 1;
-        const ux = (tx / tLen) * Math.min(20, realHalfW * 1.9);
-        const uy = (ty / tLen) * Math.min(20, realHalfW * 1.9);
+        const ux = (tx / tLen) * Math.min(26, realHalfW * 2.4);
+        const uy = (ty / tLen) * Math.min(26, realHalfW * 2.4);
         const norm = geom.normals[idx];
-        const w = realHalfW * 0.98;
+        const w = realHalfW * 1.02;
         c.save();
-        c.fillStyle = 'rgba(47, 59, 76, 0.78)';
+        c.fillStyle = 'rgba(47, 59, 76, 0.85)';
         traceQuad(
           c,
           { x: p.x + norm.x * w, y: p.y + norm.y * w },
           { x: p.x - norm.x * w, y: p.y - norm.y * w },
-          { x: p.x - ux - norm.x * w * 0.85, y: p.y - uy - norm.y * w * 0.85 },
-          { x: p.x - ux + norm.x * w * 0.85, y: p.y - uy + norm.y * w * 0.85 }
+          { x: p.x - ux - norm.x * w * 0.88, y: p.y - uy - norm.y * w * 0.88 },
+          { x: p.x - ux + norm.x * w * 0.88, y: p.y - uy + norm.y * w * 0.88 }
         );
         c.fill();
+        // Crisp white chevron bar marking ground-level ramp mouth
+        c.strokeStyle = 'rgba(226, 232, 240, 0.65)';
+        c.lineWidth = 1.4;
+        c.beginPath();
+        c.moveTo(p.x + norm.x * w * 0.82, p.y + norm.y * w * 0.82);
+        c.lineTo(p.x - norm.x * w * 0.82, p.y - norm.y * w * 0.82);
+        c.stroke();
         c.restore();
       };
       if (!bridge.connectedStart) drawApron(0, 1);
       if (!bridge.connectedEnd) drawApron(rawPts.length - 1, -1);
 
       // 2. Open-air concrete support piers / pillars rising from ground to deck soffit
-      //    (placed along the raised middle span where h >= 0.56; sloped ends use retaining walls)
-      const pierIndices = computePierIndices(bridge.cum, total, 44, rampLen, bridge.connectedStart, bridge.connectedEnd);
+      //    (placed along the raised middle span where h >= 0.78; sloped ends use retaining walls)
+      const pierIndices = computePierIndices(bridge.cum, total, 44, maxRampM, bridge.connectedStart, bridge.connectedEnd);
       const pierHalfW = Math.max(2.6, Math.min(5.2, realHalfW * (isOneWay ? 0.28 : 0.2)));
       for (let k = 0; k < pierIndices.length; k++) {
         const idx = pierIndices[k];
         const p = rawPts[idx];
-        if (!p || p.h < 0.56) continue;
+        if (!p || p.h < 0.78) continue;
         const norm = geom.normals[idx];
         const lift = liftPx * p.h;
         const deckThick = deckThickPx * Math.min(1, p.h * 1.6);
@@ -829,14 +843,14 @@
         c.fill();
       }
 
-      // 2b. Solid tapered concrete retaining walls (abutments) on sloped entry/exit ramps ONLY
+      // 2b. Solid tapered concrete retaining walls (abutments) on sloped entry/exit ramps ONLY (h < 0.78)
       for (let i = 0; i < rawPts.length - 1; i++) {
         const hMid = (rawPts[i].h + rawPts[i + 1].h) * 0.5;
-        if (hMid <= 0.02 || hMid >= 0.72) continue;
+        if (hMid <= 0.015 || hMid >= 0.78) continue;
         const dStart = bridge.cum[i];
         const dEnd = total - bridge.cum[i + 1];
-        const inStartRamp = !bridge.connectedStart && dStart <= rampLen;
-        const inEndRamp = !bridge.connectedEnd && dEnd <= rampLen;
+        const inStartRamp = !bridge.connectedStart && dStart <= startRampM;
+        const inEndRamp = !bridge.connectedEnd && dEnd <= endRampM;
         if (!inStartRamp && !inEndRamp) continue;
 
         c.fillStyle = '#475569';
@@ -845,9 +859,9 @@
         c.fillStyle = '#94A3B8';
         traceQuad(c, geom.rightTop[i], geom.rightTop[i + 1], geom.rightBot[i + 1], geom.rightBot[i]);
         c.fill();
-        // Vertical concrete expansion joint rib every step along the ramp retaining wall
-        c.strokeStyle = 'rgba(15, 23, 42, 0.35)';
-        c.lineWidth = 0.85;
+        // Vertical concrete expansion joint rib along the ramp retaining wall
+        c.strokeStyle = 'rgba(15, 23, 42, 0.42)';
+        c.lineWidth = 0.9;
         c.beginPath();
         c.moveTo(geom.leftTop[i].x, geom.leftTop[i].y);
         c.lineTo(geom.leftBot[i].x, geom.leftBot[i].y);
@@ -955,6 +969,10 @@
         const isOneWay = !!bridge.oneWay;
         const tiltBoost = 0.78 + 0.42 * Math.min(1, tiltDeg / 45);
         const liftPx = Math.max(16, Math.min(44, (isOneWay ? 22 : 28) * tiltBoost * (zoom >= 17 ? 1.1 : 0.92)));
+        const total = bridge.totalLength;
+        const defaultRamp = Math.min(84, Math.max(42, total * 0.24));
+        const startRampM = bridge.rampStartM > 0 ? Math.max(36, bridge.rampStartM) : defaultRamp;
+        const endRampM = bridge.rampEndM > 0 ? Math.max(36, bridge.rampEndM) : defaultRamp;
         for (let i = 0; i < bridge.path.length - 1; i++) {
           const a = bridge.path[i];
           const c = bridge.path[i + 1];
@@ -972,7 +990,7 @@
           const dist = Math.hypot(ax + dx * t, ay + dy * t);
           if (dist <= maxDistM) {
             const distAlong = bridge.cum[i] + (bridge.cum[i + 1] - bridge.cum[i]) * t;
-            const h = rampFactor(distAlong, bridge.totalLength, rampLen, bridge.connectedStart, bridge.connectedEnd);
+            const h = rampFactor(distAlong, total, startRampM, bridge.connectedStart, bridge.connectedEnd, endRampM);
             const lift = liftPx * h;
             if (lift > bestLift) bestLift = lift;
           }
@@ -1234,6 +1252,60 @@
       bridges = nearbyBridges.length > 0 ? nearbyBridges : routeBridges;
       report('viaduct data: ' + bridges.length + ' bridge(s) (' + nearbyBridges.length + ' nearby, ' + routeBridges.length + ' on-route) enabled=' + enabled);
       scheduleRender();
+    };
+    api.setPack = function (pack) {
+      const t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      const rawDecks = (pack && Array.isArray(pack.decks)) ? pack.decks : [];
+      const converted = new Array(rawDecks.length);
+      let kept = 0;
+      for (let i = 0; i < rawDecks.length; i++) {
+        const d = rawDecks[i];
+        const flat = d && d.p;
+        if (!flat || flat.length < 4) continue;
+        const pts = new Array(Math.floor(flat.length / 2));
+        let k = 0;
+        for (let j = 0; j + 1 < flat.length; j += 2) {
+          pts[k++] = { lat: flat[j], lng: flat[j + 1] };
+        }
+        converted[kept++] = {
+          pts: pts,
+          name: d.n || '',
+          oneWay: d.o === 1,
+          lanes: d.l || 0,
+          shape: d.s || null,
+          cs: d.cs === 1,
+          ce: d.ce === 1,
+          rs: d.rs || 0,
+          re: d.re || 0,
+          onRoute: false,
+        };
+      }
+      converted.length = kept;
+      nearbyBridges = buildBridgeList(converted, true);
+      bridges = nearbyBridges.length > 0 ? nearbyBridges : routeBridges;
+      const ms = Math.round(((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - t0);
+      report('viaduct pack loaded: ' + bridges.length + ' prebuilt flyovers (v' + ((pack && pack.v) || 0) + ') in ' + ms + 'ms enabled=' + enabled);
+      scheduleRender();
+      return bridges.length;
+    };
+    api.loadPackFromUrl = function (url) {
+      const t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      report('viaduct fetch start: ' + url);
+      return fetch(url, { cache: 'no-store' })
+        .then(function (resp) {
+          if (!resp.ok) throw new Error('HTTP ' + resp.status);
+          return resp.json();
+        })
+        .then(function (pack) {
+          const count = api.setPack(pack);
+          const ms = Math.round(((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - t0);
+          report('viaduct fetch ok: ' + count + ' flyovers ready in ' + ms + 'ms');
+          return count;
+        })
+        .catch(function (err) {
+          report('viaduct fetch FAIL: ' + (err && err.message ? err.message : err));
+          return 0;
+        });
     };
     api.setEnabled = function (on) {
       enabled = !!on;

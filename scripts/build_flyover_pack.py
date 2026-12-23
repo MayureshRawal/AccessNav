@@ -1,13 +1,24 @@
 #!/usr/bin/env python3
-"""Build a compact pre-stitched 3D flyover pack from an OSM PBF extract.
+"""Build a pre-stitched, node-topology-accurate 3D flyover pack from an OSM PBF.
 
-Usage:
-    python3 scripts/build_flyover_pack.py /tmp/western-zone.osm.pbf \
-        app/src/main/assets/flyovers_mumbai_150km.json.gz
+Covers a 150 km radius around Mumbai (including all of Mumbai, Thane, Navi Mumbai,
+Kalyan-Dombivli, Vasai-Virar, Panvel, and surrounding corridors).
+
+Key accuracy guarantees:
+- Strictly rejects ground roads, tunnels, underpasses, service roads, footways, FOBs,
+  skywalks, and tiny culverts so roads beneath flyovers are never mistaken for flyovers.
+- Uses exact OSM node IDs (NOT fuzzy 20m radius) to stitch split bridge spans AND to
+  detect true elevated junctions (cs/ce). Parallel opposite carriageways (~9m apart)
+  have distinct node IDs, so their entry/exit ends are properly marked as ground ramps
+  (cs=0 / ce=0) instead of floating flat decks.
+- Includes explicit named approach/exit ramp lengths when available and ensures every
+  unconnected ramp end renders a smooth sloped concrete abutment down to ground.
 """
 import gzip
+import hashlib
 import json
 import math
+import os
 import re
 import sys
 from collections import defaultdict
@@ -17,6 +28,7 @@ import osmium
 CENTER_LAT = 19.0760
 CENTER_LNG = 72.8777
 RADIUS_KM = 150.0
+PACK_VERSION = 2
 
 VEHICLE_HIGHWAYS = {
     "motorway", "motorway_link",
@@ -151,7 +163,8 @@ def classify_shape(pts, junction):
 class FlyoverHandler(osmium.SimpleHandler):
     def __init__(self):
         super().__init__()
-        self.decks = []
+        self.bridges = []
+        self.named_ramps = []
         self.seen_ways = 0
         self.skipped_short = 0
 
@@ -162,9 +175,6 @@ class FlyoverHandler(osmium.SimpleHandler):
         if hw not in VEHICLE_HIGHWAYS:
             return
 
-        bridge_val = tags.get("bridge", "").strip().lower()
-        if bridge_val == "no":
-            return
         tunnel_val = tags.get("tunnel", "").strip().lower()
         if tunnel_val and tunnel_val != "no":
             return
@@ -173,6 +183,7 @@ class FlyoverHandler(osmium.SimpleHandler):
         if name and REJECT_NAME_RE.search(name):
             return
 
+        bridge_val = tags.get("bridge", "").strip().lower()
         layer_raw = tags.get("layer", "").strip()
         layer = None
         if layer_raw:
@@ -181,21 +192,26 @@ class FlyoverHandler(osmium.SimpleHandler):
             except ValueError:
                 layer = None
 
+        if layer is not None and layer < 0:
+            return
+
         is_bridge = bridge_val in BRIDGE_VALUES
         named_flyover = bool(name and FLYOVER_NAME_RE.search(name))
 
-        # Never mistake ground/underpass roads beneath flyovers for flyovers
-        if layer is not None and layer < 0:
-            return
-        if layer == 0 and not is_bridge:
-            return
-        if not is_bridge and not named_flyover:
+        # Ground-level approach ramps tagged with the flyover name (e.g. "Manpada Flyover",
+        # "Wagbil Flyover", "King's Circle Flyover" with bridge='' and layer='') are kept
+        # separately ONLY to attach them as sloped entry/exit ramps to real bridge spans.
+        is_named_ramp = (not is_bridge) and named_flyover and (layer is None or layer == 0)
+
+        if not is_bridge and not is_named_ramp:
             return
 
         pts = []
+        node_ids = []
         for n in w.nodes:
             if n.location.valid():
                 pts.append((n.lat, n.lon))
+                node_ids.append(n.ref)
         if len(pts) < 2:
             return
 
@@ -203,12 +219,7 @@ class FlyoverHandler(osmium.SimpleHandler):
         if haversine_km(CENTER_LAT, CENTER_LNG, mid[0], mid[1]) > RADIUS_KM:
             return
 
-        # Filter tiny drain culverts that are not actual flyovers
         length = polyline_length_m(pts)
-        if length < (20.0 if named_flyover else 34.0):
-            self.skipped_short += 1
-            return
-
         oneway_tag = tags.get("oneway", "").strip().lower()
         junction = tags.get("junction", "").strip().lower()
         if oneway_tag in {"yes", "1", "true", "-1", "reverse"}:
@@ -220,6 +231,7 @@ class FlyoverHandler(osmium.SimpleHandler):
 
         if oneway_tag in {"-1", "reverse"}:
             pts.reverse()
+            node_ids.reverse()
 
         lanes_raw = tags.get("lanes", "").strip()
         try:
@@ -227,33 +239,42 @@ class FlyoverHandler(osmium.SimpleHandler):
         except ValueError:
             lanes = 0
 
-        self.decks.append({
+        rec = {
+            "id": w.id,
             "pts": pts,
+            "nodes": node_ids,
             "name": name,
             "oneWay": one_way,
             "lanes": lanes,
             "layer": layer if layer is not None and layer > 0 else 1,
             "junction": junction,
+            "length": length,
             "cs": 0,
             "ce": 0,
-        })
+            "rs": 0,  # explicit start ramp length (metres)
+            "re": 0,  # explicit end ramp length (metres)
+        }
+
+        if is_named_ramp:
+            if length <= 220.0:
+                self.named_ramps.append(rec)
+            return
+
+        if length < 22.0 and not named_flyover:
+            self.skipped_short += 1
+            return
+
+        self.bridges.append(rec)
 
 
-def grid_cell(pt, size=0.0015):
-    return (int(math.floor(pt[0] / size)), int(math.floor(pt[1] / size)))
-
-
-def stitch_decks(decks):
-    # Index start & end points for fast O(N) chain stitching
-    join_dist_m = 16.0
-    max_angle = math.radians(40.0)
-    used = [False] * len(decks)
-
-    starts = defaultdict(list)
-    ends = defaultdict(list)
-    for i, d in enumerate(decks):
-        starts[grid_cell(d["pts"][0])].append(i)
-        ends[grid_cell(d["pts"][-1])].append(i)
+def stitch_by_node_id(bridges):
+    """Merge split consecutive bridge spans ONLY when they share an exact OSM node ID."""
+    used = [False] * len(bridges)
+    start_map = defaultdict(list)
+    end_map = defaultdict(list)
+    for i, b in enumerate(bridges):
+        start_map[b["nodes"][0]].append(i)
+        end_map[b["nodes"][-1]].append(i)
 
     def tail_ang(pts):
         return bearing_rad(pts[max(0, len(pts) - 2)], pts[-1])
@@ -261,56 +282,51 @@ def stitch_decks(decks):
     def head_ang(pts):
         return bearing_rad(pts[0], pts[min(len(pts) - 1, 1)])
 
-    def neighbors(cell):
-        cx, cy = cell
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                yield (cx + dx, cy + dy)
-
+    max_ang = math.radians(48.0)
     merged = []
-    for i in range(len(decks)):
+
+    for i in range(len(bridges)):
         if used[i]:
             continue
         used[i] = True
         cur = {
-            "pts": list(decks[i]["pts"]),
-            "name": decks[i]["name"],
-            "oneWay": decks[i]["oneWay"],
-            "lanes": decks[i]["lanes"],
-            "layer": decks[i]["layer"],
-            "junction": decks[i]["junction"],
+            "pts": list(bridges[i]["pts"]),
+            "nodes": list(bridges[i]["nodes"]),
+            "name": bridges[i]["name"],
+            "oneWay": bridges[i]["oneWay"],
+            "lanes": bridges[i]["lanes"],
+            "layer": bridges[i]["layer"],
+            "junction": bridges[i]["junction"],
             "cs": 0,
             "ce": 0,
+            "rs": 0,
+            "re": 0,
         }
         changed = True
         while changed:
             changed = False
-            # Try appending forward
-            c_end = cur["pts"][-1]
-            c_end_ang = tail_ang(cur["pts"])
+            # Forward extend on exact shared end->start node
+            end_node = cur["nodes"][-1]
+            end_ang = tail_ang(cur["pts"])
             best_j = -1
-            best_score = 1e9
-            for nb in neighbors(grid_cell(c_end)):
-                for j in starts.get(nb, ()):
-                    if used[j]:
+            for j in start_map.get(end_node, ()):
+                if used[j]:
+                    continue
+                cand = bridges[j]
+                if cand["oneWay"] != cur["oneWay"] or cand["layer"] != cur["layer"]:
+                    continue
+                if angle_delta(end_ang, head_ang(cand["pts"])) > max_ang:
+                    continue
+                if cur["name"] and cand["name"] and cur["name"].lower() != cand["name"].lower():
+                    # Still allow stitching only if one is a continuation ramp with same heading
+                    if angle_delta(end_ang, head_ang(cand["pts"])) > math.radians(20.0):
                         continue
-                    cand = decks[j]
-                    if cand["oneWay"] != cur["oneWay"] or cand["layer"] != cur["layer"]:
-                        continue
-                    gap = dist_m(c_end, cand["pts"][0])
-                    if gap > join_dist_m:
-                        continue
-                    if angle_delta(c_end_ang, head_ang(cand["pts"])) > max_angle:
-                        continue
-                    name_penalty = 0.0 if (not cur["name"] or not cand["name"] or cur["name"] == cand["name"]) else 8.0
-                    score = gap + name_penalty
-                    if score < best_score:
-                        best_score = score
-                        best_j = j
+                best_j = j
+                break
             if best_j >= 0:
-                cand = decks[best_j]
-                skip = 1 if dist_m(c_end, cand["pts"][0]) < 2.0 else 0
-                cur["pts"].extend(cand["pts"][skip:])
+                cand = bridges[best_j]
+                cur["pts"].extend(cand["pts"][1:])
+                cur["nodes"].extend(cand["nodes"][1:])
                 if not cur["name"] and cand["name"]:
                     cur["name"] = cand["name"]
                 cur["lanes"] = max(cur["lanes"], cand["lanes"])
@@ -318,32 +334,27 @@ def stitch_decks(decks):
                 changed = True
                 continue
 
-            # Try prepending backward
-            c_start = cur["pts"][0]
-            c_start_ang = head_ang(cur["pts"])
+            # Backward extend on exact shared end->start node
+            start_node = cur["nodes"][0]
+            start_ang = head_ang(cur["pts"])
             best_j = -1
-            best_score = 1e9
-            for nb in neighbors(grid_cell(c_start)):
-                for j in ends.get(nb, ()):
-                    if used[j]:
+            for j in end_map.get(start_node, ()):
+                if used[j]:
+                    continue
+                cand = bridges[j]
+                if cand["oneWay"] != cur["oneWay"] or cand["layer"] != cur["layer"]:
+                    continue
+                if angle_delta(tail_ang(cand["pts"]), start_ang) > max_ang:
+                    continue
+                if cur["name"] and cand["name"] and cur["name"].lower() != cand["name"].lower():
+                    if angle_delta(tail_ang(cand["pts"]), start_ang) > math.radians(20.0):
                         continue
-                    cand = decks[j]
-                    if cand["oneWay"] != cur["oneWay"] or cand["layer"] != cur["layer"]:
-                        continue
-                    gap = dist_m(cand["pts"][-1], c_start)
-                    if gap > join_dist_m:
-                        continue
-                    if angle_delta(tail_ang(cand["pts"]), c_start_ang) > max_angle:
-                        continue
-                    name_penalty = 0.0 if (not cur["name"] or not cand["name"] or cur["name"] == cand["name"]) else 8.0
-                    score = gap + name_penalty
-                    if score < best_score:
-                        best_score = score
-                        best_j = j
+                best_j = j
+                break
             if best_j >= 0:
-                cand = decks[best_j]
-                skip = len(cand["pts"]) - 1 if dist_m(cand["pts"][-1], c_start) < 2.0 else len(cand["pts"])
-                cur["pts"] = cand["pts"][:skip] + cur["pts"]
+                cand = bridges[best_j]
+                cur["pts"] = cand["pts"][:-1] + cur["pts"]
+                cur["nodes"] = cand["nodes"][:-1] + cur["nodes"]
                 if not cur["name"] and cand["name"]:
                     cur["name"] = cand["name"]
                 cur["lanes"] = max(cur["lanes"], cand["lanes"])
@@ -352,28 +363,99 @@ def stitch_decks(decks):
 
         merged.append(cur)
 
-    # Mark junction ends (connectedStart / connectedEnd) where a deck meets another elevated deck
-    point_grid = defaultdict(list)
-    for i, d in enumerate(merged):
-        for p in d["pts"]:
-            point_grid[grid_cell(p)].append((i, p))
+    # Filter out tiny isolated non-named culverts even after stitching
+    kept = []
+    for d in merged:
+        total_len = polyline_length_m(d["pts"])
+        is_named = bool(d["name"] and FLYOVER_NAME_RE.search(d["name"]))
+        if total_len < (25.0 if is_named else 40.0):
+            continue
+        kept.append(d)
+    return kept
 
-    touch_m = 20.0
-    for i, d in enumerate(merged):
-        for end_key, pt in (("cs", d["pts"][0]), ("ce", d["pts"][-1])):
-            found = False
-            for nb in neighbors(grid_cell(pt)):
-                for j, other_pt in point_grid.get(nb, ()):
-                    if j == i:
-                        continue
-                    if dist_m(pt, other_pt) <= touch_m:
-                        found = True
-                        break
-                if found:
-                    break
-            d[end_key] = 1 if found else 0
 
-    return merged
+def attach_named_ramps(decks, ramps):
+    """Attach OSM ground approach/exit ramp ways sharing an exact node ID with a bridge end."""
+    by_end = defaultdict(list)
+    by_start = defaultdict(list)
+    for r in ramps:
+        by_end[r["nodes"][-1]].append(r)
+        by_start[r["nodes"][0]].append(r)
+
+    attached_count = 0
+    used_ramps = set()
+
+    def tail_ang(pts):
+        return bearing_rad(pts[max(0, len(pts) - 2)], pts[-1])
+
+    def head_ang(pts):
+        return bearing_rad(pts[0], pts[min(len(pts) - 1, 1)])
+
+    for d in decks:
+        # Attach start approach ramp (ramp.end == deck.start)
+        s_node = d["nodes"][0]
+        s_ang = head_ang(d["pts"])
+        for r in by_end.get(s_node, ()):
+            if r["id"] in used_ramps:
+                continue
+            if r["oneWay"] != d["oneWay"]:
+                continue
+            if angle_delta(tail_ang(r["pts"]), s_ang) > math.radians(40.0):
+                continue
+            r_len = polyline_length_m(r["pts"])
+            if 10.0 <= r_len <= 180.0:
+                d["pts"] = r["pts"][:-1] + d["pts"]
+                d["nodes"] = r["nodes"][:-1] + d["nodes"]
+                d["rs"] = round(min(140.0, r_len))
+                used_ramps.add(r["id"])
+                attached_count += 1
+                break
+
+        # Attach end exit ramp (deck.end == ramp.start)
+        e_node = d["nodes"][-1]
+        e_ang = tail_ang(d["pts"])
+        for r in by_start.get(e_node, ()):
+            if r["id"] in used_ramps:
+                continue
+            if r["oneWay"] != d["oneWay"]:
+                continue
+            if angle_delta(e_ang, head_ang(r["pts"])) > math.radians(40.0):
+                continue
+            r_len = polyline_length_m(r["pts"])
+            if 10.0 <= r_len <= 180.0:
+                d["pts"].extend(r["pts"][1:])
+                d["nodes"].extend(r["nodes"][1:])
+                d["re"] = round(min(140.0, r_len))
+                used_ramps.add(r["id"])
+                attached_count += 1
+                break
+
+    return attached_count
+
+
+def mark_exact_junctions(decks):
+    """Mark cs/ce ONLY when an end node ID is literally shared by another elevated deck.
+
+    Never confuses a parallel opposite carriageway (~9m away) for a junction!
+    """
+    node_to_decks = defaultdict(list)
+    for i, d in enumerate(decks):
+        # Skip the outer ramp tips when building elevated node membership —
+        # ramp tips touch the ground road, NOT the elevated deck.
+        start_i = 1 if d["rs"] > 0 and len(d["nodes"]) > 2 else 0
+        end_i = len(d["nodes"]) - 1 if d["re"] > 0 and len(d["nodes"]) > 2 else len(d["nodes"])
+        for nid in d["nodes"][start_i:end_i]:
+            node_to_decks[nid].append(i)
+
+    for i, d in enumerate(decks):
+        if d["rs"] == 0:
+            s_nid = d["nodes"][0]
+            if any(j != i for j in node_to_decks.get(s_nid, ())):
+                d["cs"] = 1
+        if d["re"] == 0:
+            e_nid = d["nodes"][-1]
+            if any(j != i for j in node_to_decks.get(e_nid, ())):
+                d["ce"] = 1
 
 
 def main():
@@ -385,16 +467,23 @@ def main():
 
     handler = FlyoverHandler()
     handler.apply_file(in_path, locations=True)
-    print(f"Raw ways scanned: {handler.seen_ways}, kept bridges: {len(handler.decks)}, skipped short culverts: {handler.skipped_short}")
+    print(f"Scanned ways={handler.seen_ways}, bridges={len(handler.bridges)}, named_ramps={len(handler.named_ramps)}, skipped_short={handler.skipped_short}")
 
-    stitched = stitch_decks(handler.decks)
-    print(f"Stitched continuous decks: {len(stitched)}")
+    decks = stitch_by_node_id(handler.bridges)
+    print(f"After exact node-ID stitching & culvert filter: {len(decks)} decks")
+
+    attached = attach_named_ramps(decks, handler.named_ramps)
+    print(f"Attached real OSM entry/exit ramps: {attached}")
+
+    mark_exact_junctions(decks)
+    cs_count = sum(1 for d in decks if d["cs"])
+    ce_count = sum(1 for d in decks if d["ce"])
+    print(f"Exact elevated junctions: cs={cs_count}, ce={ce_count}")
 
     compact = []
-    for d in stitched:
+    for d in decks:
         shape = classify_shape(d["pts"], d["junction"])
-        # Preserve exact road geometry with tight tolerance (2.2m for straight, 1.5m for curves)
-        tol = 2.2 if shape == "straight" else 1.5
+        tol = 2.0 if shape == "straight" else 1.3
         pts = simplify_rdp(d["pts"], tol)
         if len(pts) < 2:
             continue
@@ -415,21 +504,43 @@ def main():
             entry["cs"] = 1
         if d["ce"]:
             entry["ce"] = 1
+        if d["rs"]:
+            entry["rs"] = d["rs"]
+        if d["re"]:
+            entry["re"] = d["re"]
         compact.append(entry)
 
     payload = {
-        "v": 1,
+        "v": PACK_VERSION,
+        "region": "Mumbai + Thane + MMR (150 km)",
         "center": [CENTER_LAT, CENTER_LNG],
         "radiusKm": RADIUS_KM,
         "count": len(compact),
         "decks": compact,
     }
     raw_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
     with gzip.open(out_path, "wb", compresslevel=9) as f:
         f.write(raw_bytes)
-    gz_size = gzip.open(out_path, "rb").read()
-    import os
-    print(f"Wrote {out_path}: {len(compact)} decks, raw={len(raw_bytes)/1024:.1f}KB, gz={os.path.getsize(out_path)/1024:.1f}KB")
+    gz_bytes = open(out_path, "rb").read()
+    sha256 = hashlib.sha256(gz_bytes).hexdigest()
+
+    meta_path = out_path.replace(".json.gz", ".meta.json")
+    meta = {
+        "version": PACK_VERSION,
+        "region": payload["region"],
+        "center": payload["center"],
+        "radiusKm": RADIUS_KM,
+        "count": len(compact),
+        "rawBytes": len(raw_bytes),
+        "gzBytes": len(gz_bytes),
+        "sha256": sha256,
+        "fileName": os.path.basename(out_path),
+    }
+    with open(meta_path, "w", encoding="utf-8") as mf:
+        json.dump(meta, mf, indent=2)
+
+    print(f"Wrote {out_path}: {len(compact)} decks, raw={len(raw_bytes)/1024:.1f}KB, gz={len(gz_bytes)/1024:.1f}KB, sha256={sha256[:16]}...")
 
 
 if __name__ == "__main__":

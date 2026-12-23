@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import com.mayureshraval.accessnav.nav.FlyoverElevation
+import com.mayureshraval.accessnav.nav.FlyoverPackStore
 import com.mayureshraval.accessnav.nav.RoutePractice
 import com.mayureshraval.accessnav.nav.ArrivalCheck
 import com.mayureshraval.accessnav.nav.HelpPlace
@@ -557,6 +558,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val flyover3dBtn: TextView
     private val flyover3dLoader: LinearLayout
     private val flyover3dLoaderText: TextView
+    private val flyover3dProgressBar: android.widget.ProgressBar
     private val layerPopupCard: LinearLayout
     private val layerModeRows: List<Triple<Int, LinearLayout, TextView>>
     private val layerTrafficPill: TextView
@@ -1392,20 +1394,28 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             isFocusable = true
             setOnClickListener { toggleFlyover3d() }
         }
-        flyover3dLoaderText = ui.text("Building 3D…", 11.5f, Color.WHITE, Ui.Weight.BOLD).apply {
+        flyover3dLoaderText = ui.text("Downloading 3D…", 11f, Color.WHITE, Ui.Weight.BOLD).apply {
             isSingleLine = true
         }
+        flyover3dProgressBar = android.widget.ProgressBar(ui.ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            isIndeterminate = false
+            progressTintList = android.content.res.ColorStateList.valueOf(0xFF4ADE80.toInt())
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0x44FFFFFF)
+        }
         flyover3dLoader = LinearLayout(ui.ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
+            orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_VERTICAL
-            background = ui.rounded(0xEE0F172A.toInt(), 16, 0xFF34D399.toInt())
+            background = ui.rounded(0xEE0F172A.toInt(), 14, 0xFF34D399.toInt())
             elevation = ui.dp(5).toFloat()
-            setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6))
+            setPadding(ui.dp(10), ui.dp(7), ui.dp(10), ui.dp(7))
+            minimumWidth = ui.dp(170)
             visibility = View.GONE
-            addView(android.widget.ProgressBar(ui.ctx, null, android.R.attr.progressBarStyleSmall).apply {
-                indeterminateTintList = android.content.res.ColorStateList.valueOf(0xFF4ADE80.toInt())
-            }, LinearLayout.LayoutParams(ui.dp(15), ui.dp(15)).apply { rightMargin = ui.dp(6) })
             addView(flyover3dLoaderText)
+            addView(flyover3dProgressBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(6)).apply {
+                topMargin = ui.dp(5)
+            })
         }
         val ytIcon = MusicControl.YtMusicIconView(ui.ctx, ui::dp, 24)
         musicCircleBtn = FrameLayout(ui.ctx).apply {
@@ -2222,6 +2232,35 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 }
             }
             webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): android.webkit.WebResourceResponse? {
+                    val u = request?.url?.toString().orEmpty()
+                    if (FlyoverPackStore.isVirtualPackUrl(u)) {
+                        val file = FlyoverPackStore.packFile(host)
+                        return if (file.exists() && file.length() > 1024L) {
+                            AppLog.d("Flyover3D", "WebView intercept OK: serving ${file.length()} B from ${file.absolutePath}")
+                            android.webkit.WebResourceResponse(
+                                "application/json",
+                                "UTF-8",
+                                200,
+                                "OK",
+                                mapOf("Cache-Control" to "no-store"),
+                                java.io.FileInputStream(file),
+                            )
+                        } else {
+                            AppLog.d("Flyover3D", "WebView intercept 404: pack file missing (${file.absolutePath})")
+                            android.webkit.WebResourceResponse(
+                                "application/json",
+                                "UTF-8",
+                                404,
+                                "Not Found",
+                                mapOf("Cache-Control" to "no-store"),
+                                java.io.ByteArrayInputStream("{\"decks\":[]}".toByteArray(Charsets.UTF_8)),
+                            )
+                        }
+                    }
+                    return super.shouldInterceptRequest(view, request)
+                }
+
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val u = request?.url?.toString().orEmpty()
                     if (u.startsWith("https://localhost")) return false
@@ -2281,7 +2320,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 drawHelpPins(fit = fitHelpPinsWhenReady && practiceRide == null)
                 fitHelpPinsWhenReady = false
                 bundledPackPushedToJs = false
-                loadBundledFlyoverPackAsync(silent = true)
+                val packStatus = FlyoverPackStore.localStatus(host)
+                AppLog.d("Flyover3D", "onMapReady: localPack ready=${packStatus.ready} count=${packStatus.count} bytes=${packStatus.sizeBytes} region=${packStatus.region}")
+                if (packStatus.ready) {
+                    bundledPackLoaded = true
+                    bundledPackPushedToJs = true
+                    jsEval("if (window.loadFlyoverPack) window.loadFlyoverPack();")
+                }
             }
         }
 
@@ -2712,48 +2757,23 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val json = JSONArray()
         for (span in roadLevelSpans) json.put(JSONObject()
             .put("s", span.start).put("e", span.end).put("k", span.kind).put("l", span.layer))
-        val googleDecks = FlyoverApproach.decksFromSteps(routeSteps)
-        val useBundled = bundledPackDecks.isNotEmpty()
-        val sourceDecks = if (useBundled) {
-            bundledPackDecks + nearbyBridgeDecks.filter { it.onRoute } + googleDecks
-        } else {
-            viewportBridgeDecks + nearbyBridgeDecks + googleDecks
+        if (FlyoverPackStore.localStatus(host).ready) {
+            AppLog.d("Flyover3D", "pushRoadLevels: prebuilt pack active, syncing ${roadLevelSpans.size} route span(s) enabled=$flyover3dOn")
+            jsEval("setRoadLevels($json); if (window.setFlyover3dEnabled) window.setFlyover3dEnabled($flyover3dOn);")
+            return
         }
-        val mergedDecks = if (useBundled) {
-            sourceDecks
-        } else {
-            sourceDecks.distinctBy {
-                val first = it.points.firstOrNull()
-                val last = it.points.lastOrNull()
-                "${it.name}:${first?.lat?.toString()?.take(7)},${first?.lng?.toString()?.take(7)}:${last?.lat?.toString()?.take(7)},${last?.lng?.toString()?.take(7)}"
-            }
-        }
-        if (mergedDecks.isNotEmpty()) {
-            AppLog.d("Flyover3D", "pushing decks: total=${mergedDecks.size} (bundled=${bundledPackDecks.size} vp=${viewportBridgeDecks.size} route=${nearbyBridgeDecks.size} google=${googleDecks.size})")
-        }
-        val bridgesJson = JSONArray()
-        for (deck in mergedDecks) {
-            val pts = JSONArray()
-            for (p in deck.points) pts.put(JSONObject().put("lat", p.lat).put("lng", p.lng))
-            val obj = JSONObject()
-                .put("pts", pts)
-                .put("l", deck.layer)
-                .put("onRoute", deck.onRoute)
-                .put("name", deck.name)
-                .put("oneWay", deck.oneWay)
-                .put("lanes", deck.lanes)
-            if (deck.shape.isNotBlank()) obj.put("shape", deck.shape)
-            if (deck.connectedStart) obj.put("cs", 1)
-            if (deck.connectedEnd) obj.put("ce", 1)
-            bridgesJson.put(obj)
-        }
-        if (useBundled) bundledPackPushedToJs = true
-        jsEval("setRoadLevels($json); if (window.setFlyover3dEnabled) window.setFlyover3dEnabled($flyover3dOn); if (window.setNearbyFlyovers) window.setNearbyFlyovers($bridgesJson, $useBundled);")
+        jsEval("setRoadLevels($json); if (window.setFlyover3dEnabled) window.setFlyover3dEnabled($flyover3dOn);")
     }
 
-    private fun setFlyoverLoader(show: Boolean, label: String = "Building 3D…") {
+    private fun setFlyoverLoader(show: Boolean, label: String = "Downloading 3D flyovers…", progressPct: Int? = null) {
         flyover3dLoading = show
         flyover3dLoaderText.text = label
+        if (progressPct != null) {
+            flyover3dProgressBar.isIndeterminate = false
+            flyover3dProgressBar.progress = progressPct.coerceIn(0, 100)
+        } else {
+            flyover3dProgressBar.isIndeterminate = true
+        }
         flyover3dLoader.visibility = if (show) View.VISIBLE else View.GONE
     }
 
@@ -2852,178 +2872,104 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun loadBundledFlyoverPackAsync(silent: Boolean = false, onLoaded: (() -> Unit)? = null) {
-        if (bundledPackLoaded) {
-            if (!bundledPackPushedToJs && bundledPackDecks.isNotEmpty() && mapReady) {
-                pushRoadLevels()
+        val status = FlyoverPackStore.localStatus(host)
+        if (status.ready) {
+            AppLog.d("Flyover3D", "pack already saved in app data: count=${status.count} size=${status.sizeBytes}B region=${status.region}")
+            bundledPackLoaded = true
+            if (!bundledPackPushedToJs && mapReady) {
+                bundledPackPushedToJs = true
+                jsEval("if (window.loadFlyoverPack) window.loadFlyoverPack();")
             }
             onLoaded?.invoke()
             return
         }
-        if (bundledPackLoading) return
+        if (bundledPackLoading) {
+            AppLog.d("Flyover3D", "pack download already in progress")
+            return
+        }
         bundledPackLoading = true
-        if (!silent) setFlyoverLoader(true, "Loading 150 km pack…")
+        val gen = ++flyover3dGen
+        if (!silent) {
+            setFlyoverLoader(true, "Downloading 3D flyovers… 0%", 0)
+        }
         Thread {
-            val loaded = runCatching {
-                host.assets.open("flyovers_mumbai_150km.json.gz").use { raw ->
-                    java.util.zip.GZIPInputStream(raw).bufferedReader(Charsets.UTF_8).use { reader ->
-                        val root = JSONObject(reader.readText())
-                        val arr = root.optJSONArray("decks") ?: JSONArray()
-                        val list = ArrayList<RoadLevelOverlay.BridgeDeck>(arr.length())
-                        for (i in 0 until arr.length()) {
-                            val obj = arr.optJSONObject(i) ?: continue
-                            val flat = obj.optJSONArray("p") ?: continue
-                            if (flat.length() < 4) continue
-                            val pts = ArrayList<RoadLevelOverlay.Point>(flat.length() / 2)
-                            var j = 0
-                            while (j + 1 < flat.length()) {
-                                pts += RoadLevelOverlay.Point(flat.optDouble(j), flat.optDouble(j + 1))
-                                j += 2
-                            }
-                            if (pts.size < 2) continue
-                            list += RoadLevelOverlay.BridgeDeck(
-                                points = pts,
-                                layer = obj.optInt("y", 1),
-                                onRoute = false,
-                                name = obj.optString("n", ""),
-                                oneWay = obj.optInt("o", 0) == 1,
-                                lanes = obj.optInt("l", 0),
-                                shape = obj.optString("s", ""),
-                                connectedStart = obj.optInt("cs", 0) == 1,
-                                connectedEnd = obj.optInt("ce", 0) == 1,
-                            )
-                        }
-                        list
+            val result = FlyoverPackStore.downloadPack(host) { downloaded, total, pct, phase ->
+                host.runOnUiThread {
+                    if (gen != flyover3dGen) return@runOnUiThread
+                    val dlKb = downloaded / 1024L
+                    val totKb = (total / 1024L).coerceAtLeast(1L)
+                    val label = if (pct in 1..99) {
+                        "$phase ${dlKb}/${totKb} KB ($pct%)"
+                    } else {
+                        phase
                     }
+                    setFlyoverLoader(true, label, pct)
                 }
-            }.getOrElse { ex ->
-                AppLog.d("Flyover3D", "bundled pack error: ${ex.message}")
-                emptyList()
             }
             host.runOnUiThread {
                 bundledPackLoading = false
-                bundledPackLoaded = true
-                bundledPackDecks = loaded
-                if (!silent) setFlyoverLoader(false)
-                AppLog.d("Flyover3D", "bundled pack loaded: ${loaded.size} flyovers (150 km Mumbai)")
-                if (mapReady && loaded.isNotEmpty() && !bundledPackPushedToJs) {
-                    pushRoadLevels()
+                if (gen != flyover3dGen) return@runOnUiThread
+                if (result.ok) {
+                    bundledPackLoaded = true
                     bundledPackPushedToJs = true
+                    setFlyoverLoader(false)
+                    AppLog.d("Flyover3D", "pack ready! streaming ${result.count} flyovers to WebView")
+                    jsEval("if (window.loadFlyoverPack) window.loadFlyoverPack().then(function(){ if (window.setFlyover3dEnabled) window.setFlyover3dEnabled($flyover3dOn); });")
+                    host.toast("3D flyover pack saved: ${result.count} flyovers (Mumbai & Thane)")
+                    onLoaded?.invoke()
+                } else {
+                    setFlyoverLoader(false)
+                    AppLog.d("Flyover3D", "pack download FAILED: ${result.error}")
+                    flyover3dOn = false
+                    updateControlPills()
+                    jsEval("if (window.setFlyover3dEnabled) window.setFlyover3dEnabled(false);")
+                    host.toast("3D download failed: ${result.error}")
                 }
-                onLoaded?.invoke()
             }
         }.start()
     }
 
     private fun toggleFlyover3d() {
         if (!mapReady) {
-            host.toast("Can't build 3D flyover: Map is still loading")
+            AppLog.d("Flyover3D", "toggle ignored: map not ready")
+            host.toast("Map is still loading")
             return
         }
         flyover3dOn = !flyover3dOn
         updateControlPills()
         if (!flyover3dOn) {
-            flyover3dGen++
+            AppLog.d("Flyover3D", "toggle OFF (pack stays saved in app data & memory)")
             setFlyoverLoader(false)
             jsEval("if (window.setFlyover3dEnabled) window.setFlyover3dEnabled(false);")
             return
         }
-        // Instant 0ms flip when the 150 km pack is already preloaded in JS memory.
-        if (bundledPackPushedToJs && bundledPackDecks.isNotEmpty()) {
+        val status = FlyoverPackStore.localStatus(host)
+        if (status.ready) {
             setFlyoverLoader(false)
-            jsEval("if (window.setFlyover3dEnabled) window.setFlyover3dEnabled(true);")
-            return
-        }
-        jsEval("if (window.setFlyover3dEnabled) window.setFlyover3dEnabled(true);")
-        if (bundledPackLoaded && bundledPackDecks.isNotEmpty()) {
-            pushRoadLevels()
-            bundledPackPushedToJs = true
-            return
-        }
-        loadFlyoverCacheIfNeeded()
-        loadBundledFlyoverPackAsync(silent = false) {
-            if (flyover3dOn && bundledPackDecks.isEmpty()) {
-                jsEval("if (window.requestFlyoverViewport) window.requestFlyoverViewport(true);")
+            if (!bundledPackPushedToJs) {
+                AppLog.d("Flyover3D", "toggle ON: loading saved app-data pack (${status.count} flyovers, ${status.sizeBytes}B)")
+                bundledPackLoaded = true
+                bundledPackPushedToJs = true
+                jsEval("if (window.setFlyover3dEnabled) window.setFlyover3dEnabled(true); if (window.loadFlyoverPack) window.loadFlyoverPack();")
+            } else {
+                AppLog.d("Flyover3D", "toggle ON: instant 0ms enable (pack already in JS memory)")
+                jsEval("if (window.setFlyover3dEnabled) window.setFlyover3dEnabled(true);")
             }
+            return
         }
+        AppLog.d("Flyover3D", "toggle ON: pack not in app data yet, downloading from GitHub")
+        jsEval("if (window.setFlyover3dEnabled) window.setFlyover3dEnabled(true);")
+        loadBundledFlyoverPackAsync(silent = false)
     }
 
     private fun handleFlyoverViewport(south: Double, west: Double, north: Double, east: Double, zoom: Double, forceToast: Boolean) {
-        if (!flyover3dOn) {
-            setFlyoverLoader(false)
-            return
+        // Live Overpass building is intentionally disabled; all flyovers come from the prebuilt app-data pack.
+        val status = FlyoverPackStore.localStatus(host)
+        AppLog.d("Flyover3D", "viewport ignored (prebuilt mode): ready=${status.ready} count=${status.count} z=${String.format(Locale.US, "%.1f", zoom)}")
+        setFlyoverLoader(false)
+        if (forceToast && status.ready) {
+            host.toast("3D flyovers ready: ${status.count} (Mumbai & Thane, 150 km)")
         }
-        val cLatRaw = (south + north) * 0.5
-        val cLngRaw = (west + east) * 0.5
-        // Inside 150 km Mumbai coverage: bundled pre-stitched pack already has every flyover at all zoom levels.
-        if (bundledPackLoaded && bundledPackDecks.isNotEmpty() && isInsideMumbaiPack(cLatRaw, cLngRaw)) {
-            setFlyoverLoader(false)
-            if (forceToast) {
-                host.toast("3D flyover ready: ${bundledPackDecks.size} flyovers (150 km Mumbai)")
-            }
-            return
-        }
-        loadFlyoverCacheIfNeeded()
-        // Quantize to ~1.1km center tile so small pans reuse cached roads instantly.
-        val cLat = Math.round(cLatRaw * 100.0) / 100.0
-        val cLng = Math.round(cLngRaw * 100.0) / 100.0
-        val tileKey = String.format(Locale.US, "%.2f,%.2f", cLat, cLng)
-        val cachedForTile = synchronized(flyoverTileCache) { flyoverTileCache[tileKey] }
-        if (cachedForTile != null && cachedForTile.isNotEmpty()) {
-            setFlyoverLoader(false)
-            flyoverBboxKey = tileKey
-            pushRoadLevels()
-            if (forceToast) {
-                val namedCount = cachedForTile.count { it.name.isNotBlank() }
-                host.toast("3D flyover restored from cache: ${cachedForTile.size} bridge(s)" + if (namedCount > 0) " ($namedCount named)" else "")
-            }
-            return
-        }
-        if (!forceToast && tileKey == flyoverBboxKey && viewportBridgeDecks.isNotEmpty()) {
-            setFlyoverLoader(false)
-            return
-        }
-        flyoverBboxKey = tileKey
-        val gen = ++flyover3dGen
-        setFlyoverLoader(true, "Building 3D…")
-        Thread {
-            val result = RoadLevelOverlay.fetchInBounds(south, west, north, east)
-            host.runOnUiThread {
-                if (gen != flyover3dGen || !flyover3dOn) return@runOnUiThread
-                setFlyoverLoader(false)
-                AppLog.d("Flyover3D", "viewport: ${result.status}")
-                if (result.bridges.isNotEmpty()) {
-                    synchronized(flyoverTileCache) {
-                        while (flyoverTileCache.size >= 40) {
-                            val oldest = flyoverTileCache.keys.firstOrNull() ?: break
-                            flyoverTileCache.remove(oldest)
-                        }
-                        flyoverTileCache[tileKey] = result.bridges
-                    }
-                    rebuildViewportDecksFromCache()
-                    saveFlyoverCacheAsync()
-                    pushRoadLevels()
-                    if (forceToast) {
-                        val namedCount = result.bridges.count { it.name.isNotBlank() }
-                        host.toast("3D flyover built: ${result.bridges.size} bridge(s)" + if (namedCount > 0) " ($namedCount named)" else "")
-                    }
-                } else {
-                    val hasFallback = bundledPackDecks.isNotEmpty() || viewportBridgeDecks.isNotEmpty() || nearbyBridgeDecks.isNotEmpty() || FlyoverApproach.decksFromSteps(routeSteps).isNotEmpty()
-                    if (hasFallback) {
-                        pushRoadLevels()
-                        if (forceToast && !result.status.startsWith("ok")) {
-                            host.toast("Using saved/route flyovers (Overpass: ${result.status})")
-                        }
-                    } else if (forceToast) {
-                        val reason = if (result.status.startsWith("ok")) {
-                            "No flyovers found in this view — pan over a flyover"
-                        } else {
-                            "Overpass failed: ${result.status}"
-                        }
-                        host.toast("Can't build 3D flyover: $reason")
-                    }
-                }
-            }
-        }.start()
     }
 
     private fun flyoverFor(guidance: RouteNavigator.GuidanceState, simulated: RoutePractice.Position? = null): FlyoverApproach.Hit? {
@@ -8506,15 +8452,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     } else {
                       try { AccessBridge.onDeckStatus('viaduct missing'); } catch (_) {}
                     }
-                    let flyoverIdleTimer = null;
                     map.addListener('idle', () => {
                       drawPracticeTicks();
-                      if (flyoverDeck && flyoverDeck.isEnabled && flyoverDeck.isEnabled()) {
-                        clearTimeout(flyoverIdleTimer);
-                        flyoverIdleTimer = setTimeout(() => {
-                          if (window.requestFlyoverViewport) window.requestFlyoverViewport(false);
-                        }, 550);
-                      }
                     });
                     map.addListener('click', (e) => {
                       if (practiceEnabled) return;
@@ -8820,6 +8759,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   if (map && lastRoute && lastRoute.length >= 2) {
                     drawRouteLines(lastRoute, lastSpans, lastAlts, lastActiveLabel);
                   }
+                };
+
+                window.loadFlyoverPack = function() {
+                  if (flyoverDeck && typeof flyoverDeck.loadPackFromUrl === 'function') {
+                    return flyoverDeck.loadPackFromUrl('https://localhost/__accessnav__/flyovers.json');
+                  }
+                  try { AccessBridge.onDeckStatus('viaduct loadPackFromUrl missing'); } catch (_) {}
+                  return Promise.resolve(0);
                 };
 
                 window.setNearbyFlyovers = function(decks, skipStitch) {
@@ -9566,7 +9513,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   lastBikeSpans = [];
                   lastRoadLevels = [];
                   if (flyoverDeck) flyoverDeck([], []);
-                  window.setNearbyFlyovers([]);
                   window.setFlyoverCue(null);
                   progressSegIdx = -1;
                   progressPt = null;
@@ -9581,7 +9527,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   lastBikeSpans = [];
                   lastRoadLevels = [];
                   if (flyoverDeck) flyoverDeck([], []);
-                  window.setNearbyFlyovers([]);
                   window.setFlyoverCue(null);
                   progressSegIdx = -1;
                   progressPt = null;
