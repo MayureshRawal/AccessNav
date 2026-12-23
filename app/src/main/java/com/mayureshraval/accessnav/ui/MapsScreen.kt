@@ -7914,7 +7914,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun buildVectorMapHtml(apiKey: String, lat: Double, lng: Double, scheme: String): String {
         val safeKey = JSONObject.quote(apiKey).trim('"')
-        val deckScript = runCatching { host.assets.open("flyover_deck.js").bufferedReader().use { it.readText() } }.getOrDefault("")
+        val viaductScript = runCatching { host.assets.open("flyover_viaduct.js").bufferedReader().use { it.readText() } }.getOrDefault("")
         return """
             <!doctype html>
             <html>
@@ -7928,7 +7928,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             <body>
               <div id="map"></div>
               <script>
-                $deckScript
+                $viaductScript
+                // flyover_deck.js (google.maps.WebGLOverlayView) is intentionally not attached:
+                // attaching it broke 3D and test-ride map rotation on device (bisected at v1.0.86).
+                // flyover_viaduct.js uses a plain 2D <canvas> OverlayView with zero WebGL conflict.
                 let flyoverDeck = null;
                 let map, scooterMarker, destMarker, inspectMarker, outerLine, innerLine, completedCasing, completedCore, trafficLayer;
                 let PlaceApi = null;
@@ -8380,6 +8383,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     const path = points.slice(start, end + 2);
                     if (path.length < 2) return;
                     const bridge = sp.k === 'bridge';
+                    if (bridge && flyoverDeck) return;
                     const casing = bridge ? '#134E4A' : '#CBD5E1';
                     const core = bridge ? '#5EEAD4' : '#E2E8F0';
                     const z = bridge ? 16 : 14;
