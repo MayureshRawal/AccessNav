@@ -54,19 +54,26 @@ class FlyoverApproachTest {
         assertNotNull(notices.take(FlyoverApproach.Hit("step:8", 950.0, "Flyover"), 1000.0))
     }
 
-    @Test fun buildsFlyoverDecksFromGoogleRouteSteps() {
-        val q = RouteNavigator.LatLngPoint(19.005, 73.0)
-        val steps = listOf(
-            RouteNavigator.RouteStep("KEEP_LEFT", "Keep left onto Manpada Flyover", 500, 30, p, q, listOf(p, q)),
-            RouteNavigator.RouteStep("STRAIGHT", "Continue under the flyover", 200, 15, p, q, listOf(p, q)),
-            RouteNavigator.RouteStep("TURN_LEFT", "Turn left onto Ghodbunder Service Road", 300, 20, p, q, listOf(p, q)),
-            RouteNavigator.RouteStep("STRAIGHT", "Take the overpass", 100, 10, p, q, emptyList()),
-        )
-        val decks = FlyoverApproach.decksFromSteps(steps)
-        assertEquals(1, decks.size)
-        assertTrue(decks[0].onRoute)
-        assertEquals(2, decks[0].points.size)
-        assertEquals(19.0, decks[0].points[0].lat, 0.0001)
-        assertEquals(19.005, decks[0].points[1].lat, 0.0001)
+    @Test fun bridgeGeometryRequiresAnExplicitTagAndValidNodes() {
+        val way = org.json.JSONObject("""
+            {
+              "id": 12,
+              "tags": {"highway": "primary", "name": "Example Flyover", "oneway": "-1"},
+              "nodes": [101, 102],
+              "geometry": [{"lat": 19.0, "lon": 73.0}, {"lat": 19.005, "lon": 73.0}]
+            }
+        """.trimIndent())
+        val tags = way.getJSONObject("tags")
+        assertNull(RoadLevelOverlay.parseBridgeWay(way))
+        tags.put("bridge", "yes").put("layer", "0")
+        val deck = requireNotNull(RoadLevelOverlay.parseBridgeWay(way))
+        assertEquals(0, deck.layer)
+        assertEquals(listOf(102L, 101L), deck.nodes)
+        assertEquals(19.005, deck.points.first().lat, 0.0)
+        tags.put("tunnel", "yes")
+        assertNull(RoadLevelOverlay.parseBridgeWay(way))
+        tags.remove("tunnel")
+        way.getJSONArray("geometry").put(0, org.json.JSONObject.NULL)
+        assertNull(RoadLevelOverlay.parseBridgeWay(way))
     }
 }

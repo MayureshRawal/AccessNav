@@ -33,25 +33,6 @@ internal object FlyoverApproach {
         return null
     }
 
-    /**
-     * Build 3D viaduct deck polylines directly from Google Routes API steps whose
-     * instructions or road names refer to a flyover, overpass, viaduct, or elevated road.
-     * Works immediately with zero extra API calls even when Overpass is unreachable.
-     */
-    fun decksFromSteps(steps: List<RouteNavigator.RouteStep>): List<RoadLevelOverlay.BridgeDeck> {
-        val decks = ArrayList<RoadLevelOverlay.BridgeDeck>()
-        for (step in steps) {
-            if (step.points.size < 2) continue
-            val instruction = step.instruction
-            val match = flyover.find(instruction) ?: continue
-            if (serviceRoad.containsMatchIn(instruction)) continue
-            if (incidental.containsMatchIn(instruction.substring(0, match.range.first))) continue
-            val pts = step.points.map { RoadLevelOverlay.Point(it.latitude, it.longitude) }
-            decks += RoadLevelOverlay.BridgeDeck(pts, layer = 1, onRoute = true)
-        }
-        return decks
-    }
-
     fun cumulativeDistances(points: List<RoadLevelOverlay.Point>): DoubleArray = DoubleArray(points.size).also {
         for (i in 1 until points.size) it[i] = it[i - 1] + distance(points[i - 1], points[i])
     }

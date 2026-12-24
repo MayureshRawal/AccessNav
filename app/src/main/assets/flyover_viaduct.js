@@ -197,29 +197,99 @@
     return out;
   }
 
-  function stitchRawBridges(rawItems) {
-    const items = [];
-    for (let i = 0; i < (rawItems || []).length; i++) {
-      const it = rawItems[i];
-      const slice = Array.isArray(it) ? it : (it && it.pts ? it.pts : null);
-      if (!slice || slice.length < 2) continue;
-      const pts = slice
-        .map(function (p) { return { lat: Number(p.lat), lng: Number(p.lng) }; })
-        .filter(function (p) { return Number.isFinite(p.lat) && Number.isFinite(p.lng); });
-      if (pts.length < 2) continue;
-      items.push({
-        pts: pts,
-        name: (it && typeof it.name === 'string') ? it.name.trim() : '',
-        oneWay: !!(it && it.oneWay),
-        lanes: (it && Number(it.lanes)) ? Number(it.lanes) : 0,
-        layer: (it && Number(it.layer)) ? Number(it.layer) : 1,
-        onRoute: !!(it && it.onRoute),
-        connectedStart: false,
-        connectedEnd: false,
-        crossings: (it && Array.isArray(it.x)) ? it.x : [],
+  function buildDeckTopology(packWays, liveWays = []) {
+    const ways = new Map();
+    const nodeCoordinates = new Map();
+    for (const way of [...packWays, ...liveWays]) {
+      if (!way || !Number.isSafeInteger(way.id) || way.id <= 0 || ways.has(way.id) ||
+          !Number.isInteger(way.layer) || way.layer < 0 ||
+          !Array.isArray(way.pts) || way.pts.length < 2 ||
+          !Array.isArray(way.nd) || way.nd.length !== way.pts.length ||
+          !way.nd.every(id => Number.isSafeInteger(id) && id > 0) ||
+          !way.pts.every(p => p && Number.isFinite(p.lat) && Math.abs(p.lat) <= 90 &&
+              Number.isFinite(p.lng) && Math.abs(p.lng) <= 180)) continue;
+      const pts = way.nd.map((node, i) => {
+        // Both sources refer to the same point. Keep the pack coordinate if
+        // a newer Overpass snapshot moved the shared node.
+        if (!nodeCoordinates.has(node)) nodeCoordinates.set(node, way.pts[i]);
+        return nodeCoordinates.get(node);
       });
+      ways.set(way.id, { ...way, pts });
     }
-    return items;
+
+    const nodeOwners = new Map();
+    const sharedNodes = new Set();
+    for (const way of ways.values()) {
+      for (const node of way.nd) {
+        const owner = nodeOwners.get(node);
+        if (owner === undefined) nodeOwners.set(node, way.id);
+        else if (owner !== way.id) sharedNodes.add(node);
+      }
+    }
+
+    const joints = new Map();
+    const parts = [];
+    for (const way of ways.values()) {
+      let start = 0;
+      let startDist = 0;
+      for (let end = 1; end < way.pts.length; end++) {
+        if (end !== way.pts.length - 1 && !sharedNodes.has(way.nd[end])) continue;
+        const pts = way.pts.slice(start, end + 1);
+        const endDist = startDist + pathLength(pts);
+        const part = {
+          ...way, id: way.id + ':' + start, wayId: way.id, pts,
+          crossings: (way.x || []).filter(x => x[0] >= startDist && x[0] < endDist)
+            .map(([distance, bearing, width]) => [distance - startDist, bearing, width]),
+        };
+        for (const [node, side] of [[way.nd[start], 'start'], [way.nd[end], 'end']]) {
+          if (!joints.has(node)) joints.set(node, []);
+          joints.get(node).push({ part, side });
+        }
+        parts.push(part);
+        start = end;
+        startDist = endDist;
+      }
+    }
+
+    for (const [node, ends] of joints) {
+      if (ends.length < 2) continue;
+      const layers = ends.map(end => end.part.layer);
+      const joint = { node, layer: Math.min(...layers), topLayer: Math.max(...layers) };
+      for (const { part, side } of ends) part[side + 'Joint'] = joint;
+    }
+    return parts;
+  }
+
+  function pathLength(points) {
+    let length = 0;
+    for (let i = 1; i < points.length; i++) length += distMeters(points[i - 1], points[i]);
+    return length;
+  }
+
+  function packWays(pack) {
+    if (!pack || pack.v !== 4 || pack.source !== 'osm-bridge-ways' || !Array.isArray(pack.decks)) return [];
+    return pack.decks.flatMap(d => {
+      if (!d || !Array.isArray(d.p) || d.p.length % 2 !== 0) return [];
+      const pts = [];
+      for (let i = 0; i < d.p.length; i += 2) pts.push({ lat: d.p[i], lng: d.p[i + 1] });
+      return [{ id: d.id, nd: d.nd, pts, layer: d.y, lanes: d.l, oneWay: d.o === 1, name: d.n, x: d.x }];
+    });
+  }
+
+  function deckLayerAt(bridge, dist, startRampM, endRampM) {
+    const start = bridge.startJoint ? bridge.startJoint.layer : 0;
+    const end = bridge.endJoint ? bridge.endJoint.layer : 0;
+    const fromStart = start + (bridge.layer - start) *
+        rampFactor(dist, bridge.totalLength, startRampM, false, true, endRampM);
+    const fromEnd = end + (bridge.layer - end) *
+        rampFactor(dist, bridge.totalLength, startRampM, true, false, endRampM);
+    return Math.min(fromStart, fromEnd);
+  }
+
+  function isBridgeSegment(routeState, bridge, index) {
+    return (routeState.levels || []).some(span =>
+      span.k === 'bridge' && span.l === bridge.layer && index >= span.s && index <= span.e &&
+      span.w[index - span.s] === bridge.wayId);
   }
 
   function computeSmoothedNormals(screenPts) {
@@ -265,7 +335,7 @@
       const p = screenPts[i];
       const norm = normals[i];
       const h = p.h;
-      const lift = liftPx * h;
+      const lift = p.lift ?? liftPx * h;
       const thick = deckThickPx * Math.min(1, h * 1.6);
       const lx = p.x + norm.x * halfWidthPx;
       const ly = p.y + norm.y * halfWidthPx;
@@ -306,7 +376,7 @@
 
   function computeDeckLiftPx(isOneWay, layer, zoom, tiltDeg, latDeg) {
     // Shared physical height for both directions; continuous zoom projection.
-    const heightM = 6 * Math.max(1, layer || 1);
+    const heightM = 6 * Math.max(0, layer ?? 1);
     const tilt = Math.max(0, Math.min(90, tiltDeg)) * Math.PI / 180;
     return metresToPixels(heightM, latDeg || 0, zoom) * Math.sin(tilt);
   }
@@ -390,7 +460,7 @@
     let enabled = false;
     let bridges = [];
     let nearbyBridges = [];
-    let routeBridges = [];
+    let cachedPackWays = [];
     let rafId = null;
     let lastReport = '';
     let riderProvider = null;
@@ -456,62 +526,25 @@
       if (br.path && br.cum) return br;
       const rawShape = br.shape || classifyShape(br.rawPts);
       const prepped = br.rawPts; // Preserve surveyed road geometry and junctions.
-      const stepM = rawShape === 'straight' ? 16 : 10;
+      const stepM = Math.min(rawShape === 'straight' ? 16 : 10, pathLength(prepped) / 4);
       const path = densifyLatLng(prepped, stepM);
       const cum = computeCumDist(path);
       br.path = path;
       br.cum = cum;
       br.totalLength = cum[cum.length - 1] || 0;
       br.shape = rawShape;
-      br.connectedStart = br.connectedStart || rawShape === 'roundabout';
-      br.connectedEnd = br.connectedEnd || rawShape === 'roundabout';
       return br;
     }
 
-    function buildBridgeList(rawItems, skipStitch) {
-      const items = skipStitch
-        ? (rawItems || []).map(function (it) {
-            return {
-              pts: (it && it.pts) || [],
-              name: (it && typeof it.name === 'string') ? it.name.trim() : '',
-              oneWay: !!(it && it.oneWay),
-              lanes: (it && Number(it.lanes)) ? Number(it.lanes) : 0,
-              layer: (it && Number(it.layer)) ? Number(it.layer) : 1,
-              onRoute: !!(it && it.onRoute),
-              shape: (it && typeof it.shape === 'string') ? it.shape : null,
-              connectedStart: !!(it && it.cs),
-              connectedEnd: !!(it && it.ce),
-              rampStartM: (it && Number(it.rs) > 0) ? Number(it.rs) : 0,
-              rampEndM: (it && Number(it.re) > 0) ? Number(it.re) : 0,
-              crossings: (it && Array.isArray(it.x)) ? it.x : [],
-            };
-          })
-        : stitchRawBridges(rawItems);
-      return items
-        .map(function (item, idx) {
-          if (!item.pts || item.pts.length < 2) return null;
-          return {
-            id: idx,
-            rawPts: item.pts,
-            path: null,
-            cum: null,
-            totalLength: 0,
-            bounds: computeBounds(item.pts),
-            name: item.name,
-            oneWay: item.oneWay,
-            lanes: item.lanes,
-            layer: item.layer || 1,
-            onRoute: item.onRoute,
-            shape: item.shape,
-            skipStitch: !!skipStitch,
-            connectedStart: !!item.connectedStart,
-            connectedEnd: !!item.connectedEnd,
-            rampStartM: item.rampStartM || 0,
-            rampEndM: item.rampEndM || 0,
-            crossings: item.crossings || [],
-          };
-        })
-        .filter(Boolean);
+    function rebuildBridges() {
+      bridges = buildDeckTopology(cachedPackWays, nearbyBridges).map(part => ({
+        ...part,
+        rawPts: part.pts,
+        bounds: computeBounds(part.pts),
+        connectedStart: !!part.startJoint,
+        connectedEnd: !!part.endJoint,
+      }));
+      scheduleRender();
     }
 
     function traceRibbon(c, sideA, sideB) {
@@ -592,10 +625,7 @@
     function getRampLengths(bridge) {
       const total = bridge.totalLength;
       const defaultRamp = Math.min(82, Math.max(40, total * 0.24));
-      return {
-        startRampM: bridge.rampStartM > 0 ? Math.max(36, bridge.rampStartM) : defaultRamp,
-        endRampM: bridge.rampEndM > 0 ? Math.max(36, bridge.rampEndM) : defaultRamp,
-      };
+      return { startRampM: defaultRamp, endRampM: defaultRamp };
     }
 
     // Nearest point on a bridge centerline + heading alignment cos.
@@ -717,7 +747,7 @@
             const laneOff = Math.max(2.0, (cross[2] || 6) * 0.42);
             // 2 opposing lanes under each real crossing street
             for (const dir of [-1, 1]) {
-              const seed = (br.id * 31 + k * 17 + (dir > 0 ? 7 : 3));
+              const seed = (br.wayId * 31 + k * 17 + (dir > 0 ? 7 : 3));
               cars.push({
                 lat: crossPt.lat,
                 lng: crossPt.lng,
@@ -866,7 +896,7 @@
     }
 
     // Draw active route + live traffic indicator lines ON TOP of the elevated flyover deck.
-    function drawElevatedRouteAndTraffic(c, bridge, projection, liftPx, routeState, realHalfW) {
+    function drawElevatedRouteAndTraffic(c, bridge, projection, zoom, tiltDeg, routeState, realHalfW) {
       if (!routeState || !Array.isArray(routeState.route) || routeState.route.length < 2) return;
       const route = routeState.route;
       const b = bridge.bounds;
@@ -891,12 +921,16 @@
 
       const liftAt = function (lat, lng, hdgDeg) {
         const proj = projectOntoBridge(bridge, lat, lng, hdgDeg);
-        if (!proj || proj.dist > 14 || proj.align < 0.72) return null;
-        const h = rampFactor(proj.distAlong, bridge.totalLength, ramps.startRampM, bridge.connectedStart, bridge.connectedEnd, ramps.endRampM);
-        return liftPx * h;
+        if (!proj || proj.dist > 9 || proj.align < 0.72) return null;
+        const level = deckLayerAt(bridge, proj.distAlong, ramps.startRampM, ramps.endRampM);
+        return computeDeckLiftPx(bridge.oneWay, level, zoom, tiltDeg, lat);
       };
 
       for (let i = 0; i < route.length - 1; i++) {
+        if (!isBridgeSegment(routeState, bridge, i)) {
+          flush();
+          continue;
+        }
         const a = route[i];
         const d = route[i + 1];
         if ((a.lat < b.minLat - pad && d.lat < b.minLat - pad) ||
@@ -937,29 +971,30 @@
       flush();
     }
 
-    function drawBridge(c, bridge, projection, vw, vh, zoom, tiltDeg, usedLabels, routeState, nowMs, dtSec) {
+    function drawBridge(c, bridge, projection, vw, vh, zoom, tiltDeg, usedLabels, routeState, nowMs, dtSec, junctions) {
       ensurePrepared(bridge);
       const rawPts = [];
       let anyVisible = false;
       const margin = 160;
       const total = bridge.totalLength;
-      if (total < (bridge.onRoute ? 20 : 28)) return null;
+      if (total <= 0) return null;
       const ramps = getRampLengths(bridge);
-      const startRampM = ramps.startRampM;
-      const endRampM = ramps.endRampM;
+      const startRampM = Math.min(total * 0.5, ramps.startRampM);
+      const endRampM = Math.min(total * 0.5, ramps.endRampM);
       const maxRampM = Math.max(startRampM, endRampM);
 
       for (let i = 0; i < bridge.path.length; i++) {
         const pt = bridge.path[i];
         const cp = projection.fromLatLngToContainerPixel(new google.maps.LatLng(pt.lat, pt.lng));
-        if (!cp || !Number.isFinite(cp.x) || !Number.isFinite(cp.y)) continue;
+        if (!cp || !Number.isFinite(cp.x) || !Number.isFinite(cp.y)) return null;
         if (cp.x >= -margin && cp.x <= vw + margin && cp.y >= -margin && cp.y <= vh + margin) {
           anyVisible = true;
         }
+        const level = deckLayerAt(bridge, bridge.cum[i], startRampM, endRampM);
         rawPts.push({
-          x: cp.x,
-          y: cp.y,
-          h: rampFactor(bridge.cum[i], total, startRampM, bridge.connectedStart, bridge.connectedEnd, endRampM),
+          x: cp.x, y: cp.y,
+          h: bridge.layer > 0 ? level / bridge.layer : 0,
+          lift: computeDeckLiftPx(bridge.oneWay, level, zoom, tiltDeg, pt.lat),
         });
       }
       if (!anyVisible || rawPts.length < 2) return null;
@@ -968,7 +1003,7 @@
       const isOneWay = !!bridge.oneWay;
       const realHalfW = computeDeckHalfWidthPx(bridge, midLat, zoom);
       const liftPx = computeDeckLiftPx(isOneWay, bridge.layer, zoom, tiltDeg, midLat);
-      const deckThickPx = Math.max(2.6, Math.min(5.5, liftPx * 0.22));
+      const deckThickPx = Math.min(5.5, liftPx * 0.22);
       const shadowDx = realHalfW * 0.42;
       const shadowDy = Math.max(3, liftPx * 0.34);
 
@@ -996,7 +1031,7 @@
         if (!p || p.h < 0.78) continue;
         if (isPierBlockedByRoad(bridge, bridge.cum[idx])) continue;
         const norm = geom.normals[idx];
-        const lift = liftPx * p.h;
+        const lift = p.lift;
         const deckThick = deckThickPx * Math.min(1, p.h * 1.6);
         if (isOneWay) {
           drawPierColumn(c, p.x, p.y, pierHalfW, lift, deckThick, shadowDx, shadowDy, p.h);
@@ -1066,17 +1101,13 @@
       c.fill();
 
       // 5. Crisp uniform curbs + green edge strips + lane dividers
-      const curbStart = (bridge.connectedStart && geom.leftTop.length >= 4) ? 1 : 0;
-      const curbEnd = (bridge.connectedEnd && geom.leftTop.length >= 4) ? geom.leftTop.length - 1 : geom.leftTop.length;
-      const lCurbPts = geom.leftTop.slice(curbStart, curbEnd);
-      const rCurbPts = geom.rightTop.slice(curbStart, curbEnd);
       const curbW = Math.max(1.0, Math.min(2.6, realHalfW * 0.11));
       const greenW = Math.max(0.95, Math.min(2.4, realHalfW * 0.10));
       const gLeft = geom.leftTop.map((p, i) => lerpPt(p, geom.rightTop[i], 0.11));
       const gRight = geom.leftTop.map((p, i) => lerpPt(p, geom.rightTop[i], 0.89));
 
-      strokePath(c, lCurbPts, '#CBD5E1', curbW, null, 'butt');
-      strokePath(c, rCurbPts, '#E2E8F0', curbW, null, 'butt');
+      strokePath(c, geom.leftTop, '#CBD5E1', curbW, null, 'butt');
+      strokePath(c, geom.rightTop, '#E2E8F0', curbW, null, 'butt');
       strokePath(c, gLeft, '#4ADE80', greenW, null, 'butt');
       strokePath(c, gRight, '#4ADE80', greenW, null, 'butt');
 
@@ -1104,7 +1135,7 @@
 
       // 6. Active route + live traffic indicator lines ON TOP of the elevated flyover deck
       if (routeState && routeState.route && routeState.route.length >= 2) {
-        drawElevatedRouteAndTraffic(c, bridge, projection, liftPx, routeState, realHalfW);
+        drawElevatedRouteAndTraffic(c, bridge, projection, zoom, tiltDeg, routeState, realHalfW);
       }
 
       // 7. Flyover name label
@@ -1112,7 +1143,36 @@
         drawBridgeLabel(c, geom.centerTop, bridge.name, vw, vh, usedLabels);
       }
 
+      for (const [join, i] of [[bridge.startJoint, 0], [bridge.endJoint, geom.centerTop.length - 1]]) {
+        if (!join) continue;
+        if (!junctions.has(join.node)) junctions.set(join.node, {
+          center: geom.centerTop[i], edges: [], count: 0, layer: join.topLayer,
+        });
+        const joint = junctions.get(join.node);
+        joint.count++;
+        joint.edges.push(geom.leftTop[i], geom.rightTop[i]);
+      }
       return geom.centerTop[Math.floor(geom.centerTop.length / 2)];
+    }
+
+    function drawDeckJunctions(c, junctions, layer) {
+      c.save();
+      c.globalAlpha *= layer >= 2 ? 0.82 : 0.78;
+      c.fillStyle = (sprites && sprites.asphaltPattern) ? sprites.asphaltPattern : '#2F3B4C';
+      for (const [node, joint] of junctions) {
+        if (joint.layer !== layer) continue;
+        junctions.delete(node);
+        if (joint.count < 2) continue;
+        const { center, edges } = joint;
+        const angle = p => Math.atan2(p.y - center.y, p.x - center.x);
+        edges.sort((a, b) => angle(a) - angle(b));
+        c.beginPath();
+        c.moveTo(edges[0].x, edges[0].y);
+        for (const point of edges.slice(1)) c.lineTo(point.x, point.y);
+        c.closePath();
+        c.fill();
+      }
+      c.restore();
     }
 
     function setMapRiderVisible(visible) {
@@ -1132,28 +1192,29 @@
     }
 
     // Works for ALL prebuilt flyovers (not just OSM onRoute tags) when navigating or test riding!
-    function findRiderDeckLift(visibleBridges, rider, zoom, tiltDeg) {
+    function findRiderDeckLift(visibleBridges, rider, zoom, tiltDeg, routeState) {
+      if (!routeState || !routeState.navMode || routeState.progressSegIdx < 0) return 0;
       let bestLift = 0;
       const list = visibleBridges && visibleBridges.length ? visibleBridges : bridges;
       for (let b = 0; b < list.length; b++) {
         const bridge = list[b];
-        const maxDistM = bridge.oneWay ? 14.5 : 17.5;
+        if (!isBridgeSegment(routeState, bridge, routeState.progressSegIdx)) continue;
         const proj = projectOntoBridge(bridge, rider.lat, rider.lng, rider.heading);
-        if (!proj || proj.dist > maxDistM || proj.align < 0.68) continue;
+        if (!proj || proj.dist > 9 || proj.align < 0.68) continue;
         const ramps = getRampLengths(bridge);
-        const h = rampFactor(proj.distAlong, bridge.totalLength, ramps.startRampM, bridge.connectedStart, bridge.connectedEnd, ramps.endRampM);
-        const lift = computeDeckLiftPx(!!bridge.oneWay, bridge.layer, zoom, tiltDeg, rider.lat) * h;
+        const level = deckLayerAt(bridge, proj.distAlong, ramps.startRampM, ramps.endRampM);
+        const lift = computeDeckLiftPx(bridge.oneWay, level, zoom, tiltDeg, rider.lat);
         if (lift > bestLift) bestLift = lift;
       }
       return bestLift;
     }
 
-    function drawElevatedRider(c, visibleBridges, projection, zoom, tiltDeg, rider) {
+    function drawElevatedRider(c, visibleBridges, projection, zoom, tiltDeg, rider, routeState) {
       if (!rider || !Number.isFinite(rider.lat) || !Number.isFinite(rider.lng) || !rider.svgUrl) {
         setMapRiderVisible(true);
         return;
       }
-      const lift = findRiderDeckLift(visibleBridges, rider, zoom, tiltDeg);
+      const lift = findRiderDeckLift(visibleBridges, rider, zoom, tiltDeg, routeState);
       if (lift < 1.5) {
         setMapRiderVisible(true);
         return;
@@ -1188,73 +1249,6 @@
       c.restore();
     }
 
-    function drawOverviewLine(c, bridge, projection, vw, vh, zoom) {
-      const pts = [];
-      let anyVisible = false;
-      const margin = 40;
-      const src = bridge.rawPts || bridge.path;
-      if (!src || src.length < 2) return null;
-      const step = src.length > 16 ? Math.ceil(src.length / 16) : 1;
-      for (let i = 0; i < src.length; i += step) {
-        const pt = src[i];
-        const cp = projection.fromLatLngToContainerPixel(new google.maps.LatLng(pt.lat, pt.lng));
-        if (!cp || !Number.isFinite(cp.x) || !Number.isFinite(cp.y)) continue;
-        if (cp.x >= -margin && cp.x <= vw + margin && cp.y >= -margin && cp.y <= vh + margin) anyVisible = true;
-        pts.push(cp);
-      }
-      if (src.length > 1 && (src.length - 1) % step !== 0) {
-        const last = src[src.length - 1];
-        const cp = projection.fromLatLngToContainerPixel(new google.maps.LatLng(last.lat, last.lng));
-        if (cp && Number.isFinite(cp.x) && Number.isFinite(cp.y)) {
-          if (cp.x >= -margin && cp.x <= vw + margin && cp.y >= -margin && cp.y <= vh + margin) anyVisible = true;
-          pts.push(cp);
-        }
-      }
-      if (!anyVisible || pts.length < 2) return null;
-
-      if (zoom >= 12.0) {
-        const w = zoom >= 14.0 ? (bridge.oneWay ? 4.4 : 6.8) : (bridge.oneWay ? 2.8 : 4.4);
-        c.save();
-        c.globalAlpha = 0.85;
-        c.lineCap = 'round';
-        c.lineJoin = 'round';
-        c.strokeStyle = 'rgba(2, 6, 23, 0.30)';
-        c.lineWidth = w + 1.2;
-        c.beginPath();
-        c.moveTo(pts[0].x + 1.5, pts[0].y + 2);
-        for (let i = 1; i < pts.length; i++) c.lineTo(pts[i].x + 1.5, pts[i].y + 2);
-        c.stroke();
-
-        c.strokeStyle = '#334155';
-        c.lineWidth = w;
-        c.beginPath();
-        c.moveTo(pts[0].x, pts[0].y - 2);
-        for (let i = 1; i < pts.length; i++) c.lineTo(pts[i].x, pts[i].y - 2);
-        c.stroke();
-
-        c.strokeStyle = '#4ADE80';
-        c.lineWidth = Math.max(1.0, w * 0.24);
-        c.beginPath();
-        c.moveTo(pts[0].x, pts[0].y - 2);
-        for (let i = 1; i < pts.length; i++) c.lineTo(pts[i].x, pts[i].y - 2);
-        c.stroke();
-        c.restore();
-      } else {
-        const w = zoom >= 10.0 ? 2.4 : 1.8;
-        c.save();
-        c.lineCap = 'round';
-        c.lineJoin = 'round';
-        c.strokeStyle = bridge.onRoute ? 'rgba(56, 189, 248, 0.95)' : 'rgba(74, 222, 128, 0.85)';
-        c.lineWidth = w;
-        c.beginPath();
-        c.moveTo(pts[0].x, pts[0].y);
-        for (let i = 1; i < pts.length; i++) c.lineTo(pts[i].x, pts[i].y);
-        c.stroke();
-        c.restore();
-      }
-      return pts[Math.floor(pts.length / 2)];
-    }
-
     function getCullBounds() {
       try {
         const b = map.getBounds && map.getBounds();
@@ -1275,7 +1269,6 @@
       }
     }
 
-    let autoOffSent = false;
     let scheduled = false;
     function render() {
       scheduled = false;
@@ -1300,7 +1293,6 @@
       if (!enabled || !bridges.length) {
         activeCarPools.clear();
         setMapRiderVisible(true);
-        autoOffSent = false;
         return;
       }
       const projection = overlay.getProjection();
@@ -1312,22 +1304,10 @@
 
       const zoom = map.getZoom() || 17;
       if (zoom < MIN_3D_ZOOM) {
-        // Automatically turn 3D mode OFF when zoomed out very high so the map never lags drawing 150km of data.
         activeCarPools.clear();
         setMapRiderVisible(true);
-        enabled = false;
-        if (!autoOffSent) {
-          autoOffSent = true;
-          report('viaduct auto-off: zoom ' + zoom.toFixed(1) + ' < ' + MIN_3D_ZOOM);
-          try {
-            if (typeof AccessBridge !== 'undefined' && AccessBridge.onFlyoverAutoOff) {
-              AccessBridge.onFlyoverAutoOff(zoom);
-            }
-          } catch (_) {}
-        }
         return;
       }
-      autoOffSent = false;
 
       const tiltDeg = map.getTilt() || 0;
       const usedLabels = Object.create(null);
@@ -1357,7 +1337,7 @@
 
       // Consistent full 3D rendering across all active zooms — sorted lower-to-upper & shorter-to-longer
       visible.sort(function (a, b) {
-        if ((a.layer || 1) !== (b.layer || 1)) return (a.layer || 1) - (b.layer || 1);
+        if (a.layer !== b.layer) return a.layer - b.layer;
         const la = a.totalLength || (a.rawPts ? a.rawPts.length : 0);
         const lb = b.totalLength || (b.rawPts ? b.rawPts.length : 0);
         return la - lb;
@@ -1368,14 +1348,18 @@
       const dtSec = lastCarTickMs > 0 ? Math.min(0.08, Math.max(0.008, (nowMs - lastCarTickMs) / 1000)) : 0.016;
       lastCarTickMs = nowMs;
 
-      // Smooth fade-in only right at the auto-off boundary (14.2 -> 14.6)
+      // Smooth fade-in near the minimum drawing zoom (14.2 -> 14.6)
       const fadeAlpha = zoom < 14.6 ? Math.max(0.15, (zoom - MIN_3D_ZOOM) / 0.4) : 1.0;
       ctx.save();
       ctx.globalAlpha = fadeAlpha;
+      const junctions = new Map();
       let rendered = 0;
       let samplePt = null;
       for (let i = 0; i < visible.length; i++) {
-        const pt = drawBridge(ctx, visible[i], projection, vw, vh, zoom, tiltDeg, usedLabels, routeState, nowMs, dtSec);
+        const pt = drawBridge(ctx, visible[i], projection, vw, vh, zoom, tiltDeg, usedLabels, routeState, nowMs, dtSec, junctions);
+        if (i === visible.length - 1 || visible[i + 1].layer !== visible[i].layer) {
+          drawDeckJunctions(ctx, junctions, visible[i].layer);
+        }
         if (pt) {
           rendered++;
           if (!samplePt) samplePt = pt;
@@ -1384,7 +1368,7 @@
       ctx.restore();
 
       // Draw rider ON TOP of elevated flyover deck whenever aligned along any flyover!
-      drawElevatedRider(ctx, visible, projection, zoom, tiltDeg, rider);
+      drawElevatedRider(ctx, visible, projection, zoom, tiltDeg, rider, routeState);
 
       if (rendered > 0 && samplePt) {
         report('viaduct draw: ' + rendered + '/' + bridges.length + ' visible z=' + zoom.toFixed(1) + ' tilt=' + Math.round(tiltDeg) + ' cars=' + activeCarPools.size);
@@ -1425,61 +1409,14 @@
     ];
     if (root.addEventListener) root.addEventListener('resize', scheduleRender);
 
-    const api = function (points, spans) {
-      const slices = (spans || [])
-        .filter(function (s) { return s && s.k === 'bridge'; })
-        .map(function (s) {
-          const start = Math.max(0, Number(s.s) || 0);
-          const end = Math.min((points || []).length - 2, Number(s.e) || 0);
-          if (end < start) return null;
-          return { pts: (points || []).slice(start, end + 2), name: '', onRoute: true, oneWay: false, lanes: 0 };
-        })
-        .filter(Boolean);
-      routeBridges = buildBridgeList(slices, false);
-      bridges = nearbyBridges.length > 0 ? nearbyBridges : routeBridges;
-      scheduleRender();
-    };
-    api.setBridges = function (decks, skipStitch) {
-      nearbyBridges = buildBridgeList(decks || [], !!skipStitch);
-      bridges = nearbyBridges.length > 0 ? nearbyBridges : routeBridges;
-      report('viaduct data: ' + bridges.length + ' bridge(s) enabled=' + enabled);
-      scheduleRender();
+    const api = {};
+    api.setBridges = function (decks) {
+      nearbyBridges = decks;
+      rebuildBridges();
     };
     api.setPack = function (pack) {
-      const t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-      const rawDecks = (pack && Array.isArray(pack.decks)) ? pack.decks : [];
-      const converted = new Array(rawDecks.length);
-      let kept = 0;
-      for (let i = 0; i < rawDecks.length; i++) {
-        const d = rawDecks[i];
-        const flat = d && d.p;
-        if (!flat || flat.length < 4) continue;
-        const pts = new Array(Math.floor(flat.length / 2));
-        let k = 0;
-        for (let j = 0; j + 1 < flat.length; j += 2) {
-          pts[k++] = { lat: flat[j], lng: flat[j + 1] };
-        }
-        converted[kept++] = {
-          pts: pts,
-          name: d.n || '',
-          oneWay: d.o === 1,
-          lanes: d.l || 0,
-          layer: d.y || 1,
-          shape: d.s || null,
-          cs: d.cs === 1,
-          ce: d.ce === 1,
-          rs: d.rs || 0,
-          re: d.re || 0,
-          x: Array.isArray(d.x) ? d.x : [],
-          onRoute: false,
-        };
-      }
-      converted.length = kept;
-      nearbyBridges = buildBridgeList(converted, true);
-      bridges = nearbyBridges.length > 0 ? nearbyBridges : routeBridges;
-      const ms = Math.round(((typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now()) - t0);
-      report('viaduct pack loaded: ' + bridges.length + ' prebuilt flyovers (v' + ((pack && pack.v) || 0) + ') in ' + ms + 'ms enabled=' + enabled);
-      scheduleRender();
+      cachedPackWays = packWays(pack);
+      rebuildBridges();
       return bridges.length;
     };
     api.loadPackFromUrl = function (url) {
@@ -1503,7 +1440,6 @@
     };
     api.setEnabled = function (on) {
       enabled = !!on;
-      autoOffSent = false;
       if (!enabled) {
         activeCarPools.clear();
         setMapRiderVisible(true);
@@ -1528,7 +1464,7 @@
       if (root.removeEventListener) root.removeEventListener('resize', scheduleRender);
       overlay.setMap(null);
     };
-    report('viaduct overlay ready (v4 consistent+google-width+auto-off)');
+    report('viaduct overlay ready (OSM deck topology)');
     return api;
   }
 
@@ -1536,6 +1472,9 @@
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       MIN_3D_ZOOM,
+      buildDeckTopology,
+      packWays,
+      deckLayerAt,
       rampFactor,
       metresToPixels,
       computePierIndices,

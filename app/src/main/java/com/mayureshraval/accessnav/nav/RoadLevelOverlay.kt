@@ -16,23 +16,60 @@ import kotlin.math.*
  */
 object RoadLevelOverlay {
     data class Point(val lat: Double, val lng: Double)
-    data class Span(val start: Int, val end: Int, val kind: String, val layer: Int)
+    data class Span(val start: Int, val end: Int, val kind: String, val layer: Int, val wayIds: List<Long> = emptyList())
     data class BridgeDeck(
         val points: List<Point>,
         val layer: Int,
-        val onRoute: Boolean,
-        val name: String = "",
-        val oneWay: Boolean = false,
-        val lanes: Int = 0,
-        val shape: String = "",
-        val connectedStart: Boolean = false,
-        val connectedEnd: Boolean = false,
+        val wayId: Long,
+        val nodes: List<Long>,
+        val name: String,
+        val oneWay: Boolean,
+        val lanes: Int,
     )
     data class Result(val spans: List<Span>, val bridges: List<BridgeDeck>, val status: String)
     private data class QueryOutcome(val elements: org.json.JSONArray?, val status: String)
 
-    private val flyoverNameRegex = Regex("""\b(?:fly[ -]?over|overpass|viaduct)\b""", RegexOption.IGNORE_CASE)
-    private val serviceNameRegex = Regex("""\bservice\b""", RegexOption.IGNORE_CASE)
+    private val vehicleRoads = setOf(
+        "motorway", "trunk", "primary", "secondary", "tertiary",
+        "unclassified", "residential", "service", "living_street",
+    )
+    private val bridgeTypes = setOf(
+        "yes", "viaduct", "cantilever", "arch", "trestle", "cable_stayed", "suspension",
+        "beam", "girder", "movable", "bascule", "lift", "swing", "drawbridge", "aqueduct",
+    )
+
+    private fun isTunnel(tags: JSONObject): Boolean =
+        tags.optString("tunnel").trim().lowercase(Locale.US).let { it.isNotEmpty() && it != "no" }
+
+    private fun parseRoad(way: JSONObject): List<Point>? {
+        val geometry = way.optJSONArray("geometry") ?: return null
+        if (geometry.length() < 2) return null
+        return (0 until geometry.length()).map { index ->
+            val vertex = geometry.optJSONObject(index) ?: return null
+            val lat = vertex.optDouble("lat", Double.NaN)
+            val lng = vertex.optDouble("lon", Double.NaN)
+            if (lat !in -90.0..90.0 || lng !in -180.0..180.0) return null
+            Point(lat, lng)
+        }
+    }
+
+    internal fun parseBridgeWay(way: JSONObject): BridgeDeck? {
+        val tags = way.optJSONObject("tags") ?: return null
+        val highway = tags.optString("highway").trim().lowercase(Locale.US)
+        if (highway.removeSuffix("_link") !in vehicleRoads || isTunnel(tags) ||
+            tags.optString("bridge").trim().lowercase(Locale.US) !in bridgeTypes
+        ) return null
+        val layer = tags.optString("layer").trim().toIntOrNull() ?: 1
+        val id = way.optLong("id", 0L)
+        if (id <= 0L || layer < 0) return null
+        val road = parseRoad(way) ?: return null
+        val refs = way.optJSONArray("nodes") ?: return null
+        if (refs.length() != road.size) return null
+        val nodes = road.indices.map { refs.optLong(it, 0L).takeIf { id -> id > 0L } ?: return null }
+        val (directed, oneWay, lanes) = parseWayMeta(tags, road)
+        return BridgeDeck(directed, layer, id, if (directed === road) nodes else nodes.asReversed(),
+            tags.optString("name").trim(), oneWay, lanes)
+    }
 
     private fun parseWayMeta(tags: JSONObject, road: List<Point>): Triple<List<Point>, Boolean, Int> {
         val onewayTag = tags.optString("oneway").trim().lowercase(Locale.US)
@@ -41,10 +78,10 @@ object RoadLevelOverlay {
         val oneWay = when (onewayTag) {
             "yes", "1", "true", "-1", "reverse" -> true
             "no", "0", "false" -> false
-            else -> highwayTag.endsWith("_link") || junctionTag == "roundabout"
+            else -> highwayTag == "motorway" || highwayTag == "motorway_link" || junctionTag == "roundabout"
         }
         val directedRoad = if (onewayTag == "-1" || onewayTag == "reverse") road.asReversed() else road
-        val lanes = tags.optString("lanes").toIntOrNull()?.coerceIn(0, 12) ?: 0
+        val lanes = tags.optString("lanes").trim().toIntOrNull()?.coerceIn(0, 12) ?: 0
         return Triple(directedRoad, oneWay, lanes)
     }
 
@@ -54,63 +91,21 @@ object RoadLevelOverlay {
         if (!south.isFinite() || !west.isFinite() || !north.isFinite() || !east.isFinite()) {
             return Result(emptyList(), emptyList(), "invalid viewport bounds")
         }
-        var s = min(south, north)
-        var n = max(south, north)
-        var w = min(west, east)
-        var e = max(west, east)
-        // Guard against huge continent-sized queries
-        if (n - s > 0.12 || e - w > 0.12) {
+        if (north - south !in 0.0..0.12 || east - west !in 0.0..0.12) {
             return Result(emptyList(), emptyList(), "zoom in closer to load flyovers")
         }
-        // Clamp large viewports to a tight ~2.7km box around screen center so Overpass responds fast instead of 504.
-        val maxSpan = 0.024
-        val cLat = (s + n) * 0.5
-        val cLng = (w + e) * 0.5
-        if (n - s > maxSpan) {
-            s = cLat - maxSpan * 0.5
-            n = cLat + maxSpan * 0.5
-        }
-        if (e - w > maxSpan) {
-            w = cLng - maxSpan * 0.5
-            e = cLng + maxSpan * 0.5
-        }
         return try {
-            val bbox = String.format(Locale.US, "%.5f,%.5f,%.5f,%.5f", s, w, n, e)
-            val query = "[out:json][timeout:8];(way[highway][bridge]($bbox);" +
-                "way[highway][name~\"Flyover|Overpass|Viaduct\",i]($bbox););out tags geom;"
+            val bbox = String.format(Locale.US, "%.5f,%.5f,%.5f,%.5f", south, west, north, east)
+            val query = "[out:json][timeout:8];way[highway][bridge]($bbox)->.decks;" +
+                "node(w.decks)->.joints;(.decks;way(bn.joints)[highway][bridge];);out body geom;"
             val outcome = queryRoads(query)
             val elements = outcome.elements
                 ?: return Result(emptyList(), emptyList(), "bbox ${outcome.status}")
-            val bridges = parseBridges(elements)
+            val bridges = (0 until elements.length()).mapNotNull { elements.optJSONObject(it)?.let(::parseBridgeWay) }
             Result(emptyList(), bridges, "ok bbox elems=${elements.length()} bridges=${bridges.size}")
         } catch (ex: Exception) {
             Result(emptyList(), emptyList(), "err=${ex.javaClass.simpleName}: ${ex.message?.take(60)}")
         }
-    }
-
-    private fun parseBridges(elements: org.json.JSONArray): List<BridgeDeck> {
-        val bridges = ArrayList<BridgeDeck>()
-        for (i in 0 until elements.length()) {
-            val way = elements.optJSONObject(i) ?: continue
-            val tags = way.optJSONObject("tags") ?: continue
-            val bridge = tags.optString("bridge").takeIf { it.isNotBlank() && it != "no" }
-            val name = tags.optString("name").trim()
-            val namedFlyover = name.isNotBlank() &&
-                flyoverNameRegex.containsMatchIn(name) &&
-                !serviceNameRegex.containsMatchIn(name)
-            if (bridge == null && !namedFlyover) continue
-            val layer = tags.optString("layer").toIntOrNull() ?: 1
-            val geom = way.optJSONArray("geometry") ?: continue
-            if (geom.length() < 2) continue
-            val road = (0 until geom.length()).mapNotNull { j ->
-                geom.optJSONObject(j)?.let { Point(it.optDouble("lat", Double.NaN), it.optDouble("lon", Double.NaN)) }
-                    ?.takeIf { it.lat.isFinite() && it.lng.isFinite() }
-            }
-            if (road.size < 2) continue
-            val (directedRoad, oneWay, lanes) = parseWayMeta(tags, road)
-            bridges += BridgeDeck(directedRoad, layer, onRoute = false, name = name, oneWay = oneWay, lanes = lanes)
-        }
-        return bridges
     }
 
     fun fetchWithBridges(points: List<Point>): Result {
@@ -122,60 +117,46 @@ object RoadLevelOverlay {
             val corridor = simplified.joinToString(",") {
                 String.format(Locale.US, "%.6f,%.6f", it.lat, it.lng)
             }
-            // 60m corridor catches elevated flyovers running parallel beside service roads
-            // (including those tagged by name such as "Manpada Flyover" without bridge=yes).
             val query = "[out:json][timeout:20];(way(around:60,$corridor)[highway][bridge];" +
-                "way(around:60,$corridor)[highway][name~\"Flyover|Overpass|Viaduct\",i];" +
-                "way(around:24,$corridor)[highway][tunnel];);out tags geom;"
+                "way(around:24,$corridor)[highway][tunnel];);out body geom;"
             val outcome = queryRoads(query)
             val elements = outcome.elements
                 ?: return Result(emptyList(), emptyList(), "pts=${simplified.size} ${outcome.status}")
             val kinds = arrayOfNulls<String>(points.size - 1)
             val layers = IntArray(points.size - 1)
+            val wayIds = LongArray(points.size - 1)
+            val bestMatch = DoubleArray(points.size - 1) { Double.POSITIVE_INFINITY }
             val bridges = ArrayList<BridgeDeck>()
             for (e in 0 until elements.length()) {
                 val way = elements.optJSONObject(e) ?: continue
                 val tags = way.optJSONObject("tags") ?: continue
-                val bridge = tags.optString("bridge").takeIf { it.isNotBlank() && it != "no" }
-                val name = tags.optString("name").trim()
-                val namedFlyover = name.isNotBlank() &&
-                    flyoverNameRegex.containsMatchIn(name) &&
-                    !serviceNameRegex.containsMatchIn(name)
-                val tunnel = tags.optString("tunnel").takeIf { it.isNotBlank() && it != "no" }
+                val deck = parseBridgeWay(way)
                 val kind = when {
-                    bridge != null || namedFlyover -> "bridge"
-                    tunnel != null -> "tunnel"
+                    deck != null -> "bridge"
+                    isTunnel(tags) -> "tunnel"
                     else -> continue
                 }
-                val layer = tags.optString("layer").toIntOrNull() ?: if (kind == "bridge") 1 else -1
-                val geom = way.optJSONArray("geometry") ?: continue
-                if (geom.length() < 2) continue
-                val road = (0 until geom.length()).mapNotNull { j ->
-                    geom.optJSONObject(j)?.let { Point(it.optDouble("lat", Double.NaN), it.optDouble("lon", Double.NaN)) }
-                        ?.takeIf { it.lat.isFinite() && it.lng.isFinite() }
-                }
-                if (road.size < 2) continue
+                val layer = deck?.layer ?: tags.optString("layer").trim().toIntOrNull() ?: -1
+                val road = deck?.points ?: parseRoad(way) ?: continue
+                if (deck != null) bridges += deck
                 val minLat = road.minOf { it.lat } - 0.00012
                 val maxLat = road.maxOf { it.lat } + 0.00012
                 val lonPad = 0.00012 / cos(Math.toRadians(road.first().lat)).coerceAtLeast(0.01)
                 val minLon = road.minOf { it.lng } - lonPad
                 val maxLon = road.maxOf { it.lng } + lonPad
-                var matchedRoute = false
                 for (i in 0 until points.lastIndex) {
                     val midLat = (points[i].lat + points[i + 1].lat) * 0.5
                     val midLon = (points[i].lng + points[i + 1].lng) * 0.5
                     if (midLat !in minLat..maxLat || midLon !in minLon..maxLon) continue
-                    if (followsRoad(points[i], points[i + 1], road)) {
-                        matchedRoute = true
-                        if (kinds[i] == null || (kind == "bridge" && kinds[i] != "bridge")) {
-                            kinds[i] = kind
-                            layers[i] = layer
-                        }
+                    if (!followsRoad(points[i], points[i + 1], road)) continue
+                    val middle = Point(midLat, midLon)
+                    val separation = (0 until road.lastIndex).minOf { segmentDistance(middle, road[it], road[it + 1]) }
+                    if (separation < bestMatch[i]) {
+                        bestMatch[i] = separation
+                        kinds[i] = kind
+                        layers[i] = layer
+                        wayIds[i] = deck?.wayId ?: 0L
                     }
-                }
-                if (kind == "bridge") {
-                    val (directedRoad, oneWay, lanes) = parseWayMeta(tags, road)
-                    bridges += BridgeDeck(directedRoad, layer, matchedRoute, name, oneWay, lanes)
                 }
             }
             val spans = ArrayList<Span>()
@@ -185,7 +166,10 @@ object RoadLevelOverlay {
             for (i in 0..kinds.size) {
                 val next = kinds.getOrNull(i)
                 if (next != kind || (next != null && layers[i] != layer)) {
-                    if (kind != null && start >= 0) spans += Span(start, i - 1, kind, layer)
+                    if (kind != null && start >= 0) {
+                        val ids = if (kind == "bridge") wayIds.slice(start until i) else emptyList()
+                        spans += Span(start, i - 1, kind, layer, ids)
+                    }
                     start = if (next == null) -1 else i
                     kind = next
                     layer = if (next == null) 0 else layers[i]

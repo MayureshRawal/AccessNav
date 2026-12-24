@@ -56,6 +56,9 @@ jobs:
             echo "name=0.0.0-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Flyover renderer regression tests
+        run: node scripts/test_flyover_topology.js
+
       # With the RELEASE_KEYSTORE_BASE64 secret set, builds a release APK
       # signed with the private release key. Without it, the debug APK as
       # before (signed with the public debug key in the repo).

@@ -157,7 +157,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var roadLevelPoints: List<RoadLevelOverlay.Point> = emptyList()
     private var roadLevelDistances = DoubleArray(0)
     private var roadLevelSpans: List<RoadLevelOverlay.Span> = emptyList()
-    private var nearbyBridgeDecks: List<RoadLevelOverlay.BridgeDeck> = emptyList()
     private var warningRoute: List<GeoPoint> = emptyList()
     private val flyoverElevation = FlyoverElevation()
     private var flyoverHeightChange: FlyoverElevation.Change? = null
@@ -271,13 +270,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var satelliteOn = false
     private var flyover3dOn = false
     private var flyover3dLoading = false
-    private var flyover3dGen = 0
-    private var flyoverBboxKey = ""
-    private var viewportBridgeDecks: List<RoadLevelOverlay.BridgeDeck> = emptyList()
+    private var flyoverRequestInFlight = false
+    private val flyoverRetryAt = mutableMapOf<String, Long>()
     private val flyoverTileCache = LinkedHashMap<String, List<RoadLevelOverlay.BridgeDeck>>()
-    private var flyoverCacheLoaded = false
-    private var bundledPackDecks: List<RoadLevelOverlay.BridgeDeck> = emptyList()
-    private var bundledPackLoaded = false
     private var bundledPackLoading = false
     private var bundledPackPushedToJs = false
     private var layerPopupOpen = false
@@ -2323,10 +2318,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val packStatus = FlyoverPackStore.localStatus(host)
                 AppLog.d("Flyover3D", "onMapReady: localPack ready=${packStatus.ready} count=${packStatus.count} bytes=${packStatus.sizeBytes} region=${packStatus.region}")
                 if (packStatus.ready) {
-                    bundledPackLoaded = true
                     bundledPackPushedToJs = true
                     jsEval("if (window.loadFlyoverPack) window.loadFlyoverPack();")
                 }
+                pushLiveFlyovers()
+                jsEval("window.setFlyover3dEnabled($flyover3dOn); window.requestFlyoverViewport();")
             }
         }
 
@@ -2372,21 +2368,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
 
         @JavascriptInterface
-        fun onFlyoverViewport(south: Double, west: Double, north: Double, east: Double, zoom: Double, forceToast: Boolean) {
+        fun onFlyoverViewport(lat: Double, lng: Double, zoom: Double) {
             host.runOnUiThread {
-                handleFlyoverViewport(south, west, north, east, zoom, forceToast)
-            }
-        }
-
-        @JavascriptInterface
-        fun onFlyoverAutoOff(zoom: Double) {
-            host.runOnUiThread {
-                if (!flyover3dOn) return@runOnUiThread
-                flyover3dOn = false
-                setFlyoverLoader(false)
-                updateControlPills()
-                AppLog.d("Flyover3D", "auto-off: zoomed out (z=${String.format(Locale.US, "%.1f", zoom)} < 14.2)")
-                host.toast("3D flyovers turned off (zoomed out)")
+                handleFlyoverViewport(lat, lng, zoom)
             }
         }
 
@@ -2745,7 +2729,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         flyoverElevation.reset()
         flyoverHeightChange = null
         roadLevelSpans = emptyList()
-        nearbyBridgeDecks = emptyList()
         roadLevelPoints = points.map { RoadLevelOverlay.Point(it.latitude, it.longitude) }
         roadLevelDistances = FlyoverApproach.cumulativeDistances(roadLevelPoints)
         pushRoadLevels()
@@ -2757,7 +2740,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             host.runOnUiThread {
                 if (levelGeneration == roadLevelGen && roadLevelRoute == activeRoutePoints) {
                     roadLevelSpans = result.spans
-                    nearbyBridgeDecks = result.bridges
                     AppLog.d("Flyover3D", "Overpass: ${result.status}")
                     pushRoadLevels()
                 }
@@ -2768,13 +2750,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun pushRoadLevels() {
         val json = JSONArray()
         for (span in roadLevelSpans) json.put(JSONObject()
-            .put("s", span.start).put("e", span.end).put("k", span.kind).put("l", span.layer))
-        if (FlyoverPackStore.localStatus(host).ready) {
-            AppLog.d("Flyover3D", "pushRoadLevels: prebuilt pack active, syncing ${roadLevelSpans.size} route span(s) enabled=$flyover3dOn")
-            jsEval("setRoadLevels($json); if (window.setFlyover3dEnabled) window.setFlyover3dEnabled($flyover3dOn);")
-            return
-        }
-        jsEval("setRoadLevels($json); if (window.setFlyover3dEnabled) window.setFlyover3dEnabled($flyover3dOn);")
+            .put("s", span.start).put("e", span.end).put("k", span.kind).put("l", span.layer).put("w", JSONArray(span.wayIds)))
+        jsEval("setRoadLevels($json);")
     }
 
     private fun setFlyoverLoader(show: Boolean, label: String = "Downloading 3D flyovers…", progressPct: Int? = null) {
@@ -2789,110 +2766,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         flyover3dLoader.visibility = if (show) View.VISIBLE else View.GONE
     }
 
-    private fun loadFlyoverCacheIfNeeded() {
-        if (flyoverCacheLoaded) return
-        flyoverCacheLoaded = true
-        runCatching {
-            val file = java.io.File(host.cacheDir, "flyover_cache.json")
-            if (!file.exists()) return
-            val root = JSONObject(file.readText())
-            val tiles = root.optJSONObject("tiles") ?: return
-            val keys = tiles.keys()
-            val merged = ArrayList<RoadLevelOverlay.BridgeDeck>()
-            while (keys.hasNext()) {
-                val key = keys.next()
-                val arr = tiles.optJSONArray(key) ?: continue
-                val list = ArrayList<RoadLevelOverlay.BridgeDeck>()
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val ptsArr = obj.optJSONArray("pts") ?: continue
-                    val pts = ArrayList<RoadLevelOverlay.Point>()
-                    for (j in 0 until ptsArr.length()) {
-                        val p = ptsArr.optJSONObject(j) ?: continue
-                        val lat = p.optDouble("lat", Double.NaN)
-                        val lng = p.optDouble("lng", Double.NaN)
-                        if (lat.isFinite() && lng.isFinite()) pts += RoadLevelOverlay.Point(lat, lng)
-                    }
-                    if (pts.size < 2) continue
-                    list += RoadLevelOverlay.BridgeDeck(
-                        points = pts,
-                        layer = obj.optInt("l", 1),
-                        onRoute = false,
-                        name = obj.optString("name", ""),
-                        oneWay = obj.optBoolean("oneWay", false),
-                        lanes = obj.optInt("lanes", 0),
-                    )
-                }
-                if (list.isNotEmpty()) {
-                    flyoverTileCache[key] = list
-                    merged += list
-                }
-            }
-            if (merged.isNotEmpty()) {
-                viewportBridgeDecks = merged
-                AppLog.d("Flyover3D", "loaded cache: ${flyoverTileCache.size} tile(s), ${merged.size} deck(s)")
-            }
-        }
-    }
-
-    private fun saveFlyoverCacheAsync() {
-        val snapshot = synchronized(flyoverTileCache) {
-            LinkedHashMap(flyoverTileCache)
-        }
-        Thread {
-            runCatching {
-                val tilesObj = JSONObject()
-                for ((key, decks) in snapshot) {
-                    val arr = JSONArray()
-                    for (deck in decks) {
-                        val pts = JSONArray()
-                        for (p in deck.points) pts.put(JSONObject().put("lat", p.lat).put("lng", p.lng))
-                        arr.put(
-                            JSONObject()
-                                .put("pts", pts)
-                                .put("l", deck.layer)
-                                .put("name", deck.name)
-                                .put("oneWay", deck.oneWay)
-                                .put("lanes", deck.lanes)
-                        )
-                    }
-                    tilesObj.put(key, arr)
-                }
-                val file = java.io.File(host.cacheDir, "flyover_cache.json")
-                file.writeText(JSONObject().put("tiles", tilesObj).toString())
-            }
-        }.start()
-    }
-
-    private fun rebuildViewportDecksFromCache() {
-        val combined = ArrayList<RoadLevelOverlay.BridgeDeck>()
-        synchronized(flyoverTileCache) {
-            for (list in flyoverTileCache.values) combined += list
-        }
-        viewportBridgeDecks = combined
-    }
-
-    private fun isInsideMumbaiPack(lat: Double, lng: Double): Boolean {
-        val r = 6371.0
-        val dLat = Math.toRadians(lat - 19.0760)
-        val dLng = Math.toRadians(lng - 72.8777)
-        val a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-            Math.cos(Math.toRadians(19.0760)) * Math.cos(Math.toRadians(lat)) *
-            Math.sin(dLng / 2) * Math.sin(dLng / 2)
-        val distKm = 2 * r * Math.asin(Math.min(1.0, Math.sqrt(a)))
-        return distKm <= 155.0
-    }
-
-    private fun loadBundledFlyoverPackAsync(silent: Boolean = false, onLoaded: (() -> Unit)? = null) {
+    private fun loadBundledFlyoverPackAsync() {
         val status = FlyoverPackStore.localStatus(host)
         if (status.ready) {
             AppLog.d("Flyover3D", "pack already saved in app data: count=${status.count} size=${status.sizeBytes}B region=${status.region}")
-            bundledPackLoaded = true
             if (!bundledPackPushedToJs && mapReady) {
                 bundledPackPushedToJs = true
                 jsEval("if (window.loadFlyoverPack) window.loadFlyoverPack();")
             }
-            onLoaded?.invoke()
             return
         }
         if (bundledPackLoading) {
@@ -2900,14 +2781,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             return
         }
         bundledPackLoading = true
-        val gen = ++flyover3dGen
-        if (!silent) {
-            setFlyoverLoader(true, "Downloading 3D flyovers… 0%", 0)
-        }
+        setFlyoverLoader(true, "Downloading 3D flyovers… 0%", 0)
         Thread {
             val result = FlyoverPackStore.downloadPack(host) { downloaded, total, pct, phase ->
                 host.runOnUiThread {
-                    if (gen != flyover3dGen) return@runOnUiThread
                     val dlKb = downloaded / 1024L
                     val totKb = (total / 1024L).coerceAtLeast(1L)
                     val label = if (pct in 1..99) {
@@ -2915,27 +2792,21 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     } else {
                         phase
                     }
-                    setFlyoverLoader(true, label, pct)
+                    if (flyover3dOn) setFlyoverLoader(true, label, pct)
                 }
             }
             host.runOnUiThread {
                 bundledPackLoading = false
-                if (gen != flyover3dGen) return@runOnUiThread
                 if (result.ok) {
-                    bundledPackLoaded = true
                     bundledPackPushedToJs = true
                     setFlyoverLoader(false)
                     AppLog.d("Flyover3D", "pack ready! streaming ${result.count} flyovers to WebView")
-                    jsEval("if (window.loadFlyoverPack) window.loadFlyoverPack().then(function(){ if (window.setFlyover3dEnabled) window.setFlyover3dEnabled($flyover3dOn); });")
-                    host.toast("3D flyover pack saved: ${result.count} flyovers (Mumbai & Thane)")
-                    onLoaded?.invoke()
+                    jsEval("if (window.loadFlyoverPack) window.loadFlyoverPack();")
+                    if (flyover3dOn) host.toast("3D flyover pack saved: ${result.count} flyovers (Mumbai & Thane)")
                 } else {
                     setFlyoverLoader(false)
                     AppLog.d("Flyover3D", "pack download FAILED: ${result.error}")
-                    flyover3dOn = false
-                    updateControlPills()
-                    jsEval("if (window.setFlyover3dEnabled) window.setFlyover3dEnabled(false);")
-                    host.toast("3D download failed: ${result.error}")
+                    if (flyover3dOn) host.toast("Offline flyover download failed. Live search is still enabled.")
                 }
             }
         }.start()
@@ -2955,33 +2826,53 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             jsEval("if (window.setFlyover3dEnabled) window.setFlyover3dEnabled(false);")
             return
         }
-        val status = FlyoverPackStore.localStatus(host)
-        if (status.ready) {
-            setFlyoverLoader(false)
-            if (!bundledPackPushedToJs) {
-                AppLog.d("Flyover3D", "toggle ON: loading saved app-data pack (${status.count} flyovers, ${status.sizeBytes}B)")
-                bundledPackLoaded = true
-                bundledPackPushedToJs = true
-                jsEval("if (window.setFlyover3dEnabled) window.setFlyover3dEnabled(true); if (window.loadFlyoverPack) window.loadFlyoverPack();")
-            } else {
-                AppLog.d("Flyover3D", "toggle ON: instant 0ms enable (pack already in JS memory)")
-                jsEval("if (window.setFlyover3dEnabled) window.setFlyover3dEnabled(true);")
-            }
-            return
-        }
-        AppLog.d("Flyover3D", "toggle ON: pack not in app data yet, downloading from GitHub")
-        jsEval("if (window.setFlyover3dEnabled) window.setFlyover3dEnabled(true);")
-        loadBundledFlyoverPackAsync(silent = false)
+        jsEval("window.setFlyover3dEnabled(true); window.requestFlyoverViewport();")
+        loadBundledFlyoverPackAsync()
     }
 
-    private fun handleFlyoverViewport(south: Double, west: Double, north: Double, east: Double, zoom: Double, forceToast: Boolean) {
-        // Live Overpass building is intentionally disabled; all flyovers come from the prebuilt app-data pack.
-        val status = FlyoverPackStore.localStatus(host)
-        AppLog.d("Flyover3D", "viewport ignored (prebuilt mode): ready=${status.ready} count=${status.count} z=${String.format(Locale.US, "%.1f", zoom)}")
-        setFlyoverLoader(false)
-        if (forceToast && status.ready) {
-            host.toast("3D flyovers ready: ${status.count} (Mumbai & Thane, 150 km)")
+    private fun pushLiveFlyovers() {
+        val decks = JSONArray()
+        for (deck in flyoverTileCache.values.flatten().distinctBy { it.wayId }) {
+            val points = JSONArray()
+            for (p in deck.points) points.put(JSONObject().put("lat", p.lat).put("lng", p.lng))
+            decks.put(JSONObject().put("id", deck.wayId).put("nd", JSONArray(deck.nodes))
+                .put("pts", points).put("layer", deck.layer).put("name", deck.name)
+                .put("oneWay", deck.oneWay).put("lanes", deck.lanes))
         }
+        jsEval("window.setNearbyFlyovers($decks);")
+    }
+
+    private fun handleFlyoverViewport(lat: Double, lng: Double, zoom: Double) {
+        if (!flyover3dOn || !mapReady || zoom < 14.2 || flyoverRequestInFlight ||
+            lat !in -90.0..90.0 || lng !in -180.0..180.0
+        ) return
+        // Stable tiles with padding keep nearby joins loaded across camera changes.
+        val tile = 0.02
+        val row = kotlin.math.floor(lat / tile).toInt()
+        val column = kotlin.math.floor(lng / tile).toInt()
+        val key = "$row:$column"
+        if (key in flyoverTileCache || (flyoverRetryAt[key] ?: 0L) > SystemClock.elapsedRealtime()) return
+        val south = (row * tile - tile).coerceAtLeast(-90.0)
+        val west = (column * tile - tile).coerceAtLeast(-180.0)
+        val north = ((row + 2) * tile).coerceAtMost(90.0)
+        val east = ((column + 2) * tile).coerceAtMost(180.0)
+        flyoverRequestInFlight = true
+        Thread {
+            val result = RoadLevelOverlay.fetchInBounds(south, west, north, east)
+            host.runOnUiThread {
+                flyoverRequestInFlight = false
+                flyoverRetryAt.entries.removeAll { it.value <= SystemClock.elapsedRealtime() }
+                if (result.status.startsWith("ok ")) {
+                    flyoverTileCache[key] = result.bridges
+                    if (flyoverTileCache.size > 24) flyoverTileCache.remove(flyoverTileCache.keys.first())
+                    if (mapReady) pushLiveFlyovers()
+                } else {
+                    flyoverRetryAt[key] = SystemClock.elapsedRealtime() + 60_000L
+                    AppLog.d("Flyover3D", "Live bridge data unavailable: ${result.status}")
+                }
+                if (flyover3dOn && mapReady) jsEval("window.requestFlyoverViewport();")
+            }
+        }.start()
     }
 
     private fun flyoverFor(guidance: RouteNavigator.GuidanceState, simulated: RoutePractice.Position? = null): FlyoverApproach.Hit? {
@@ -8467,6 +8358,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                               navMode: !!(isNavCameraOn || practiceEnabled),
                               route: lastRoute || null,
                               spans: lastSpans || [],
+                              levels: lastRoadLevels,
                               progressSegIdx: progressSegIdx,
                               progressPt: progressPt,
                               activeColor: st.innerColor,
@@ -8482,6 +8374,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     }
                     map.addListener('idle', () => {
                       drawPracticeTicks();
+                      window.requestFlyoverViewport();
                     });
                     map.addListener('click', (e) => {
                       if (practiceEnabled) return;
@@ -8761,7 +8654,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 // sections without guessing from a crossing or road curvature.
                 function drawRoadLevelOverlays(points, levels) {
                   if (!map || !Array.isArray(points) || points.length < 2 || !Array.isArray(levels)) return;
-                  if (flyoverDeck) flyoverDeck(points, levels);
                   levels.forEach(sp => {
                     const start = Math.max(0, Number(sp.s) || 0);
                     const end = Math.min(points.length - 2, Number(sp.e) || 0);
@@ -8799,9 +8691,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   return Promise.resolve(0);
                 };
 
-                window.setNearbyFlyovers = function(decks, skipStitch) {
+                window.setNearbyFlyovers = function(decks) {
                   if (flyoverDeck && typeof flyoverDeck.setBridges === 'function') {
-                    flyoverDeck.setBridges(Array.isArray(decks) ? decks : [], !!skipStitch);
+                    flyoverDeck.setBridges(Array.isArray(decks) ? decks : []);
                   }
                 };
 
@@ -8814,20 +8706,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   }
                 };
 
-                window.requestFlyoverViewport = function(forceToast) {
-                  if (!map) return;
-                  const b = map.getBounds();
-                  const z = map.getZoom() || 0;
-                  if (!b) {
-                    if (forceToast && AccessBridge && AccessBridge.onDeckStatus) {
-                      AccessBridge.onDeckStatus('viewport bounds not ready');
-                    }
-                    return;
-                  }
-                  const sw = b.getSouthWest();
-                  const ne = b.getNorthEast();
-                  if (AccessBridge && AccessBridge.onFlyoverViewport) {
-                    AccessBridge.onFlyoverViewport(sw.lat(), sw.lng(), ne.lat(), ne.lng(), z, !!forceToast);
+                window.requestFlyoverViewport = function() {
+                  if (!map || !flyoverDeck || !flyoverDeck.isEnabled()) return;
+                  const center = map.getCenter();
+                  if (center && AccessBridge && AccessBridge.onFlyoverViewport) {
+                    AccessBridge.onFlyoverViewport(center.lat(), center.lng(), map.getZoom() || 0);
                   }
                 };
 
@@ -9544,7 +9427,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   lastActiveLabel = null;
                   lastBikeSpans = [];
                   lastRoadLevels = [];
-                  if (flyoverDeck) flyoverDeck([], []);
+                  if (flyoverDeck) flyoverDeck.refreshRider();
                   window.setFlyoverCue(null);
                   progressSegIdx = -1;
                   progressPt = null;
@@ -9558,7 +9441,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   lastActiveLabel = null;
                   lastBikeSpans = [];
                   lastRoadLevels = [];
-                  if (flyoverDeck) flyoverDeck([], []);
+                  if (flyoverDeck) flyoverDeck.refreshRider();
                   window.setFlyoverCue(null);
                   progressSegIdx = -1;
                   progressPt = null;

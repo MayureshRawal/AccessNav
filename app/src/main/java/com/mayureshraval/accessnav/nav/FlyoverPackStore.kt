@@ -19,21 +19,21 @@ import java.util.zip.GZIPInputStream
  * shouldInterceptRequest() so toggling 3D is instant and completely offline afterwards.
  */
 object FlyoverPackStore {
-    const val PACK_VERSION = 3
-    const val EXPECTED_GZ_BYTES = 107_759L
+    const val PACK_VERSION = 4
+    const val EXPECTED_GZ_BYTES = 400_000L
     private const val DIR_NAME = "flyovers"
-    private const val FILE_NAME = "mumbai_thane_150km_v3.json"
-    private const val META_NAME = "mumbai_thane_150km_v3.meta.json"
+    private const val FILE_NAME = "mumbai_thane_150km_v4.json"
+    private const val META_NAME = "mumbai_thane_150km_v4.meta.json"
     private const val VIRTUAL_URL_PATH = "/__accessnav__/flyovers.json"
 
     private val DOWNLOAD_URLS = listOf(
-        "github-raw" to "https://raw.githubusercontent.com/MayureshRawal/AccessNav/master/data/flyovers/mumbai_thane_150km_v3.json.gz",
-        "jsdelivr" to "https://cdn.jsdelivr.net/gh/MayureshRawal/AccessNav@master/data/flyovers/mumbai_thane_150km_v3.json.gz",
+        "github-raw" to "https://raw.githubusercontent.com/MayureshRawal/AccessNav/master/data/flyovers/mumbai_thane_150km_v4.json.gz",
+        "jsdelivr" to "https://cdn.jsdelivr.net/gh/MayureshRawal/AccessNav@master/data/flyovers/mumbai_thane_150km_v4.json.gz",
     )
 
     private val META_URLS = listOf(
-        "github-raw" to "https://raw.githubusercontent.com/MayureshRawal/AccessNav/master/data/flyovers/mumbai_thane_150km_v3.meta.json",
-        "jsdelivr" to "https://cdn.jsdelivr.net/gh/MayureshRawal/AccessNav@master/data/flyovers/mumbai_thane_150km_v3.meta.json",
+        "github-raw" to "https://raw.githubusercontent.com/MayureshRawal/AccessNav/master/data/flyovers/mumbai_thane_150km_v4.meta.json",
+        "jsdelivr" to "https://cdn.jsdelivr.net/gh/MayureshRawal/AccessNav@master/data/flyovers/mumbai_thane_150km_v4.meta.json",
     )
 
     data class Status(
@@ -64,14 +64,11 @@ object FlyoverPackStore {
         if (!f.exists() || f.length() < 1024L) {
             return Status(ready = false, count = 0, sizeBytes = 0L, region = "")
         }
-        val m = metaFile(context)
-        val count = if (m.exists()) {
-            runCatching { JSONObject(m.readText()).optInt("count", 0) }.getOrDefault(0)
-        } else 0
-        val region = if (m.exists()) {
-            runCatching { JSONObject(m.readText()).optString("region", "Mumbai + Thane (150 km)") }.getOrDefault("Mumbai + Thane (150 km)")
-        } else "Mumbai + Thane (150 km)"
-        return Status(ready = true, count = count, sizeBytes = f.length(), region = region)
+        val meta = runCatching { JSONObject(metaFile(context).readText()) }.getOrNull()
+        if (meta == null || meta.optInt("version") != PACK_VERSION || meta.optLong("rawBytes") != f.length()) {
+            return Status(ready = false, count = 0, sizeBytes = 0L, region = "")
+        }
+        return Status(true, meta.optInt("count"), f.length(), meta.optString("region"))
     }
 
     fun downloadPack(
@@ -100,6 +97,7 @@ object FlyoverPackStore {
                 if (code in 200..299) {
                     val txt = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
                     val obj = JSONObject(txt)
+                    if (obj.optInt("version") != PACK_VERSION) continue
                     val gzB = obj.optLong("gzBytes", 0L)
                     if (gzB > 0L) totalExpected = gzB
                     val sha = obj.optString("sha256", "").trim()
@@ -179,8 +177,10 @@ object FlyoverPackStore {
                 }
                 val root = JSONObject(String(jsonBytes, Charsets.UTF_8))
                 val decks = root.optJSONArray("decks")
-                if (decks == null) {
-                    errors += "$label:no-decks-array"
+                if (root.optInt("v") != PACK_VERSION || root.optString("source") != "osm-bridge-ways" ||
+                    decks == null || decks.length() == 0 || root.optInt("count") != decks.length()
+                ) {
+                    errors += "$label:invalid-pack"
                     continue
                 }
                 val count = decks.length()
