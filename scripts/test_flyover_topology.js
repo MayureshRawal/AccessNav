@@ -63,26 +63,48 @@ for (const name of [/wag(?:h)?bil/i, /patlipada/i, /king.s circle flyover/i]) {
 const listeners = {};
 const frames = [];
 let painted = 0;
+const paints = [];
+const colorStops = [];
+const elements = [];
+function node(tag) {
+  return {
+    tag, style: {}, dataset: {}, children: [], getContext: () => ctx,
+    appendChild(child) { this.children.push(child); },
+    replaceChildren() { this.children = []; },
+    setAttribute() {},
+    addEventListener(event, callback) { this[event] = callback; },
+    remove() { this.removed = true; },
+  };
+}
 let zoom = 19;
 let tilt = 48;
 let heading = 0;
-const ctx = new Proxy({}, {
+const alphaStack = [];
+const ctx = new Proxy({ globalAlpha: 1 }, {
   get(target, prop) {
-    if (prop === 'fill') return () => painted++;
-    if (prop === 'createLinearGradient') return () => ({ addColorStop() {} });
+    if (prop === 'save') return () => alphaStack.push(target.globalAlpha);
+    if (prop === 'restore') return () => { target.globalAlpha = alphaStack.pop(); };
+    if (prop === 'fill') return () => { painted++; paints.push(['fill', target.fillStyle, target.globalAlpha]); };
+    if (prop === 'stroke') return () => paints.push(['stroke', target.strokeStyle]);
+    if (prop === 'drawImage') return (image, x, y) => paints.push(['image', image.src, x, y]);
+    if (prop === 'createLinearGradient') return () => ({ addColorStop: (offset, color) => colorStops.push([offset, color]) });
     return target[prop] ?? (() => {});
   },
 });
 global.document = {
   getElementById: () => null,
-  body: { appendChild() {} },
-  createElement: () => ({ style: {}, getContext: () => ctx }),
+  body: { appendChild: el => elements.push(el) },
+  createElement: node,
+  createElementNS: (_, tag) => node(tag),
 };
 global.innerWidth = 400;
 global.innerHeight = 400;
 global.requestAnimationFrame = callback => frames.push(callback);
 global.cancelAnimationFrame = () => {};
+global.Image = class { complete = true; naturalWidth = 58; };
+let pinClick;
 global.google = { maps: {
+  event: { trigger: (marker, type) => { pinClick = [marker, type]; } },
   LatLng: class { constructor(lat, lng) { Object.assign(this, { lat, lng }); } },
   OverlayView: class {
     setMap(map) { if (map) this.onAdd(); else this.onRemove(); }
@@ -99,12 +121,13 @@ global.google = { maps: {
     }
   },
 } };
-const overlay = installFlyoverViaduct({
+const map = {
   addListener(event, cb) { listeners[event] = cb; return { remove() {} }; },
   getBounds: () => null,
   getZoom: () => zoom,
   getTilt: () => tilt,
-});
+};
+const overlay = installFlyoverViaduct(map);
 painted = 0;
 overlay.setEnabled(true);
 overlay.setPack(legacy);
@@ -120,6 +143,49 @@ for ([zoom, tilt, heading] of [[13, 48, 0.2], [17.5, 60, 1], [20, 20, 2]]) {
   assert.equal(overlay.isEnabled(), true);
   assert.equal(painted > 0, zoom >= 14.2);
 }
+assert.ok(colorStops.some(([offset, color]) => offset === 0 && color === 'transparent'),
+  'on-ramp starts transparent at the mapped road');
+assert.ok(colorStops.some(([offset, color]) => offset === 1 && color === 'transparent'),
+  'off-ramp ends transparent at the mapped road');
+
+let nativeRoute = true;
+let nativeRider = true;
+let nativePin = true;
+overlay.setRouteVisibility(active => { nativeRoute = !active; });
+overlay.setRouteProvider(() => ({
+  route: [a, b, c], spans: [{ s: 0, e: 1, c: 2 }], levels: [],
+  navMode: true, progressSegIdx: 0, activeColor: '#4F7CFF', casingColor: '#0D1B3E', baseTraffic: true,
+}));
+overlay.setRiderProvider(() => ({
+  marker: { setVisible: visible => { nativeRider = visible; } },
+  ...b, svgUrl: 'rider.svg',
+}));
+const pin = overlay.trackPin({
+  getMap: () => map, getPosition: () => b, getIcon: () => null, getLabel: () => null,
+  getTitle: () => 'Dropped pin', getOpacity: () => 1, getZIndex: () => 900, getClickable: () => true,
+  addListener() {}, setVisible: visible => { nativePin = visible; },
+});
+paints.length = 0;
+frames.shift()();
+assert.equal(nativeRoute, false);
+assert.equal(nativeRider, false);
+assert.equal(nativePin, false);
+const traffic = paints.findIndex(([type, color]) => type === 'stroke' && color === '#EF4444');
+const baseDeck = paints.findIndex(([type, color, opacity]) => type === 'fill' && color === '#334155' && opacity === 0.28);
+const rider = paints.findIndex(([type, url]) => type === 'image' && url === 'rider.svg');
+assert.ok(baseDeck >= 0 && traffic > baseDeck && rider > traffic,
+  'base traffic is visible through the deck and route traffic and rider paint above it even without a bridge match');
+const foregroundPin = elements.find(el => el.title === 'Dropped pin');
+assert.ok(foregroundPin.style.zIndex > 2);
+foregroundPin.click({ stopPropagation() {} });
+assert.deepEqual(pinClick, [pin, 'click']);
+
+overlay.setEnabled(false);
+frames.shift()();
+assert.equal(nativeRoute, true);
+assert.equal(nativeRider, true);
+assert.equal(nativePin, true);
+assert.equal(foregroundPin.removed, true);
 overlay.destroy();
 
 console.log('Flyover topology, camera, and regional pack checks passed.');

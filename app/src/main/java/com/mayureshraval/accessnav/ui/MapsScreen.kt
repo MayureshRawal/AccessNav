@@ -8168,6 +8168,20 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 // attaching it broke 3D and test-ride map rotation on device (bisected at v1.0.86).
                 // flyover_viaduct.js uses a plain 2D <canvas> OverlayView with zero WebGL conflict.
                 let flyoverDeck = null;
+                let baseTrafficOn = false;
+                let foregroundRoute = false;
+
+                function newMapPin(options) {
+                  const marker = new google.maps.Marker(options);
+                  return flyoverDeck ? flyoverDeck.trackPin(marker) : marker;
+                }
+
+                function syncNativeRoute() {
+                  const displayMap = foregroundRoute ? null : map;
+                  [outerLine, innerLine, completedCasing, completedCore, ...trafficLines].forEach(line => {
+                    if (line && line.getMap() !== displayMap) line.setMap(displayMap);
+                  });
+                }
                 let map, scooterMarker, destMarker, inspectMarker, outerLine, innerLine, completedCasing, completedCore, trafficLayer;
                 let PlaceApi = null;
                 let trafficLines = [];
@@ -8337,6 +8351,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     if (typeof installFlyoverViaduct === 'function') {
                       try {
                         flyoverDeck = installFlyoverViaduct(map);
+                        if (flyoverDeck) flyoverDeck.setRouteVisibility(active => {
+                          foregroundRoute = active;
+                          syncNativeRoute();
+                        });
                         if (flyoverDeck && typeof flyoverDeck.setRiderProvider === 'function') {
                           flyoverDeck.setRiderProvider(function() {
                             if (!scooterMarker) return null;
@@ -8358,6 +8376,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                               navMode: !!(isNavCameraOn || practiceEnabled),
                               route: lastRoute || null,
                               spans: lastSpans || [],
+                              baseTraffic: baseTrafficOn,
+                              dotted: st.dotted,
                               levels: lastRoadLevels,
                               progressSegIdx: progressSegIdx,
                               progressPt: progressPt,
@@ -8430,7 +8450,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     window.setInspectPin = function(lat, lng) {
                       if (!map) return;
                       if (inspectMarker) { inspectMarker.setMap(null); inspectMarker = null; }
-                      inspectMarker = new google.maps.Marker({
+                      inspectMarker = newMapPin({
                         position: { lat: lat, lng: lng },
                         map: map,
                         zIndex: 900
@@ -8602,7 +8622,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     const iconUrl = fuelPinSvg(f.bars, f.km, f.color || '#16A34A');
                     let marker = fuelMarkers.get(key);
                     if (!marker) {
-                      marker = new google.maps.Marker({
+                      marker = newMapPin({
                         position: position,
                         map: map,
                         title: (f.bars <= 0 ? 'Reserve starts' : ('Fuel ' + f.bars + '/5 bars')) + ' · ' + f.km,
@@ -8681,6 +8701,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   if (map && lastRoute && lastRoute.length >= 2) {
                     drawRouteLines(lastRoute, lastSpans, lastAlts, lastActiveLabel);
                   }
+                  if (flyoverDeck) flyoverDeck.refreshRider();
                 };
 
                 window.loadFlyoverPack = function() {
@@ -8754,7 +8775,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       }]
                     }));
                     const what = sp.k === 'bridge' ? 'Flyover/bridge' : (sp.k === 'expressway' ? 'Expressway/highway' : 'Road');
-                    bikeMarkers.push(new google.maps.Marker({
+                    bikeMarkers.push(newMapPin({
                       position: points[start],
                       map: map,
                       clickable: false,
@@ -8864,7 +8885,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   if (!map || lat == null || lng == null) return;
                   const preferred = { lat: lat, lng: lng };
                   const position = routeLabelPosition(preferred, routePoints);
-                  const m = new google.maps.Marker({
+                  const m = newMapPin({
                     position: position,
                     map: map,
                     zIndex: 40 + routeLabelMarkers.length,
@@ -8944,6 +8965,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       });
                     }
                   }
+                  syncNativeRoute();
                 }
 
                 function routePointDistanceMeters(a, b) {
@@ -9252,7 +9274,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   const bounds = new google.maps.LatLngBounds();
                   places.forEach(place => {
                     const position = {lat: place.lat, lng: place.lng};
-                    const pin = new google.maps.Marker({map, position, icon, title: place.name, zIndex: 110});
+                    const pin = newMapPin({map, position, icon, title: place.name, zIndex: 110});
                     pin.addListener('click', () => AccessBridge.onHelpPin(place.i));
                     helpMarkers.push(pin);
                     bounds.extend(position);
@@ -9279,7 +9301,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 42 48">' +
                     '<path d="M21 46C15 38 2 28 2 21a19 19 0 1 1 38 0c0 7-13 17-19 25Z" fill="#065F58" stroke="#99F6E4" stroke-width="2"/>' +
                     '<path d="M9 17q12-14 24 0 M9 17h24 M12 17v5m18-5v5 '+arrow+'" stroke="white" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-                  flyoverCue = new google.maps.Marker({map, position:{lat:cue.lat,lng:cue.lng},
+                  flyoverCue = newMapPin({map, position:{lat:cue.lat,lng:cue.lng},
                     title:cue.label, zIndex:185, clickable:false, optimized:false,
                     icon:{url:'data:image/svg+xml;charset=UTF-8,'+encodeURIComponent(svg),
                       scaledSize:new google.maps.Size(42,48),anchor:new google.maps.Point(21,46)}});
@@ -9301,14 +9323,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 };
 
                 window.setTraffic = function(on) {
+                  baseTrafficOn = !!on;
                   if (map && trafficLayer) trafficLayer.setMap(on ? map : null);
+                  if (flyoverDeck) flyoverDeck.refreshRider();
                 };
 
                 window.setDestOnly = function(lat, lng, label) {
                   if (!map) return;
                   clearRoute();
                   const dest = { lat: lat, lng: lng };
-                  destMarker = new google.maps.Marker({ position: dest, map: map, title: label });
+                  destMarker = newMapPin({ position: dest, map: map, title: label });
                   map.panTo(dest);
                 };
 
@@ -9357,7 +9381,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     const text = tick.metres >= 1000
                       ? (Math.round(tick.metres / 50) / 20) + ' km'
                       : Math.round(tick.metres) + ' m';
-                    const marker = new google.maps.Marker({map, position: tick.position, title: text,
+                    const marker = newMapPin({map, position: tick.position, title: text,
                       zIndex: 190, optimized: false,
                       label: major ? {text, color: '#FFFFFF', fontSize: '11px', fontWeight: '700',
                         className: 'practice-tick-label'} : null,
@@ -9402,7 +9426,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   progressSegIdx = (typeof progSeg === 'number') ? progSeg : -1;
                   progressPt = (progLat != null && progLng != null) ? { lat: progLat, lng: progLng } : null;
                   const dest = { lat: dLat, lng: dLng };
-                  destMarker = new google.maps.Marker({ position: dest, map: map, title: label });
+                  destMarker = newMapPin({ position: dest, map: map, title: label });
                   lastRoute = points;
                   lastSpans = spans || [];
                   lastAlts = alts || [];
