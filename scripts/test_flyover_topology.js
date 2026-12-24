@@ -98,6 +98,7 @@ const ctx = new Proxy({ globalAlpha: 1 }, {
     if (prop === 'fill') return () => { painted++; paints.push(['fill', target.fillStyle, target.globalAlpha]); };
     if (prop === 'stroke') return () => paints.push(['stroke', target.strokeStyle]);
     if (prop === 'translate') return (x, y) => paints.push(['translate', x, y]);
+    if (prop === 'rotate') return angle => paints.push(['rotate', angle]);
     if (prop === 'drawImage') return (image, x, y) => paints.push(['image', image.src, x, y]);
     if (prop === 'createLinearGradient') return () => ({ addColorStop: (offset, color) => colorStops.push([offset, color]) });
     return target[prop] ?? (() => {});
@@ -204,23 +205,74 @@ assert.equal(nativeRider, true);
 assert.equal(nativePin, true);
 assert.equal(foregroundPin.removed, true);
 [zoom, tilt, heading] = [18, 48, 0];
-let navigating = true;
+let clock = 1000;
+global.performance = { now: () => clock };
 const ground = [500, 1, [-0.0006, 0.0002, -0.0003, 0.0005, 0.0003, 0.0005, 0.0006, 0.0008]];
 const flyover = way(200, [20, 21], [a, point(0, 0.001)]);
 overlay.setBridges([flyover], [ground]);
-overlay.setRiderProvider(() => ({ lat: 0, lng: 0.0005 }));
-overlay.setRouteProvider(() => ({ navMode: navigating }));
+overlay.setRiderProvider(null);
+overlay.setRouteProvider(null);
 overlay.setEnabled(true);
-paints.length = 0;
-frames.shift()();
-const car = paints.filter(([type]) => type === 'translate');
-assert.equal(car.length, 1, 'only one allowed direction animates on the mapped one-way road');
-assert.ok(Math.abs(car[0][1] - 225) < 0.001, 'the car follows the curved ground road through the flyover');
-assert.ok(paints.findIndex(([type]) => type === 'translate') < paints.findIndex(([type]) => type === 'fill'));
-navigating = false;
-paints.length = 0;
-frames.shift()();
-assert.equal(paints.some(([type]) => type === 'translate'), false, 'browse mode stops simulated traffic');
+
+function trafficFrame() {
+  paints.length = 0;
+  clock += 80;
+  frames.shift()();
+  const index = paints.findIndex(([type]) => type === 'translate');
+  if (index < 0) return null;
+  assert.equal(paints.filter(([type]) => type === 'translate').length, 1, 'one-way traffic never runs backwards');
+  assert.ok(index < paints.findIndex(([type]) => type === 'fill'), 'cars are below the deck');
+  return { x: paints[index][1], y: paints[index][2], angle: paints[index + 1][1] };
+}
+
+const firstCar = trafficFrame();
+assert.ok(firstCar && Math.abs(firstCar.x - 225) < 0.001, '3D preview shows ground traffic without a rider or planned route');
+for (let frame = 0; frame < 20; frame++) trafficFrame();
+const beforeRefresh = trafficFrame();
+overlay.setBridges([flyover], [structuredClone(ground)]);
+const afterRefresh = trafficFrame();
+assert.ok(afterRefresh.y > beforeRefresh.y && afterRefresh.y - beforeRefresh.y < 0.5,
+  'refreshing the same road geometry only advances the current car by one frame');
+overlay.setRouteProvider(() => ({ navMode: true }));
+assert.ok(trafficFrame().y > afterRefresh.y, 'entering navigation preserves the preview car');
+
+let sawTurn = false, sawGap = false, previous = null;
+const vertices = [];
+for (let i = 0; i < ground[2].length; i += 2) vertices.push(ground[2].slice(i, i + 2));
+for (let frame = 0; frame < 310; frame++) {
+  if (frame === 80) {
+    heading = 0.64;
+    listeners.heading_changed();
+    previous = null;
+  }
+  const car = trafficFrame();
+  if (!car) {
+    sawGap = true;
+    previous = null;
+    continue;
+  }
+  if (previous) assert.ok(Math.hypot(car.x - previous.x, car.y - previous.y) < 0.4,
+    'consecutive visible frames never teleport a car');
+  previous = car;
+  const positions = vertices.map(([lat, lng]) => ({
+    x: 200 + 50_000 * (lng * Math.cos(heading) - lat * Math.sin(heading)),
+    y: 200 + 50_000 * (lng * Math.sin(heading) + lat * Math.cos(heading)),
+  }));
+  const segment = positions.slice(0, -1).findIndex((a, i) => {
+    const b = positions[i + 1];
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const t = ((car.x - a.x) * dx + (car.y - a.y) * dy) / (dx * dx + dy * dy);
+    return t >= -1e-6 && t <= 1 + 1e-6 &&
+      Math.hypot(car.x - a.x - t * dx, car.y - a.y - t * dy) < 1e-5 &&
+      Math.cos(car.angle - Math.atan2(dy, dx)) > 0.999999;
+  });
+  assert.ok(segment >= 0, 'the car stays on a real segment and follows its direction at bends and after camera rotation');
+  sawTurn ||= segment === 2;
+}
+assert.ok(sawTurn, 'the car takes the mapped bend');
+assert.ok(sawGap, 'vehicles leave the road segment before the next car enters');
+overlay.setBridges([flyover], []);
+assert.equal(trafficFrame(), null, 'nothing animates when a crossing lacks verified road geometry');
 overlay.setEnabled(false);
 zoom = 13;
 frames.shift()();

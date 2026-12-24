@@ -283,7 +283,11 @@
       const [id, oneWay, flat] = entry;
       if (!Number.isSafeInteger(id) || !Array.isArray(flat) || flat.length < 4 || flat.length % 2 !== 0) continue;
       const path = [];
-      for (let i = 0; i < flat.length; i += 2) path.push({ lat: flat[i], lng: flat[i + 1] });
+      for (let i = 0; i < flat.length; i += 2) {
+        if (i > 0 && flat[i] === flat[i - 2] && flat[i + 1] === flat[i - 1]) continue;
+        path.push({ lat: flat[i], lng: flat[i + 1] });
+      }
+      if (path.length < 2) continue;
       if (!path.every(p => Number.isFinite(p.lat) && Math.abs(p.lat) <= 90 &&
           Number.isFinite(p.lng) && Math.abs(p.lng) <= 180)) continue;
       const cum = [0];
@@ -616,10 +620,10 @@
       }
     }
 
-    // Ephemeral pool of animated 3D cars beneath nearby flyovers in nav mode ONLY.
-    // Created when rider enters <= 320m of a flyover; discarded immediately past 360m or when nav ends.
+    // A stream of simulated cars for each mapped ground road visible below a deck.
     const activeCarPools = new Map();
     let lastCarTickMs = 0;
+    let lastCarSelectionMs = -Infinity;
 
     function report(message) {
       if (message === lastReport) return;
@@ -706,10 +710,11 @@
     }
 
     function rebuildBridges() {
+      lastCarSelectionMs = -Infinity;
       const roads = Array.from(liveRoads, ([id, road]) => [id, road, computeBounds(road.path)]);
       const known = new Set(cachedPackWays.map(way => way.id));
       const live = nearbyBridges.filter(way => !known.has(way.id)).map(way => ({
-        ...way, x: liveCrossings(way, roads),
+        ...way, fromLive: true, x: liveCrossings(way, roads),
       }));
       bridges = buildDeckTopology(cachedPackWays, live).map(part => ({
         ...part,
@@ -788,14 +793,6 @@
       return false;
     }
 
-    function bridgeDistanceToPointM(bridge, lat, lng) {
-      const b = bridge.bounds;
-      if (!b) return Infinity;
-      const cLat = Math.max(b.minLat, Math.min(b.maxLat, lat));
-      const cLng = Math.max(b.minLng, Math.min(b.maxLng, lng));
-      return distMeters({ lat: lat, lng: lng }, { lat: cLat, lng: cLng });
-    }
-
     function getRampLengths(bridge) {
       const total = bridge.totalLength;
       const defaultRamp = Math.min(120, Math.max(55, total * 0.26));
@@ -864,57 +861,109 @@
       c.restore();
     }
 
-    function updateAndDrawCarsBeneath(c, projection, zoom, dtSec) {
+    function projectCarOnRoad(road, distance, direction, projection) {
+      // Use the occupied segment for both position and heading. A look-ahead
+      // into the next segment points across a corner instead of down the road.
+      let start = 0, end = road.path.length - 1;
+      while (end - start > 1) {
+        const mid = (start + end) >> 1;
+        if (road.cum[mid] < distance || (road.cum[mid] === distance && direction > 0)) start = mid;
+        else end = mid;
+      }
+      const length = road.cum[end] - road.cum[start];
+      if (length <= 0) return null;
+      const a = road.path[start], b = road.path[end];
+      const t = (distance - road.cum[start]) / length;
+      const project = fraction => projection.fromLatLngToContainerPixel(new google.maps.LatLng(
+        a.lat + (b.lat - a.lat) * fraction, a.lng + (b.lng - a.lng) * fraction,
+      ));
+      const p = project(t);
+      const before = project(Math.max(0, t - 3 / length));
+      const after = project(Math.min(1, t + 3 / length));
+      if (![p, before, after].every(pt => pt && Number.isFinite(pt.x) && Number.isFinite(pt.y))) return null;
+      const dx = (after.x - before.x) * direction;
+      const dy = (after.y - before.y) * direction;
+      if (Math.hypot(dx, dy) < 0.01) return null;
+      return { x: p.x, y: p.y, angle: Math.atan2(dy, dx) };
+    }
+
+    function updateAndDrawCarsBeneath(c, projection, vw, vh, zoom, dtSec) {
       const scale = Math.max(0.8, Math.min(1.8, 2 ** ((zoom - 17) * 0.35)));
-      for (const pool of activeCarPools.values()) {
-        for (const car of pool) {
-          const length = car.end - car.start;
-          car.offset = (car.offset + car.speed * dtSec) % length;
-          const dist = car.dir > 0 ? car.start + car.offset : car.end - car.offset;
-          const point = interpolateLatLngAtDist(car.road, dist);
-          const ahead = interpolateLatLngAtDist(car.road, Math.max(car.start, Math.min(car.end, dist + car.dir * 3)));
-          const p = projection.fromLatLngToContainerPixel(new google.maps.LatLng(point.lat, point.lng));
-          const next = projection.fromLatLngToContainerPixel(new google.maps.LatLng(ahead.lat, ahead.lng));
-          if (!p || !next || !Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+      for (const { road, start, end, cars } of activeCarPools.values()) {
+        const length = end - start;
+        for (const car of cars) {
+          car.offset += car.speed * dtSec;
+          // Let the car leave the segment and keep a gap before the next
+          // arrival. Both ends fade out so there is no visible wrap-around.
+          if (car.offset >= length) car.offset = -car.speed * 2;
+          if (car.offset <= 0) continue;
+          const distance = car.dir > 0 ? start + car.offset : end - car.offset;
+          const p = projectCarOnRoad(road, distance, car.dir, projection);
+          if (!p || p.x < -30 || p.y < -30 || p.x > vw + 30 || p.y > vh + 30) continue;
           c.save();
-          c.globalAlpha *= Math.min(1, car.offset / 9, (length - car.offset) / 9);
-          drawMiniCar3D(c, p.x, p.y, Math.atan2(next.y - p.y, next.x - p.x), car.color, scale);
+          c.globalAlpha *= Math.min(1, car.offset / 14, (length - car.offset) / 14);
+          drawMiniCar3D(c, p.x, p.y, p.angle, car.color, scale);
           c.restore();
         }
       }
     }
 
-    function syncCarPoolsForNav(visibleBridges, navMode, rider) {
-      if (!navMode || !rider || !Number.isFinite(rider.lat) || !Number.isFinite(rider.lng)) {
-        activeCarPools.clear();
-        return;
-      }
-      const keep = new Set();
+    function sameGroundRoad(a, b) {
+      return a === b || (a.oneWay === b.oneWay && a.path.length === b.path.length &&
+        a.path.every((p, i) => p.lat === b.path[i].lat && p.lng === b.path[i].lng));
+    }
+
+    function syncVisibleCarPools(visibleBridges, projection, vw, vh) {
+      const candidates = new Map();
       for (const br of visibleBridges) {
-        if (br.layer <= 0 || bridgeDistanceToPointM(br, rider.lat, rider.lng) > 420) continue;
+        if (br.layer <= 0 || !br.crossings.length) continue;
         ensurePrepared(br);
+        const ramps = getRampLengths(br);
+        const roads = br.fromLive ? liveRoads : packRoads;
         for (const [distance, , , roadId] of br.crossings) {
-          const road = packRoads.get(roadId) || liveRoads.get(roadId);
-          if (!road || keep.has(roadId)) continue;
+          const road = roads.get(roadId);
+          if (!road || deckLayerAt(br, distance, ramps.startRampM, ramps.endRampM) < 0.55) continue;
           const crossing = interpolateLatLngAtDist(br, distance);
-          if (!crossing || distMeters(rider, crossing) > 420) continue;
-          const ramps = getRampLengths(br);
-          if (deckLayerAt(br, distance, ramps.startRampM, ramps.endRampM) < 0.55) continue;
-          keep.add(roadId);
-          if (activeCarPools.has(roadId)) continue;
-          const position = projectOntoBridge(road, crossing.lat, crossing.lng);
-          if (!position || position.dist > 4) continue;
-          const start = Math.max(0, position.distAlong - 85);
-          const end = Math.min(road.totalLength, position.distAlong + 85);
-          if (end - start < 20) continue;
-          const directions = road.oneWay ? [1] : [1, -1];
-          activeCarPools.set(roadId, directions.map((dir, i) => ({
-            road, start, end, dir,
-            offset: (dir > 0 ? position.distAlong - start : end - position.distAlong) * 0.75,
-            speed: 8 + i * 2,
-            color: CAR_COLORS[(roadId + i) % CAR_COLORS.length],
-          })));
+          const p = projection.fromLatLngToContainerPixel(new google.maps.LatLng(crossing.lat, crossing.lng));
+          const pool = activeCarPools.get(roadId);
+          const margin = pool ? 160 : 90;
+          if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y) ||
+              p.x < -margin || p.y < -margin || p.x > vw + margin || p.y > vh + margin) continue;
+          const score = Math.hypot(p.x - vw / 2, p.y - vh / 2);
+          if (score >= (candidates.get(roadId)?.score ?? Infinity)) continue;
+          candidates.set(roadId, { roadId, road, crossing, score });
         }
+      }
+
+      const keep = new Set();
+      const sorted = Array.from(candidates.values()).sort((a, b) => a.score - b.score);
+      for (const { roadId, road, crossing } of sorted) {
+        if (keep.size >= 14) break;
+        const existing = activeCarPools.get(roadId);
+        const sameRoad = existing && sameGroundRoad(existing.road, road);
+        if (sameRoad) {
+          const anchor = projection.fromLatLngToContainerPixel(
+            new google.maps.LatLng(existing.crossing.lat, existing.crossing.lng));
+          if (anchor && anchor.x >= -160 && anchor.y >= -160 && anchor.x <= vw + 160 && anchor.y <= vh + 160) {
+            existing.road = road;
+            keep.add(roadId);
+            continue;
+          }
+        }
+        const position = projectOntoBridge(road, crossing.lat, crossing.lng);
+        if (!position || position.dist > 4) continue;
+        const start = Math.max(0, position.distAlong - 150);
+        const end = Math.min(road.totalLength, position.distAlong + 150);
+        if (end - start < 20) continue;
+        const directions = road.oneWay ? [1] : [1, -1];
+        const cars = directions.map((dir, i) => ({
+          dir,
+          offset: Math.max(0, (dir > 0 ? position.distAlong - start : end - position.distAlong) - 18),
+          speed: 8 + i * 2,
+          color: CAR_COLORS[(roadId + i) % CAR_COLORS.length],
+        }));
+        activeCarPools.set(roadId, { road, crossing, start, end, cars });
+        keep.add(roadId);
       }
       for (const id of activeCarPools.keys()) if (!keep.has(id)) activeCarPools.delete(id);
     }
@@ -1441,6 +1490,8 @@
       }
       if (!enabled || !available || !bridges.length) {
         activeCarPools.clear();
+        lastCarSelectionMs = -Infinity;
+        lastCarTickMs = 0;
         setMapRiderVisible(true);
         setForegroundRoute(false);
         restorePins();
@@ -1467,8 +1518,6 @@
       if (routeProvider) {
         try { routeState = routeProvider(); } catch (_) {}
       }
-      const navMode = !!(routeState && routeState.navMode);
-
       const visible = [];
       for (let i = 0; i < bridges.length; i++) {
         const br = bridges[i];
@@ -1488,17 +1537,19 @@
         const lb = b.totalLength || (b.rawPts ? b.rawPts.length : 0);
         return la - lb;
       });
-      syncCarPoolsForNav(visible, navMode, rider);
-
       const nowMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-      const dtSec = lastCarTickMs > 0 ? Math.min(0.08, Math.max(0.008, (nowMs - lastCarTickMs) / 1000)) : 0.016;
+      if (nowMs - lastCarSelectionMs >= 180) {
+        syncVisibleCarPools(visible, projection, vw, vh);
+        lastCarSelectionMs = nowMs;
+      }
+      const dtSec = lastCarTickMs > 0 ? Math.min(0.08, Math.max(0, (nowMs - lastCarTickMs) / 1000)) : 0.016;
       lastCarTickMs = nowMs;
 
       // Smooth fade-in near the minimum drawing zoom (14.2 -> 14.6)
       const fadeAlpha = zoom < 14.6 ? Math.max(0.15, (zoom - MIN_3D_ZOOM) / 0.4) : 1.0;
       ctx.save();
       ctx.globalAlpha = fadeAlpha;
-      updateAndDrawCarsBeneath(ctx, projection, zoom, dtSec);
+      updateAndDrawCarsBeneath(ctx, projection, vw, vh, zoom, dtSec);
       const junctions = new Map();
       let rendered = 0;
       const byWay = new Map();
@@ -1532,7 +1583,7 @@
         report('viaduct draw: 0/' + bridges.length + ' in viewport z=' + zoom.toFixed(1));
       }
 
-      // Keep animating ONLY while nav mode cars beneath a nearby flyover are active
+      // Only keep the animation running while visible flyovers have traffic.
       if (enabled && activeCarPools.size > 0) {
         scheduleRender();
       }
@@ -1558,12 +1609,17 @@
     };
     overlay.setMap(map);
 
+    function cameraChanged() {
+      if (!activeCarPools.size) lastCarSelectionMs = -Infinity;
+      scheduleRender();
+    }
+
     const extraListeners = [
-      map.addListener('heading_changed', scheduleRender),
-      map.addListener('tilt_changed', scheduleRender),
-      map.addListener('zoom_changed', scheduleRender),
-      map.addListener('center_changed', scheduleRender),
-      map.addListener('bounds_changed', scheduleRender),
+      map.addListener('heading_changed', cameraChanged),
+      map.addListener('tilt_changed', cameraChanged),
+      map.addListener('zoom_changed', cameraChanged),
+      map.addListener('center_changed', cameraChanged),
+      map.addListener('bounds_changed', cameraChanged),
     ];
     if (root.addEventListener) root.addEventListener('resize', scheduleRender);
 
@@ -1571,13 +1627,11 @@
     api.setBridges = function (decks, roads) {
       nearbyBridges = decks;
       liveRoads = decodeGroundRoads(roads);
-      activeCarPools.clear();
       rebuildBridges();
     };
     api.setPack = function (pack) {
       cachedPackWays = packWays(pack);
       packRoads = decodeGroundRoads(pack?.v === 5 ? pack.roads : []);
-      activeCarPools.clear();
       rebuildBridges();
       return bridges.length;
     };
@@ -1602,6 +1656,7 @@
     };
     api.setEnabled = function (on) {
       enabled = !!on;
+      lastCarSelectionMs = -Infinity;
       if (!enabled) {
         activeCarPools.clear();
         setMapRiderVisible(true);
