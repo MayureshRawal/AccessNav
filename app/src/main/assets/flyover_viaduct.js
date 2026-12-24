@@ -237,7 +237,7 @@
         const pts = way.pts.slice(start, end + 1);
         const endDist = startDist + pathLength(pts);
         const part = {
-          ...way, id: way.id + ':' + start, wayId: way.id, pts,
+          ...way, id: way.id + ':' + start, wayId: way.id, pts, startDist,
           crossings: (way.x || []).filter(x => x[0] >= startDist && x[0] < endDist)
             .map(([distance, bearing, width, road]) => [distance - startDist, bearing, width, road]),
         };
@@ -401,6 +401,18 @@
   }
 
   const MIN_3D_ZOOM = 14.2;
+  const DECK_COLOR = '#334155';
+
+  function deckOpacity(baseTraffic) {
+    return baseTraffic ? 0.69 : 0.88;
+  }
+
+  function roadMarkOffsets(startDist, length, spacing, phase = 0) {
+    const offsets = [];
+    const first = Math.ceil((startDist - phase) / spacing) * spacing + phase - startDist;
+    for (let d = first; d < length; d += spacing) offsets.push(d);
+    return offsets;
+  }
   const DEFAULT_PIN = 'data:image/svg+xml,' + encodeURIComponent(
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 27 39">' +
     '<path d="M13.5 38C11 31 1 22 1 14a12.5 12.5 0 1 1 25 0c0 8-10 17-12.5 24z" fill="#EA4335" stroke="#9F241A"/>' +
@@ -434,8 +446,8 @@
     })));
   }
 
-  function createSprites(mainCtx) {
-    const sprites = { pier: null, arrow: null, asphaltPattern: null };
+  function createSprites() {
+    const sprites = { pier: null, arrow: null };
     if (typeof document === 'undefined' || !document.createElement) return sprites;
     try {
       const pierCv = document.createElement('canvas');
@@ -472,20 +484,6 @@
         sprites.arrow = arrCv;
       }
 
-      const tileCv = document.createElement('canvas');
-      tileCv.width = 16;
-      tileCv.height = 16;
-      const tc = tileCv.getContext('2d');
-      if (tc && mainCtx && mainCtx.createPattern) {
-        tc.fillStyle = '#334155';
-        tc.fillRect(0, 0, 16, 16);
-        tc.fillStyle = 'rgba(255, 255, 255, 0.03)';
-        tc.fillRect(2, 3, 2, 2);
-        tc.fillRect(10, 8, 2, 2);
-        tc.fillStyle = 'rgba(2, 6, 23, 0.08)';
-        tc.fillRect(11, 2, 2, 2);
-        sprites.asphaltPattern = mainCtx.createPattern(tileCv, 'repeat');
-      }
     } catch (_) {}
     return sprites;
   }
@@ -624,6 +622,8 @@
     const activeCarPools = new Map();
     let lastCarTickMs = 0;
     let lastCarSelectionMs = -Infinity;
+    let carCanvas;
+    let carContext;
 
     function report(message) {
       if (message === lastReport) return;
@@ -649,7 +649,7 @@
         document.body.appendChild(canvas);
       }
       ctx = canvas.getContext('2d');
-      if (!sprites) sprites = createSprites(ctx);
+      if (!sprites) sprites = createSprites();
       return canvas;
     }
 
@@ -908,6 +908,35 @@
       }
     }
 
+    function drawMaskedGroundCars(projection, vw, vh, dpr, zoom, dtSec, fade, occluders) {
+      if (!activeCarPools.size) return;
+      if (!carCanvas) {
+        carCanvas = document.createElement('canvas');
+        carContext = carCanvas.getContext('2d');
+      }
+      if (!carContext) return;
+      const w = Math.round(vw * dpr), h = Math.round(vh * dpr);
+      if (carCanvas.width !== w) carCanvas.width = w;
+      if (carCanvas.height !== h) carCanvas.height = h;
+      carContext.setTransform(dpr, 0, 0, dpr, 0, 0);
+      carContext.clearRect(0, 0, vw, vh);
+      carContext.save();
+      carContext.globalAlpha = fade;
+      updateAndDrawCarsBeneath(carContext, projection, vw, vh, zoom, dtSec);
+      carContext.globalAlpha = 1;
+      carContext.fillStyle = '#000';
+      carContext.globalCompositeOperation = 'destination-out';
+      for (const [left, right] of occluders) {
+        traceRibbon(carContext, left, right);
+        carContext.fill();
+      }
+      carContext.restore();
+      ctx.save();
+      ctx.globalCompositeOperation = 'destination-over';
+      ctx.drawImage(carCanvas, 0, 0, vw, vh);
+      ctx.restore();
+    }
+
     function sameGroundRoad(a, b) {
       return a === b || (a.oneWay === b.oneWay && a.path.length === b.path.length &&
         a.path.every((p, i) => p.lat === b.path[i].lat && p.lng === b.path[i].lng));
@@ -922,7 +951,10 @@
         const roads = br.fromLive ? liveRoads : packRoads;
         for (const [distance, , , roadId] of br.crossings) {
           const road = roads.get(roadId);
-          if (!road || deckLayerAt(br, distance, ramps.startRampM, ramps.endRampM) < 0.55) continue;
+          // Short isolated links leave no room for a recognizable approach and
+          // exit beneath the deck. Do not loop a car across those fragments.
+          if (!road || road.totalLength < 38 ||
+              deckLayerAt(br, distance, ramps.startRampM, ramps.endRampM) < 0.55) continue;
           const crossing = interpolateLatLngAtDist(br, distance);
           const p = projection.fromLatLngToContainerPixel(new google.maps.LatLng(crossing.lat, crossing.lng));
           const pool = activeCarPools.get(roadId);
@@ -968,20 +1000,49 @@
       for (const id of activeCarPools.keys()) if (!keep.has(id)) activeCarPools.delete(id);
     }
 
-    function drawOneWayArrows(c, centerTop, realHalfW) {
+    function sampleMark(path, cumulative, distance) {
+      let lo = 0, hi = path.length - 1;
+      while (hi - lo > 1) {
+        const mid = (lo + hi) >> 1;
+        if (cumulative[mid] <= distance) lo = mid;
+        else hi = mid;
+      }
+      const length = cumulative[hi] - cumulative[lo];
+      const t = length > 0 ? (distance - cumulative[lo]) / length : 0;
+      return { ...lerpPt(path[lo], path[hi], t), segment: lo, t };
+    }
+
+    function drawRoadDashes(c, path, bridge, markings, width) {
+      c.save();
+      c.strokeStyle = 'rgba(248, 250, 252, 0.88)';
+      c.lineWidth = width;
+      c.lineCap = 'butt';
+      c.beginPath();
+      const dashLength = 5;
+      const offset = bridge.startDist - dashLength;
+      for (const mark of roadMarkOffsets(offset, bridge.totalLength + dashLength, 11, 2)) {
+        if (mark === 0) continue;
+        const distance = mark - dashLength;
+        const a = sampleMark(path, bridge.cum, Math.max(0, distance));
+        const b = sampleMark(path, bridge.cum, Math.min(bridge.totalLength, distance + dashLength));
+        // Leave the merging area and the exposed end of a ramp clear.
+        if (markings[a.segment].coverage < 0.65 || markings[b.segment + 1].coverage < 0.65) continue;
+        c.moveTo(a.x, a.y);
+        for (let i = a.segment + 1; i <= b.segment; i++) c.lineTo(path[i].x, path[i].y);
+        c.lineTo(b.x, b.y);
+      }
+      c.stroke();
+      c.restore();
+    }
+
+    function drawOneWayArrows(c, centerTop, bridge, markings, realHalfW) {
       const size = Math.max(6.5, Math.min(10.5, realHalfW * 1.15));
       const arrowSprite = sprites && sprites.arrow;
-      let distAccum = 28;
-      for (let i = 1; i < centerTop.length; i++) {
-        const a = centerTop[i - 1];
-        const b = centerTop[i];
-        const seg = Math.hypot(b.x - a.x, b.y - a.y);
-        if (seg < 2) continue;
-        distAccum += seg;
-        if (distAccum < 60) continue;
-        distAccum = 0;
-        const mx = (a.x + b.x) * 0.5;
-        const my = (a.y + b.y) * 0.5;
+      for (const distance of roadMarkOffsets(bridge.startDist, bridge.totalLength, 42, 21)) {
+        const p = sampleMark(centerTop, bridge.cum, distance);
+        if (markings[p.segment].coverage < 0.85 || markings[p.segment + 1].coverage < 0.85) continue;
+        const a = centerTop[p.segment], b = centerTop[p.segment + 1];
+        const mx = p.x, my = p.y;
         const angle = Math.atan2(b.y - a.y, b.x - a.x);
         c.save();
         c.translate(mx, my);
@@ -1197,7 +1258,7 @@
       c.globalAlpha = opacity;
     }
 
-    function drawBridge(c, bridge, projection, vw, vh, zoom, tiltDeg, usedLabels, routeState, junctions) {
+    function drawBridge(c, bridge, projection, vw, vh, zoom, tiltDeg, usedLabels, baseTraffic, junctions, occluders) {
       ensurePrepared(bridge);
       const rawPts = [];
       let anyVisible = false;
@@ -1289,7 +1350,7 @@
 
       // The walls descend to the mapped road at the same rate as the deck.
       c.save();
-      c.globalAlpha *= routeState?.baseTraffic ? 0.40 : 0.82;
+      c.globalAlpha *= baseTraffic ? 0.69 : 0.84;
       paintRampRuns(c, profile, ends, '#475569', ribbon(geom.leftTop, geom.leftBot));
       paintRampRuns(c, profile, ends, '#94A3B8', ribbon(geom.rightTop, geom.rightBot));
       c.restore();
@@ -1297,8 +1358,11 @@
       c.save();
       // Google's map-wide traffic is rendered into its basemap. Keep it readable
       // through the deck while the selected route's traffic is drawn in the foreground.
-      c.globalAlpha *= routeState?.baseTraffic ? 0.28 : (activeCarPools.size ? 0.52 : 0.78);
-      paintRampRuns(c, profile, ends, '#334155', ribbon(geom.leftTop, geom.rightTop));
+      c.globalAlpha *= deckOpacity(baseTraffic);
+      paintRampRuns(c, profile, ends, DECK_COLOR, ribbon(geom.leftTop, geom.rightTop));
+      if (occluders) {
+        occluders.push([geom.leftTop, geom.rightTop], [geom.leftTop, geom.leftBot], [geom.rightTop, geom.rightBot]);
+      }
 
       // At a mapped fork the joined surface continues, but internal lane stripes
       // end before the junction to leave one clear merge area.
@@ -1310,42 +1374,29 @@
           bridge.endJoint?.fork ? (total - bridge.cum[i]) / mergeLength : 1),
       }));
       const markingRuns = rampRuns(markings);
-      const edge = (path, color, width, dash = null) => {
+      const edge = (path, color, width) => {
         paintRampRuns(c, markings, markingRuns, color, (start, end, paint) =>
-          strokePath(c, path.slice(start, end + 1), paint, width, dash, 'butt'));
+          strokePath(c, path.slice(start, end + 1), paint, width, null, 'butt'));
       };
-      // 5. Crisp uniform curbs + green edge strips + lane dividers
-      const curbW = Math.max(1.0, Math.min(2.6, realHalfW * 0.11));
-      const greenW = Math.max(0.95, Math.min(2.4, realHalfW * 0.10));
-      const gLeft = geom.leftTop.map((p, i) => lerpPt(p, geom.rightTop[i], 0.11));
-      const gRight = geom.leftTop.map((p, i) => lerpPt(p, geom.rightTop[i], 0.89));
-
-      edge(geom.leftTop, '#CBD5E1', curbW, null);
-      edge(geom.rightTop, '#E2E8F0', curbW, null);
-      const laneEdgeColor = routeState?.baseTraffic ? '#CBD5E1' : '#4ADE80';
-      edge(gLeft, laneEdgeColor, greenW, null);
-      edge(gRight, laneEdgeColor, greenW, null);
-
-      const dashLen = Math.max(5, Math.min(18, realHalfW * 0.65));
-      const dashGap = Math.max(5, Math.min(16, realHalfW * 0.55));
+      const curbW = Math.max(1.0, Math.min(2.2, realHalfW * 0.10));
       const dashW = Math.max(0.95, Math.min(2.2, realHalfW * 0.08));
+      edge(geom.leftTop, '#A8B4C3', curbW);
+      edge(geom.rightTop, '#A8B4C3', curbW);
 
+      // Road markings have a fixed phase in metres along the original way.
+      // Rotating or tilting the camera only reprojects those positions.
       if (isOneWay) {
         if (bridge.lanes >= 2 && realHalfW >= 6.5) {
-          edge(geom.centerTop, 'rgba(248, 250, 252, 0.88)', dashW, [dashLen, dashGap]);
+          drawRoadDashes(c, geom.centerTop, bridge, markings, dashW);
         }
-        const full = markingRuns.find(([start, end]) => markings[start].coverage === 1 && markings[end].coverage === 1);
-        if (full) drawOneWayArrows(c, geom.centerTop.slice(full[0], full[1] + 1), realHalfW);
+        drawOneWayArrows(c, geom.centerTop, bridge, markings, realHalfW);
+      } else if (realHalfW >= 7.5) {
+        for (const lane of [0.28, 0.72]) {
+          const line = geom.leftTop.map((p, i) => lerpPt(p, geom.rightTop[i], lane));
+          drawRoadDashes(c, line, bridge, markings, dashW);
+        }
       } else {
-        const laneL = geom.leftTop.map((p, i) => lerpPt(p, geom.rightTop[i], 0.28));
-        const laneR = geom.leftTop.map((p, i) => lerpPt(p, geom.rightTop[i], 0.72));
-        edge(geom.centerTop, laneEdgeColor, Math.max(1.1, greenW * 0.92), null);
-        if (realHalfW >= 7.5) {
-          edge(laneL, 'rgba(248, 250, 252, 0.88)', dashW, [dashLen, dashGap]);
-          edge(laneR, 'rgba(248, 250, 252, 0.88)', dashW, [dashLen, dashGap]);
-        } else {
-          edge(geom.centerTop, 'rgba(248, 250, 252, 0.88)', dashW, [dashLen, dashGap]);
-        }
+        drawRoadDashes(c, geom.centerTop, bridge, markings, dashW);
       }
       c.restore();
 
@@ -1366,10 +1417,10 @@
       return geom.centerTop[Math.floor(geom.centerTop.length / 2)];
     }
 
-    function drawDeckJunctions(c, junctions, layer, baseTraffic) {
+    function drawDeckJunctions(c, junctions, layer, baseTraffic, occluders) {
       c.save();
-      c.globalAlpha *= baseTraffic ? 0.28 : 0.78;
-      c.fillStyle = (sprites && sprites.asphaltPattern) ? sprites.asphaltPattern : '#2F3B4C';
+      c.globalAlpha *= deckOpacity(baseTraffic);
+      c.fillStyle = DECK_COLOR;
       for (const [node, joint] of junctions) {
         if (joint.layer !== layer) continue;
         junctions.delete(node);
@@ -1377,6 +1428,7 @@
         const { center, edges } = joint;
         const angle = p => Math.atan2(p.y - center.y, p.x - center.x);
         edges.sort((a, b) => angle(a) - angle(b));
+        if (occluders) occluders.push([edges, []]);
         c.beginPath();
         c.moveTo(edges[0].x, edges[0].y);
         for (const point of edges.slice(1)) c.lineTo(point.x, point.y);
@@ -1462,6 +1514,13 @@
     }
 
     let scheduled = false;
+    let rendering = false;
+    function renderFrame() {
+      if (rendering) return;
+      rendering = true;
+      try { render(); } finally { rendering = false; }
+    }
+
     function render() {
       scheduled = false;
       rafId = null;
@@ -1549,14 +1608,14 @@
       const fadeAlpha = zoom < 14.6 ? Math.max(0.15, (zoom - MIN_3D_ZOOM) / 0.4) : 1.0;
       ctx.save();
       ctx.globalAlpha = fadeAlpha;
-      updateAndDrawCarsBeneath(ctx, projection, vw, vh, zoom, dtSec);
+      const occluders = activeCarPools.size ? [] : null;
       const junctions = new Map();
       let rendered = 0;
       const byWay = new Map();
       for (let i = 0; i < visible.length; i++) {
-        const pt = drawBridge(ctx, visible[i], projection, vw, vh, zoom, tiltDeg, usedLabels, routeState, junctions);
+        const pt = drawBridge(ctx, visible[i], projection, vw, vh, zoom, tiltDeg, usedLabels, routeState?.baseTraffic, junctions, occluders);
         if (i === visible.length - 1 || visible[i + 1].layer !== visible[i].layer) {
-          drawDeckJunctions(ctx, junctions, visible[i].layer, routeState?.baseTraffic);
+          drawDeckJunctions(ctx, junctions, visible[i].layer, routeState?.baseTraffic, occluders);
         }
         if (pt) {
           rendered++;
@@ -1565,6 +1624,8 @@
         }
       }
       ctx.restore();
+
+      if (occluders) drawMaskedGroundCars(projection, vw, vh, dpr, zoom, dtSec, fadeAlpha, occluders);
 
       const showRoute = rendered > 0 && routeState?.route?.length >= 2;
       if (showRoute) drawForegroundRoute(ctx, projection, byWay, zoom, tiltDeg, routeState, cull);
@@ -1592,12 +1653,18 @@
     function scheduleRender() {
       if (scheduled) return;
       scheduled = true;
-      rafId = requestAnimationFrame(render);
+      rafId = requestAnimationFrame(renderFrame);
     }
 
     const overlay = new google.maps.OverlayView();
     overlay.onAdd = function () { ensureCanvas(); };
-    overlay.draw = scheduleRender;
+    overlay.draw = function () {
+      // OverlayView supplies the projection for the map frame it just drew.
+      // Draw in that callback instead of letting markings lag by another frame.
+      if (rendering) return;
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      renderFrame();
+    };
     overlay.onRemove = function () {
       activeCarPools.clear();
       setMapRiderVisible(true);
@@ -1606,6 +1673,7 @@
       restorePins();
       if (canvas && canvas.parentNode) canvas.parentNode.removeChild(canvas);
       canvas = null; ctx = null; sprites = null;
+      carCanvas = null; carContext = null;
     };
     overlay.setMap(map);
 
@@ -1710,6 +1778,7 @@
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       MIN_3D_ZOOM,
+      roadMarkOffsets,
       buildDeckTopology,
       packWays,
       decodeGroundRoads,

@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const { buildDeckTopology, packWays, deckLayerAt, computeDeckLiftPx, buildDeckGeometry,
-  installFlyoverViaduct, decodeGroundRoads, deckGroundEdges, groundCrossingFraction } =
+  installFlyoverViaduct, decodeGroundRoads, deckGroundEdges, groundCrossingFraction, roadMarkOffsets } =
   require('../app/src/main/assets/flyover_viaduct.js');
 
 const way = (id, nd, pts, layer = 1) => ({ id, nd, pts, layer });
@@ -18,6 +18,9 @@ const trunk = way(100, [1, 2, 3], [a, b, c]);
 const side = way(101, [2, 4], [point(0, 0.00011), d], 2);
 const crossing = way(102, [5, 6], [b, point(0.0001, 0)]);
 const legacy = { v: 3, decks: [{ p: [0, 0, 0, 1] }] };
+assert.deepEqual(roadMarkOffsets(0, 39, 11, 2), [2, 13, 24, 35]);
+assert.deepEqual(roadMarkOffsets(17, 22, 11, 2).map(d => d + 17), [24, 35],
+  'splitting a bridge way preserves the along-road phase of its markings');
 assert.deepEqual(packWays(legacy), []);
 assert.deepEqual(buildDeckTopology([way(103, [1, 2, 3], [a, null, c])]), []);
 
@@ -90,16 +93,16 @@ function node(tag) {
 let zoom = 19;
 let tilt = 48;
 let heading = 0;
-const alphaStack = [];
-const ctx = new Proxy({ globalAlpha: 1 }, {
+const canvasStack = [];
+const ctx = new Proxy({ globalAlpha: 1, globalCompositeOperation: 'source-over' }, {
   get(target, prop) {
-    if (prop === 'save') return () => alphaStack.push(target.globalAlpha);
-    if (prop === 'restore') return () => { target.globalAlpha = alphaStack.pop(); };
-    if (prop === 'fill') return () => { painted++; paints.push(['fill', target.fillStyle, target.globalAlpha]); };
+    if (prop === 'save') return () => canvasStack.push({ globalAlpha: target.globalAlpha, globalCompositeOperation: target.globalCompositeOperation });
+    if (prop === 'restore') return () => Object.assign(target, canvasStack.pop());
+    if (prop === 'fill') return () => { painted++; paints.push(['fill', target.fillStyle, target.globalAlpha, target.globalCompositeOperation]); };
     if (prop === 'stroke') return () => paints.push(['stroke', target.strokeStyle]);
     if (prop === 'translate') return (x, y) => paints.push(['translate', x, y]);
     if (prop === 'rotate') return angle => paints.push(['rotate', angle]);
-    if (prop === 'drawImage') return (image, x, y) => paints.push(['image', image.src, x, y]);
+    if (prop === 'drawImage') return (image, x, y) => paints.push(['image', image.src, x, y, target.globalCompositeOperation]);
     if (prop === 'createLinearGradient') return () => ({ addColorStop: (offset, color) => colorStops.push([offset, color]) });
     return target[prop] ?? (() => {});
   },
@@ -112,14 +115,23 @@ global.document = {
 };
 global.innerWidth = 400;
 global.innerHeight = 400;
-global.requestAnimationFrame = callback => frames.push(callback);
-global.cancelAnimationFrame = () => {};
+let frameId = 0;
+global.requestAnimationFrame = callback => {
+  callback.frameId = ++frameId;
+  frames.push(callback);
+  return frameId;
+};
+global.cancelAnimationFrame = id => {
+  const index = frames.findIndex(frame => frame.frameId === id);
+  if (index >= 0) frames.splice(index, 1);
+};
 global.Image = class { complete = true; naturalWidth = 58; };
-let pinClick;
+let pinClick, mapOverlay;
 global.google = { maps: {
   event: { trigger: (marker, type) => { pinClick = [marker, type]; } },
   LatLng: class { constructor(lat, lng) { Object.assign(this, { lat, lng }); } },
   OverlayView: class {
+    constructor() { mapOverlay = this; }
     setMap(map) { if (map) this.onAdd(); else this.onRemove(); }
     getProjection() {
       return {
@@ -161,6 +173,13 @@ for (const [z, pitch, rotation, active] of [[13, 48, 0.2, false], [14.25, 48, 0,
   assert.equal(painted > 0, active);
 }
 assert.deepEqual(zoomEvents, [true, false, true], 'zoom listeners fire once per transition');
+painted = 0;
+paints.length = 0;
+listeners.heading_changed();
+mapOverlay.draw();
+assert.ok(painted > 0 && frames.length === 0, 'map rotation paints immediately from the overlay camera frame');
+assert.ok(!paints.some(([type, color]) => type === 'stroke' && color === '#4ADE80'),
+  'baked-in green edge markings do not imitate traffic');
 assert.ok(colorStops.some(([offset, color]) => offset === 0 && color === 'transparent'),
   'on-ramp starts transparent at the mapped road');
 assert.ok(colorStops.some(([offset, color]) => offset === 1 && color === 'transparent'),
@@ -189,7 +208,7 @@ assert.equal(nativeRoute, false);
 assert.equal(nativeRider, false);
 assert.equal(nativePin, false);
 const traffic = paints.findIndex(([type, color]) => type === 'stroke' && color === '#EF4444');
-const baseDeck = paints.findIndex(([type, color, opacity]) => type === 'fill' && color === '#334155' && opacity === 0.28);
+const baseDeck = paints.findIndex(([type, color, opacity]) => type === 'fill' && color === '#334155' && opacity === 0.69);
 const rider = paints.findIndex(([type, url]) => type === 'image' && url === 'rider.svg');
 assert.ok(baseDeck >= 0 && traffic > baseDeck && rider > traffic,
   'base traffic is visible through the deck and route traffic and rider paint above it even without a bridge match');
@@ -221,7 +240,10 @@ function trafficFrame() {
   const index = paints.findIndex(([type]) => type === 'translate');
   if (index < 0) return null;
   assert.equal(paints.filter(([type]) => type === 'translate').length, 1, 'one-way traffic never runs backwards');
-  assert.ok(index < paints.findIndex(([type]) => type === 'fill'), 'cars are below the deck');
+  assert.ok(paints.some(([type, , , blend]) => type === 'fill' && blend === 'destination-out'),
+    'bridge surfaces mask simulated cars before compositing');
+  assert.ok(paints.some(([type, , , , blend]) => type === 'image' && blend === 'destination-over'),
+    'only the unoccluded part of the car layer is composited behind the deck');
   return { x: paints[index][1], y: paints[index][2], angle: paints[index + 1][1] };
 }
 
@@ -271,6 +293,9 @@ for (let frame = 0; frame < 310; frame++) {
 }
 assert.ok(sawTurn, 'the car takes the mapped bend');
 assert.ok(sawGap, 'vehicles leave the road segment before the next car enters');
+const shortLink = [501, 1, [-0.00012, 0.0005, 0.00012, 0.0005]];
+overlay.setBridges([flyover], [shortLink]);
+assert.equal(trafficFrame(), null, 'short crossing fragments cannot loop cars through the bridge');
 overlay.setBridges([flyover], []);
 assert.equal(trafficFrame(), null, 'nothing animates when a crossing lacks verified road geometry');
 overlay.setEnabled(false);
