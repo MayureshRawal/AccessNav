@@ -304,16 +304,11 @@
 
   const MIN_3D_ZOOM = 14.2;
 
-  function computeDeckLiftPx(isOneWay, layer, zoom, tiltDeg) {
-    // Low/zero tilt keeps the deck snapped dead-center right on the road line.
-    // Steep 3D tilt raises it moderately in metres-equivalent pixels so it stays
-    // aligned with the road strip across zooms and never drifts sideways off diagonal roads.
-    const tiltRatio = Math.max(0, Math.min(1, tiltDeg / 45));
-    const tiltBoost = 0.12 + 0.88 * tiltRatio;
-    const basePx = isOneWay ? 12 : 14;
-    const zoomScale = zoom >= 19 ? 1.25 : (zoom >= 18 ? 1.12 : (zoom >= 17 ? 1.0 : (zoom >= 16 ? 0.85 : 0.70)));
-    const layerBonus = layer >= 2 ? 10 * tiltBoost * zoomScale : 0;
-    return Math.max(2, Math.min(34, basePx * tiltBoost * zoomScale + layerBonus));
+  function computeDeckLiftPx(isOneWay, layer, zoom, tiltDeg, latDeg) {
+    // Shared physical height for both directions; continuous zoom projection.
+    const heightM = 6 * Math.max(1, layer || 1);
+    const tilt = Math.max(0, Math.min(90, tiltDeg)) * Math.PI / 180;
+    return metresToPixels(heightM, latDeg || 0, zoom) * Math.sin(tilt);
   }
 
   function computeDeckHalfWidthPx(bridge, midLat, zoom) {
@@ -324,8 +319,7 @@
       ? (lanes === 1 ? 3.5 : (lanes >= 3 ? 6.0 : 4.8))
       : (lanes >= 4 ? 9.2 : 7.4);
     const px = metresToPixels(halfM, midLat, zoom);
-    const minPx = isOneWay ? 3.2 : 5.0;
-    return Math.max(minPx, Math.min(48, px));
+    return px;
   }
 
   function createSprites(mainCtx) {
@@ -461,9 +455,7 @@
     function ensurePrepared(br) {
       if (br.path && br.cum) return br;
       const rawShape = br.shape || classifyShape(br.rawPts);
-      const prepped = br.skipStitch
-        ? (rawShape === 'straight' ? br.rawPts : smoothLatLng(br.rawPts, rawShape === 'roundabout' ? 1 : 2))
-        : (rawShape === 'straight' ? simplifyPath(br.rawPts, 2.5) : smoothLatLng(br.rawPts, rawShape === 'roundabout' ? 1 : 2));
+      const prepped = br.rawPts; // Preserve surveyed road geometry and junctions.
       const stepM = rawShape === 'straight' ? 16 : 10;
       const path = densifyLatLng(prepped, stepM);
       const cum = computeCumDist(path);
@@ -975,7 +967,7 @@
       const midLat = bridge.path[Math.floor(bridge.path.length / 2)].lat;
       const isOneWay = !!bridge.oneWay;
       const realHalfW = computeDeckHalfWidthPx(bridge, midLat, zoom);
-      const liftPx = computeDeckLiftPx(isOneWay, bridge.layer, zoom, tiltDeg);
+      const liftPx = computeDeckLiftPx(isOneWay, bridge.layer, zoom, tiltDeg, midLat);
       const deckThickPx = Math.max(2.6, Math.min(5.5, liftPx * 0.22));
       const shadowDx = realHalfW * 0.42;
       const shadowDy = Math.max(3, liftPx * 0.34);
@@ -1150,7 +1142,7 @@
         if (!proj || proj.dist > maxDistM || proj.align < 0.68) continue;
         const ramps = getRampLengths(bridge);
         const h = rampFactor(proj.distAlong, bridge.totalLength, ramps.startRampM, bridge.connectedStart, bridge.connectedEnd, ramps.endRampM);
-        const lift = computeDeckLiftPx(!!bridge.oneWay, bridge.layer, zoom, tiltDeg) * h;
+        const lift = computeDeckLiftPx(!!bridge.oneWay, bridge.layer, zoom, tiltDeg, rider.lat) * h;
         if (lift > bestLift) bestLift = lift;
       }
       return bestLift;
