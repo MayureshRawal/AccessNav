@@ -2379,6 +2379,18 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
 
         @JavascriptInterface
+        fun onFlyoverAutoOff(zoom: Double) {
+            host.runOnUiThread {
+                if (!flyover3dOn) return@runOnUiThread
+                flyover3dOn = false
+                setFlyoverLoader(false)
+                updateControlPills()
+                AppLog.d("Flyover3D", "auto-off: zoomed out (z=${String.format(Locale.US, "%.1f", zoom)} < 14.2)")
+                host.toast("3D flyovers turned off (zoomed out)")
+            }
+        }
+
+        @JavascriptInterface
         fun onCameraHeading(deg: Float) {
             val normalized = normalizeHeadingDeg(deg)
             host.runOnUiThread {
