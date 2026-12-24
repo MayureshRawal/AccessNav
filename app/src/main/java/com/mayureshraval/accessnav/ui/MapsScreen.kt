@@ -269,10 +269,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var sheetExpanded = false
     private var satelliteOn = false
     private var flyover3dOn = false
+    private var flyoverZoomAvailable: Boolean? = null
+    private val flyover3dVisible get() = flyover3dOn && flyoverZoomAvailable != false
     private var flyover3dLoading = false
     private var flyoverRequestInFlight = false
     private val flyoverRetryAt = mutableMapOf<String, Long>()
-    private val flyoverTileCache = LinkedHashMap<String, List<RoadLevelOverlay.BridgeDeck>>()
+    private val flyoverTileCache = LinkedHashMap<String, RoadLevelOverlay.Result>()
+    private var flyoverRoadTile: String? = null
     private var bundledPackLoading = false
     private var bundledPackPushedToJs = false
     private var layerPopupOpen = false
@@ -2368,6 +2371,19 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
 
         @JavascriptInterface
+        fun onFlyoverZoomAvailability(available: Boolean) {
+            host.runOnUiThread {
+                val previous = flyoverZoomAvailable
+                if (previous == available) return@runOnUiThread
+                flyoverZoomAvailable = available
+                updateControlPills()
+                if (flyover3dOn && previous != null) {
+                    host.toast(if (available) "3D flyovers back on" else "3D flyovers paused. Zoom in to resume.")
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun onFlyoverViewport(lat: Double, lng: Double, zoom: Double) {
             host.runOnUiThread {
                 handleFlyoverViewport(lat, lng, zoom)
@@ -2827,19 +2843,29 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             return
         }
         jsEval("window.setFlyover3dEnabled(true); window.requestFlyoverViewport();")
+        if (flyoverZoomAvailable == false) host.toast("Zoom in to show 3D flyovers.")
         loadBundledFlyoverPackAsync()
     }
 
     private fun pushLiveFlyovers() {
         val decks = JSONArray()
-        for (deck in flyoverTileCache.values.flatten().distinctBy { it.wayId }) {
+        for (deck in flyoverTileCache.values.flatMap { it.bridges }.distinctBy { it.wayId }) {
             val points = JSONArray()
             for (p in deck.points) points.put(JSONObject().put("lat", p.lat).put("lng", p.lng))
             decks.put(JSONObject().put("id", deck.wayId).put("nd", JSONArray(deck.nodes))
                 .put("pts", points).put("layer", deck.layer).put("name", deck.name)
                 .put("oneWay", deck.oneWay).put("lanes", deck.lanes))
         }
-        jsEval("window.setNearbyFlyovers($decks);")
+        val roads = JSONArray()
+        var pointBudget = 8_000
+        for (road in flyoverRoadTile?.let { flyoverTileCache[it]?.groundRoads }.orEmpty()) {
+            if (road.points.size > pointBudget) continue
+            pointBudget -= road.points.size
+            val flat = JSONArray()
+            for (point in road.points) flat.put(point.lat).put(point.lng)
+            roads.put(JSONArray().put(road.id).put(if (road.oneWay) 1 else 0).put(flat))
+        }
+        jsEval("window.setNearbyFlyovers($decks,$roads);")
     }
 
     private fun handleFlyoverViewport(lat: Double, lng: Double, zoom: Double) {
@@ -2851,7 +2877,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val row = kotlin.math.floor(lat / tile).toInt()
         val column = kotlin.math.floor(lng / tile).toInt()
         val key = "$row:$column"
-        if (key in flyoverTileCache || (flyoverRetryAt[key] ?: 0L) > SystemClock.elapsedRealtime()) return
+        if (key in flyoverTileCache) {
+            if (flyoverRoadTile != key) {
+                flyoverRoadTile = key
+                pushLiveFlyovers()
+            }
+            return
+        }
+        if ((flyoverRetryAt[key] ?: 0L) > SystemClock.elapsedRealtime()) return
         val south = (row * tile - tile).coerceAtLeast(-90.0)
         val west = (column * tile - tile).coerceAtLeast(-180.0)
         val north = ((row + 2) * tile).coerceAtMost(90.0)
@@ -2863,7 +2896,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 flyoverRequestInFlight = false
                 flyoverRetryAt.entries.removeAll { it.value <= SystemClock.elapsedRealtime() }
                 if (result.status.startsWith("ok ")) {
-                    flyoverTileCache[key] = result.bridges
+                    flyoverTileCache[key] = result
+                    flyoverRoadTile = key
                     if (flyoverTileCache.size > 24) flyoverTileCache.remove(flyoverTileCache.keys.first())
                     if (mapReady) pushLiveFlyovers()
                 } else {
@@ -4062,12 +4096,17 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             ui.floatingPanel(withAlpha(Palette.SHEET, 0xF2), 22, Palette.BORDER)
         }
         satelliteCircleBtn.setActive(satelliteOn || layerPopupOpen)
-        flyover3dBtn.background = if (flyover3dOn) {
+        flyover3dBtn.background = if (flyover3dVisible) {
             ui.rounded(0xEE065F46.toInt(), 20, 0xFF4ADE80.toInt())
         } else {
             ui.floatingPanel(withAlpha(Palette.SHEET, 0xF2), 20, Palette.BORDER)
         }
-        flyover3dBtn.setTextColor(if (flyover3dOn) 0xFFDCFCE7.toInt() else Palette.TEXT)
+        flyover3dBtn.setTextColor(if (flyover3dVisible) 0xFFDCFCE7.toInt() else Palette.TEXT)
+        flyover3dBtn.contentDescription = when {
+            flyover3dVisible -> "3D flyovers on"
+            flyover3dOn -> "3D flyovers paused. Zoom in to resume."
+            else -> "3D flyovers off"
+        }
         locateMeBtn.setActive(followScooter && hasLocationPermission())
         compassBtn.setHeading(mapHeadingDeg, northUpLocked)
 
@@ -8351,6 +8390,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     if (typeof installFlyoverViaduct === 'function') {
                       try {
                         flyoverDeck = installFlyoverViaduct(map);
+                        if (flyoverDeck) flyoverDeck.setZoomListener(available => {
+                          AccessBridge.onFlyoverZoomAvailability(available);
+                          if (available) window.requestFlyoverViewport();
+                          if (lastRoute && flyoverDeck.isEnabled()) {
+                            drawRouteLines(lastRoute, lastSpans, lastAlts, lastActiveLabel);
+                          }
+                        });
                         if (flyoverDeck) flyoverDeck.setRouteVisibility(active => {
                           foregroundRoute = active;
                           syncNativeRoute();
@@ -8681,7 +8727,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     const path = points.slice(start, end + 2);
                     if (path.length < 2) return;
                     const bridge = sp.k === 'bridge';
-                    if (bridge && flyoverDeck && flyoverDeck.isEnabled && flyoverDeck.isEnabled()) return;
+                    if (bridge && flyoverDeck?.isActive()) return;
                     const casing = bridge ? '#134E4A' : '#CBD5E1';
                     const core = bridge ? '#5EEAD4' : '#E2E8F0';
                     const z = bridge ? 16 : 14;
@@ -8712,9 +8758,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   return Promise.resolve(0);
                 };
 
-                window.setNearbyFlyovers = function(decks) {
+                window.setNearbyFlyovers = function(decks, roads) {
                   if (flyoverDeck && typeof flyoverDeck.setBridges === 'function') {
-                    flyoverDeck.setBridges(Array.isArray(decks) ? decks : []);
+                    flyoverDeck.setBridges(Array.isArray(decks) ? decks : [], roads);
                   }
                 };
 
@@ -8728,7 +8774,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 };
 
                 window.requestFlyoverViewport = function() {
-                  if (!map || !flyoverDeck || !flyoverDeck.isEnabled()) return;
+                  if (!map || !flyoverDeck || !flyoverDeck.isActive()) return;
                   const center = map.getCenter();
                   if (center && AccessBridge && AccessBridge.onFlyoverViewport) {
                     AccessBridge.onFlyoverViewport(center.lat(), center.lng(), map.getZoom() || 0);

@@ -4,7 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
-const { buildDeckTopology, packWays, deckLayerAt, computeDeckLiftPx, buildDeckGeometry, installFlyoverViaduct } =
+const { buildDeckTopology, packWays, deckLayerAt, computeDeckLiftPx, buildDeckGeometry,
+  installFlyoverViaduct, decodeGroundRoads, deckGroundEdges, groundCrossingFraction } =
   require('../app/src/main/assets/flyover_viaduct.js');
 
 const way = (id, nd, pts, layer = 1) => ({ id, nd, pts, layer });
@@ -26,6 +27,11 @@ const [before, after, ramp, unrelated] = buildDeckTopology(
 assert.deepEqual(before.pts, [a, b]);
 assert.deepEqual(after.pts, [b, c]);
 assert.deepEqual(ramp.pts, [b, d]);
+assert.equal(ramp.startJoint.fork, true, 'shared three-way joins get a clear lane merge');
+const footprint = deckGroundEdges([a, b], 4);
+assert.ok(Math.abs(Math.abs(footprint[0][0].lat - footprint[0][1].lat) * 111320 - 8) < 0.001);
+assert.equal(groundCrossingFraction(a, b, point(-0.0001, 0.00005), point(0.0001, 0.00005)), 0.5);
+assert.equal(groundCrossingFraction(a, b, point(-0.00001, -0.0001), point(0.00001, 0.0002)), null, 'near-parallel roads are not treated as crossings');
 assert.equal(unrelated.startJoint, undefined, 'coincident coordinates alone do not join roads');
 for (const [part, at, key] of [[before, 10, 'endJoint'], [after, 0, 'startJoint'], [ramp, 0, 'startJoint']]) {
   assert.equal(part[key].node, 2);
@@ -42,9 +48,14 @@ for (const zoom of [14.2, 16.5, 20]) {
   }
 }
 
-const file = path.join(__dirname, '../data/flyovers/mumbai_thane_150km_v4.json.gz');
+const file = path.join(__dirname, '../data/flyovers/mumbai_thane_150km_v5.json.gz');
 const pack = JSON.parse(zlib.gunzipSync(fs.readFileSync(file)));
 const ways = packWays(pack);
+const roads = decodeGroundRoads(pack.roads);
+assert.ok(roads.size > 100, 'the offline pack contains real ground road paths');
+for (const deck of pack.decks) {
+  for (const crossing of deck.x || []) assert.ok(roads.has(crossing[3]), 'every crossing references a mapped road');
+}
 assert.equal(ways.length, pack.count);
 const parts = buildDeckTopology(ways);
 assert.equal(new Set(parts.map(part => part.wayId)).size, pack.count);
@@ -86,6 +97,7 @@ const ctx = new Proxy({ globalAlpha: 1 }, {
     if (prop === 'restore') return () => { target.globalAlpha = alphaStack.pop(); };
     if (prop === 'fill') return () => { painted++; paints.push(['fill', target.fillStyle, target.globalAlpha]); };
     if (prop === 'stroke') return () => paints.push(['stroke', target.strokeStyle]);
+    if (prop === 'translate') return (x, y) => paints.push(['translate', x, y]);
     if (prop === 'drawImage') return (image, x, y) => paints.push(['image', image.src, x, y]);
     if (prop === 'createLinearGradient') return () => ({ addColorStop: (offset, color) => colorStops.push([offset, color]) });
     return target[prop] ?? (() => {});
@@ -129,6 +141,8 @@ const map = {
 };
 const overlay = installFlyoverViaduct(map);
 painted = 0;
+const zoomEvents = [];
+overlay.setZoomListener(available => zoomEvents.push(available));
 overlay.setEnabled(true);
 overlay.setPack(legacy);
 frames.shift()();
@@ -136,13 +150,16 @@ assert.equal(painted, 0, 'legacy packs cannot render decks');
 overlay.setBridges([trunk, side]);
 frames.shift()();
 assert.ok(painted > 0, 'verified live ways render without waiting for a regional pack');
-for ([zoom, tilt, heading] of [[13, 48, 0.2], [17.5, 60, 1], [20, 20, 2]]) {
+for (const [z, pitch, rotation, active] of [[13, 48, 0.2, false], [14.25, 48, 0, false], [17.5, 60, 1, true], [20, 20, 2, true]]) {
+  [zoom, tilt, heading] = [z, pitch, rotation];
   painted = 0;
   listeners.zoom_changed();
   frames.shift()();
   assert.equal(overlay.isEnabled(), true);
-  assert.equal(painted > 0, zoom >= 14.2);
+  assert.equal(overlay.isActive(), active);
+  assert.equal(painted > 0, active);
 }
+assert.deepEqual(zoomEvents, [true, false, true], 'zoom listeners fire once per transition');
 assert.ok(colorStops.some(([offset, color]) => offset === 0 && color === 'transparent'),
   'on-ramp starts transparent at the mapped road');
 assert.ok(colorStops.some(([offset, color]) => offset === 1 && color === 'transparent'),
@@ -186,6 +203,31 @@ assert.equal(nativeRoute, true);
 assert.equal(nativeRider, true);
 assert.equal(nativePin, true);
 assert.equal(foregroundPin.removed, true);
+[zoom, tilt, heading] = [18, 48, 0];
+let navigating = true;
+const ground = [500, 1, [-0.0006, 0.0002, -0.0003, 0.0005, 0.0003, 0.0005, 0.0006, 0.0008]];
+const flyover = way(200, [20, 21], [a, point(0, 0.001)]);
+overlay.setBridges([flyover], [ground]);
+overlay.setRiderProvider(() => ({ lat: 0, lng: 0.0005 }));
+overlay.setRouteProvider(() => ({ navMode: navigating }));
+overlay.setEnabled(true);
+paints.length = 0;
+frames.shift()();
+const car = paints.filter(([type]) => type === 'translate');
+assert.equal(car.length, 1, 'only one allowed direction animates on the mapped one-way road');
+assert.ok(Math.abs(car[0][1] - 225) < 0.001, 'the car follows the curved ground road through the flyover');
+assert.ok(paints.findIndex(([type]) => type === 'translate') < paints.findIndex(([type]) => type === 'fill'));
+navigating = false;
+paints.length = 0;
+frames.shift()();
+assert.equal(paints.some(([type]) => type === 'translate'), false, 'browse mode stops simulated traffic');
+overlay.setEnabled(false);
+zoom = 13;
+frames.shift()();
+zoom = 19;
+listeners.zoom_changed();
+frames.shift()();
+assert.equal(overlay.isActive(), false, 'restoring zoom never overrides a manual off setting');
 overlay.destroy();
 
 console.log('Flyover topology, camera, and regional pack checks passed.');

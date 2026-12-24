@@ -76,4 +76,26 @@ class FlyoverApproachTest {
         way.getJSONArray("geometry").put(0, org.json.JSONObject.NULL)
         assertNull(RoadLevelOverlay.parseBridgeWay(way))
     }
+
+    @Test fun groundTrafficUsesMappedWayDirectionAndRejectsOtherLevels() {
+        val way = org.json.JSONObject("""
+            {
+              "id": 98,
+              "tags": {"highway": "secondary", "oneway": "-1"},
+              "geometry": [{"lat": 19.0, "lon": 73.0}, {"lat": 19.005, "lon": 73.01}]
+            }
+        """.trimIndent())
+        val tags = way.getJSONObject("tags")
+        val ground = requireNotNull(RoadLevelOverlay.parseGroundRoad(way))
+        assertTrue(ground.oneWay)
+        assertEquals(19.005, ground.points.first().lat, 0.0)
+        tags.put("tunnel", "yes")
+        assertNull(RoadLevelOverlay.parseGroundRoad(way))
+        tags.remove("tunnel")
+        tags.put("layer", "1")
+        assertNull(RoadLevelOverlay.parseGroundRoad(way))
+        tags.remove("layer")
+        tags.put("motor_vehicle", "private")
+        assertNull(RoadLevelOverlay.parseGroundRoad(way))
+    }
 }

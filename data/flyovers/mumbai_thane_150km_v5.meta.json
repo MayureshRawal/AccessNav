@@ -1,0 +1,14 @@
+{
+  "version": 5,
+  "region": "Mumbai + Thane + MMR (150 km)",
+  "center": [
+    19.076,
+    72.8777
+  ],
+  "radiusKm": 150.0,
+  "count": 7653,
+  "rawBytes": 1868768,
+  "gzBytes": 614942,
+  "sha256": "08ee53ad754d5f2d3388b435b650a02bc880b04949f746df73a1854e7982309f",
+  "fileName": "mumbai_thane_150km_v5.json.gz"
+}

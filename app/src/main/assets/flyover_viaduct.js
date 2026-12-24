@@ -239,7 +239,7 @@
         const part = {
           ...way, id: way.id + ':' + start, wayId: way.id, pts,
           crossings: (way.x || []).filter(x => x[0] >= startDist && x[0] < endDist)
-            .map(([distance, bearing, width]) => [distance - startDist, bearing, width]),
+            .map(([distance, bearing, width, road]) => [distance - startDist, bearing, width, road]),
         };
         for (const [node, side] of [[way.nd[start], 'start'], [way.nd[end], 'end']]) {
           if (!joints.has(node)) joints.set(node, []);
@@ -254,7 +254,7 @@
     for (const [node, ends] of joints) {
       if (ends.length < 2) continue;
       const layers = ends.map(end => end.part.layer);
-      const joint = { node, layer: Math.min(...layers), topLayer: Math.max(...layers) };
+      const joint = { node, layer: Math.min(...layers), topLayer: Math.max(...layers), fork: ends.length > 2 };
       for (const { part, side } of ends) part[side + 'Joint'] = joint;
     }
     return parts;
@@ -267,13 +267,43 @@
   }
 
   function packWays(pack) {
-    if (!pack || pack.v !== 4 || pack.source !== 'osm-bridge-ways' || !Array.isArray(pack.decks)) return [];
+    if (!pack || (pack.v !== 4 && pack.v !== 5) || pack.source !== 'osm-bridge-ways' || !Array.isArray(pack.decks)) return [];
     return pack.decks.flatMap(d => {
       if (!d || !Array.isArray(d.p) || d.p.length % 2 !== 0) return [];
       const pts = [];
       for (let i = 0; i < d.p.length; i += 2) pts.push({ lat: d.p[i], lng: d.p[i + 1] });
       return [{ id: d.id, nd: d.nd, pts, layer: d.y, lanes: d.l, oneWay: d.o === 1, name: d.n, x: d.x }];
     });
+  }
+
+  function decodeGroundRoads(entries) {
+    const roads = new Map();
+    for (const entry of Array.isArray(entries) ? entries : []) {
+      if (!Array.isArray(entry)) continue;
+      const [id, oneWay, flat] = entry;
+      if (!Number.isSafeInteger(id) || !Array.isArray(flat) || flat.length < 4 || flat.length % 2 !== 0) continue;
+      const path = [];
+      for (let i = 0; i < flat.length; i += 2) path.push({ lat: flat[i], lng: flat[i + 1] });
+      if (!path.every(p => Number.isFinite(p.lat) && Math.abs(p.lat) <= 90 &&
+          Number.isFinite(p.lng) && Math.abs(p.lng) <= 180)) continue;
+      const cum = [0];
+      for (let i = 1; i < path.length; i++) cum.push(cum[i - 1] + distMeters(path[i - 1], path[i]));
+      roads.set(id, { path, cum, totalLength: cum[cum.length - 1], oneWay: oneWay === 1 });
+    }
+    return roads;
+  }
+
+  function groundCrossingFraction(a, b, c, d) {
+    const scale = Math.cos(a.lat * Math.PI / 180);
+    const rx = (b.lng - a.lng) * scale, ry = b.lat - a.lat;
+    const sx = (d.lng - c.lng) * scale, sy = d.lat - c.lat;
+    const denominator = rx * sy - ry * sx;
+    if (!denominator || Math.abs(denominator) < Math.sin(22 * Math.PI / 180) *
+        Math.hypot(rx, ry) * Math.hypot(sx, sy)) return null;
+    const x = (c.lng - a.lng) * scale, y = c.lat - a.lat;
+    const t = (x * sy - y * sx) / denominator;
+    const u = (x * ry - y * rx) / denominator;
+    return t >= 0 && t < 1 && u >= 0 && u <= 1 ? t : null;
   }
 
   function deckLayerAt(bridge, dist, startRampM, endRampM) {
@@ -331,10 +361,10 @@
       const h = p.h;
       const lift = p.lift ?? liftPx * h;
       const thick = deckThickPx * Math.min(1, h * 1.6);
-      const lx = p.x + norm.x * halfWidthPx;
-      const ly = p.y + norm.y * halfWidthPx;
-      const rx = p.x - norm.x * halfWidthPx;
-      const ry = p.y - norm.y * halfWidthPx;
+      const lx = p.left?.x ?? p.x + norm.x * halfWidthPx;
+      const ly = p.left?.y ?? p.y + norm.y * halfWidthPx;
+      const rx = p.right?.x ?? p.x - norm.x * halfWidthPx;
+      const ry = p.right?.y ?? p.y - norm.y * halfWidthPx;
 
       leftBot[i] = { x: lx, y: ly };
       rightBot[i] = { x: rx, y: ry };
@@ -380,15 +410,24 @@
     return metresToPixels(heightM, latDeg || 0, zoom) * Math.sin(tilt);
   }
 
+  function deckHalfWidthMetres(bridge) {
+    const lanes = bridge.lanes || (bridge.oneWay ? 2 : 4);
+    return lanes * 1.6 + 0.65;
+  }
+
   function computeDeckHalfWidthPx(bridge, midLat, zoom) {
-    const isOneWay = !!bridge.oneWay;
-    // Match Google Maps India vector road widths closely (no artificially tiny maxHalfW cap).
-    const lanes = bridge.lanes || 0;
-    const halfM = isOneWay
-      ? (lanes === 1 ? 3.5 : (lanes >= 3 ? 6.0 : 4.8))
-      : (lanes >= 4 ? 9.2 : 7.4);
-    const px = metresToPixels(halfM, midLat, zoom);
-    return px;
+    return metresToPixels(deckHalfWidthMetres(bridge), midLat, zoom);
+  }
+
+  function deckGroundEdges(path, width) {
+    const origin = path[0];
+    const longitudeScale = 111320 * Math.max(0.001, Math.cos(origin.lat * Math.PI / 180));
+    const metres = path.map(p => ({ x: (p.lng - origin.lng) * longitudeScale, y: (origin.lat - p.lat) * 111320 }));
+    const normals = computeSmoothedNormals(metres);
+    return path.map((p, i) => [-1, 1].map(side => ({
+      lat: p.lat + normals[i].y * width * side / 111320,
+      lng: p.lng - normals[i].x * width * side / longitudeScale,
+    })));
   }
 
   function createSprites(mainCtx) {
@@ -460,6 +499,10 @@
     let bridges = [];
     let nearbyBridges = [];
     let cachedPackWays = [];
+    let packRoads = new Map();
+    let liveRoads = new Map();
+    let zoomAvailable;
+    let zoomListener;
     let rafId = null;
     let lastReport = '';
     let riderProvider = null;
@@ -634,14 +677,41 @@
       const path = densifyLatLng(prepped, stepM);
       const cum = computeCumDist(path);
       br.path = path;
+      br.edges = deckGroundEdges(path, deckHalfWidthMetres(br));
       br.cum = cum;
       br.totalLength = cum[cum.length - 1] || 0;
       br.shape = rawShape;
       return br;
     }
 
+    function liveCrossings(way, roads) {
+      if (way.layer <= 0) return [];
+      const bounds = computeBounds(way.pts);
+      const cum = computeCumDist(way.pts);
+      const total = cum[cum.length - 1];
+      const crossings = [];
+      for (const [id, road, box] of roads) {
+        if (bounds.minLat > box.maxLat || bounds.maxLat < box.minLat ||
+            bounds.minLng > box.maxLng || bounds.maxLng < box.minLng) continue;
+        for (let i = 0; i < way.pts.length - 1; i++) {
+          for (let j = 0; j < road.path.length - 1; j++) {
+            const fraction = groundCrossingFraction(way.pts[i], way.pts[i + 1], road.path[j], road.path[j + 1]);
+            if (fraction === null) continue;
+            const distance = cum[i] + fraction * (cum[i + 1] - cum[i]);
+            if (distance >= 12 && distance <= total - 12) crossings.push([distance, 0, 5, id]);
+          }
+        }
+      }
+      return crossings;
+    }
+
     function rebuildBridges() {
-      bridges = buildDeckTopology(cachedPackWays, nearbyBridges).map(part => ({
+      const roads = Array.from(liveRoads, ([id, road]) => [id, road, computeBounds(road.path)]);
+      const known = new Set(cachedPackWays.map(way => way.id));
+      const live = nearbyBridges.filter(way => !known.has(way.id)).map(way => ({
+        ...way, x: liveCrossings(way, roads),
+      }));
+      bridges = buildDeckTopology(cachedPackWays, live).map(part => ({
         ...part,
         rawPts: part.pts,
         bounds: computeBounds(part.pts),
@@ -794,84 +864,59 @@
       c.restore();
     }
 
-    function updateAndDrawCarsBeneath(c, bridge, projection, zoom, nowMs, dtSec) {
-      const pool = activeCarPools.get(bridge.id);
-      if (!pool || !pool.length) return;
-      const scale = zoom >= 18 ? 1.05 : (zoom >= 17 ? 0.92 : 0.78);
-      for (let i = 0; i < pool.length; i++) {
-        const car = pool[i];
-        car.pos += car.speed * car.dir * dtSec;
-        if (car.pos > car.halfRun) car.pos = -car.halfRun;
-        if (car.pos < -car.halfRun) car.pos = car.halfRun;
-
-        const rad = (car.bearingDeg * Math.PI) / 180;
-        const fwdLat = Math.cos(rad);
-        const fwdLng = Math.sin(rad);
-        const sideLat = -fwdLng;
-        const sideLng = fwdLat;
-        const cosLat = Math.cos((car.lat * Math.PI) / 180);
-        const lat = car.lat + (fwdLat * car.pos + sideLat * car.laneOffset) / 111320;
-        const lng = car.lng + (fwdLng * car.pos + sideLng * car.laneOffset) / (111320 * cosLat);
-        const p0 = projection.fromLatLngToContainerPixel(new google.maps.LatLng(lat, lng));
-        const p1 = projection.fromLatLngToContainerPixel(
-          new google.maps.LatLng(lat + (fwdLat * car.dir * 4) / 111320, lng + (fwdLng * car.dir * 4) / (111320 * cosLat))
-        );
-        if (!p0 || !p1 || !Number.isFinite(p0.x) || !Number.isFinite(p0.y)) continue;
-        const scrAng = Math.atan2(p1.y - p0.y, p1.x - p0.x);
-        drawMiniCar3D(c, p0.x, p0.y, scrAng, car.color, scale);
+    function updateAndDrawCarsBeneath(c, projection, zoom, dtSec) {
+      const scale = Math.max(0.8, Math.min(1.8, 2 ** ((zoom - 17) * 0.35)));
+      for (const pool of activeCarPools.values()) {
+        for (const car of pool) {
+          const length = car.end - car.start;
+          car.offset = (car.offset + car.speed * dtSec) % length;
+          const dist = car.dir > 0 ? car.start + car.offset : car.end - car.offset;
+          const point = interpolateLatLngAtDist(car.road, dist);
+          const ahead = interpolateLatLngAtDist(car.road, Math.max(car.start, Math.min(car.end, dist + car.dir * 3)));
+          const p = projection.fromLatLngToContainerPixel(new google.maps.LatLng(point.lat, point.lng));
+          const next = projection.fromLatLngToContainerPixel(new google.maps.LatLng(ahead.lat, ahead.lng));
+          if (!p || !next || !Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+          c.save();
+          c.globalAlpha *= Math.min(1, car.offset / 9, (length - car.offset) / 9);
+          drawMiniCar3D(c, p.x, p.y, Math.atan2(next.y - p.y, next.x - p.x), car.color, scale);
+          c.restore();
+        }
       }
     }
 
     function syncCarPoolsForNav(visibleBridges, navMode, rider) {
       if (!navMode || !rider || !Number.isFinite(rider.lat) || !Number.isFinite(rider.lng)) {
-        if (activeCarPools.size > 0) activeCarPools.clear();
+        activeCarPools.clear();
         return;
       }
-      const keepIds = new Set();
-      for (let i = 0; i < visibleBridges.length; i++) {
-        const br = visibleBridges[i];
-        if (!br.crossings || !br.crossings.length) continue;
-        const d = bridgeDistanceToPointM(br, rider.lat, rider.lng);
-        const existing = activeCarPools.get(br.id);
-        if (d > (existing ? 360 : 320)) {
-          // Discard car pool as soon as rider leaves the flyover
-          if (existing) activeCarPools.delete(br.id);
-          continue;
-        }
-        keepIds.add(br.id);
-        if (!existing) {
-          ensurePrepared(br);
-          const cars = [];
-          for (let k = 0; k < br.crossings.length; k++) {
-            const cross = br.crossings[k];
-            const crossPt = interpolateLatLngAtDist(br, cross[0]);
-            if (!crossPt) continue;
-            const bearingDeg = cross[1];
-            const halfRun = Math.max(24, Math.min(40, (cross[2] || 6) * 5));
-            const laneOff = Math.max(2.0, (cross[2] || 6) * 0.42);
-            // 2 opposing lanes under each real crossing street
-            for (const dir of [-1, 1]) {
-              const seed = (br.wayId * 31 + k * 17 + (dir > 0 ? 7 : 3));
-              cars.push({
-                lat: crossPt.lat,
-                lng: crossPt.lng,
-                bearingDeg: bearingDeg,
-                dir: dir,
-                laneOffset: dir * laneOff,
-                halfRun: halfRun,
-                pos: ((seed % 100) / 100 - 0.5) * halfRun * 1.6,
-                speed: 5.5 + (seed % 5) * 1.1,
-                color: CAR_COLORS[seed % CAR_COLORS.length],
-              });
-            }
-          }
-          if (cars.length > 0) activeCarPools.set(br.id, cars);
+      const keep = new Set();
+      for (const br of visibleBridges) {
+        if (br.layer <= 0 || bridgeDistanceToPointM(br, rider.lat, rider.lng) > 420) continue;
+        ensurePrepared(br);
+        for (const [distance, , , roadId] of br.crossings) {
+          const road = packRoads.get(roadId) || liveRoads.get(roadId);
+          if (!road || keep.has(roadId)) continue;
+          const crossing = interpolateLatLngAtDist(br, distance);
+          if (!crossing || distMeters(rider, crossing) > 420) continue;
+          const ramps = getRampLengths(br);
+          if (deckLayerAt(br, distance, ramps.startRampM, ramps.endRampM) < 0.55) continue;
+          keep.add(roadId);
+          if (activeCarPools.has(roadId)) continue;
+          const position = projectOntoBridge(road, crossing.lat, crossing.lng);
+          if (!position || position.dist > 4) continue;
+          const start = Math.max(0, position.distAlong - 85);
+          const end = Math.min(road.totalLength, position.distAlong + 85);
+          if (end - start < 20) continue;
+          const directions = road.oneWay ? [1] : [1, -1];
+          activeCarPools.set(roadId, directions.map((dir, i) => ({
+            road, start, end, dir,
+            offset: (dir > 0 ? position.distAlong - start : end - position.distAlong) * 0.75,
+            speed: 8 + i * 2,
+            color: CAR_COLORS[(roadId + i) % CAR_COLORS.length],
+          })));
         }
       }
-      // Clean out any pools for bridges no longer visible in viewport
-      for (const id of Array.from(activeCarPools.keys())) {
-        if (!keepIds.has(id)) activeCarPools.delete(id);
-      }
+      for (const id of activeCarPools.keys()) if (!keep.has(id)) activeCarPools.delete(id);
     }
 
     function drawOneWayArrows(c, centerTop, realHalfW) {
@@ -1103,7 +1148,7 @@
       c.globalAlpha = opacity;
     }
 
-    function drawBridge(c, bridge, projection, vw, vh, zoom, tiltDeg, usedLabels, routeState, nowMs, dtSec, junctions) {
+    function drawBridge(c, bridge, projection, vw, vh, zoom, tiltDeg, usedLabels, routeState, junctions) {
       ensurePrepared(bridge);
       const rawPts = [];
       let anyVisible = false;
@@ -1123,8 +1168,12 @@
           anyVisible = true;
         }
         const level = deckLayerAt(bridge, bridge.cum[i], startRampM, endRampM);
+        const [left, right] = bridge.edges[i].map(edge =>
+          projection.fromLatLngToContainerPixel(new google.maps.LatLng(edge.lat, edge.lng)));
         rawPts.push({
           x: cp.x, y: cp.y,
+          left: left && Number.isFinite(left.x) && Number.isFinite(left.y) ? left : null,
+          right: right && Number.isFinite(right.x) && Number.isFinite(right.y) ? right : null,
           h: bridge.layer > 0 ? level / bridge.layer : 0,
           coverage: bridge.layer === 0 ? 0 : Math.min(1, level / 0.65),
 
@@ -1154,11 +1203,6 @@
       };
       paintRampRuns(c, rawPts, ends, 'rgba(2, 6, 23, 0.22)', ribbon(geom.leftShadow, geom.rightShadow));
       c.restore();
-
-      // 1b. Animated 3D cars beneath crossing roads (ONLY in nav mode and when rider is close)
-      if (activeCarPools.has(bridge.id)) {
-        updateAndDrawCarsBeneath(c, bridge, projection, zoom, nowMs, dtSec);
-      }
 
       // 2. Open-air concrete support piers (NEVER placed on a crossing road beneath!)
       const pierIndices = computePierIndices(bridge.cum, total, 44, maxRampM, bridge.connectedStart, bridge.connectedEnd);
@@ -1204,11 +1248,21 @@
       c.save();
       // Google's map-wide traffic is rendered into its basemap. Keep it readable
       // through the deck while the selected route's traffic is drawn in the foreground.
-      c.globalAlpha *= routeState?.baseTraffic ? 0.28 : 0.78;
+      c.globalAlpha *= routeState?.baseTraffic ? 0.28 : (activeCarPools.size ? 0.52 : 0.78);
       paintRampRuns(c, profile, ends, '#334155', ribbon(geom.leftTop, geom.rightTop));
 
+      // At a mapped fork the joined surface continues, but internal lane stripes
+      // end before the junction to leave one clear merge area.
+      const mergeLength = Math.min(total * 0.33, deckHalfWidthMetres(bridge) * 3);
+      const markings = profile.map((p, i) => ({
+        ...p,
+        coverage: Math.min(p.coverage,
+          bridge.startJoint?.fork ? bridge.cum[i] / mergeLength : 1,
+          bridge.endJoint?.fork ? (total - bridge.cum[i]) / mergeLength : 1),
+      }));
+      const markingRuns = rampRuns(markings);
       const edge = (path, color, width, dash = null) => {
-        paintRampRuns(c, profile, ends, color, (start, end, paint) =>
+        paintRampRuns(c, markings, markingRuns, color, (start, end, paint) =>
           strokePath(c, path.slice(start, end + 1), paint, width, dash, 'butt'));
       };
       // 5. Crisp uniform curbs + green edge strips + lane dividers
@@ -1231,7 +1285,7 @@
         if (bridge.lanes >= 2 && realHalfW >= 6.5) {
           edge(geom.centerTop, 'rgba(248, 250, 252, 0.88)', dashW, [dashLen, dashGap]);
         }
-        const full = ends.find(([start, end]) => rawPts[start].coverage === 1 && rawPts[end].coverage === 1);
+        const full = markingRuns.find(([start, end]) => markings[start].coverage === 1 && markings[end].coverage === 1);
         if (full) drawOneWayArrows(c, geom.centerTop.slice(full[0], full[1] + 1), realHalfW);
       } else {
         const laneL = geom.leftTop.map((p, i) => lerpPt(p, geom.rightTop[i], 0.28));
@@ -1379,7 +1433,13 @@
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, vw, vh);
 
-      if (!enabled || !bridges.length) {
+      const zoom = map.getZoom() ?? 17;
+      const available = zoom >= (zoomAvailable === false ? MIN_3D_ZOOM + 0.15 : MIN_3D_ZOOM);
+      if (zoomAvailable !== available) {
+        zoomAvailable = available;
+        if (zoomListener) zoomListener(available);
+      }
+      if (!enabled || !available || !bridges.length) {
         activeCarPools.clear();
         setMapRiderVisible(true);
         setForegroundRoute(false);
@@ -1392,15 +1452,6 @@
         setForegroundRoute(false);
         restorePins();
         report('viaduct waiting: projection not ready');
-        return;
-      }
-
-      const zoom = map.getZoom() || 17;
-      if (zoom < MIN_3D_ZOOM) {
-        activeCarPools.clear();
-        setMapRiderVisible(true);
-        setForegroundRoute(false);
-        restorePins();
         return;
       }
 
@@ -1447,11 +1498,12 @@
       const fadeAlpha = zoom < 14.6 ? Math.max(0.15, (zoom - MIN_3D_ZOOM) / 0.4) : 1.0;
       ctx.save();
       ctx.globalAlpha = fadeAlpha;
+      updateAndDrawCarsBeneath(ctx, projection, zoom, dtSec);
       const junctions = new Map();
       let rendered = 0;
       const byWay = new Map();
       for (let i = 0; i < visible.length; i++) {
-        const pt = drawBridge(ctx, visible[i], projection, vw, vh, zoom, tiltDeg, usedLabels, routeState, nowMs, dtSec, junctions);
+        const pt = drawBridge(ctx, visible[i], projection, vw, vh, zoom, tiltDeg, usedLabels, routeState, junctions);
         if (i === visible.length - 1 || visible[i + 1].layer !== visible[i].layer) {
           drawDeckJunctions(ctx, junctions, visible[i].layer, routeState?.baseTraffic);
         }
@@ -1516,12 +1568,16 @@
     if (root.addEventListener) root.addEventListener('resize', scheduleRender);
 
     const api = {};
-    api.setBridges = function (decks) {
+    api.setBridges = function (decks, roads) {
       nearbyBridges = decks;
+      liveRoads = decodeGroundRoads(roads);
+      activeCarPools.clear();
       rebuildBridges();
     };
     api.setPack = function (pack) {
       cachedPackWays = packWays(pack);
+      packRoads = decodeGroundRoads(pack?.v === 5 ? pack.roads : []);
+      activeCarPools.clear();
       rebuildBridges();
       return bridges.length;
     };
@@ -1554,6 +1610,8 @@
       scheduleRender();
     };
     api.isEnabled = function () { return enabled; };
+    api.isActive = function () { return enabled && zoomAvailable !== false; };
+    api.setZoomListener = function (listener) { zoomListener = listener; scheduleRender(); };
     api.setRiderProvider = function (fn) {
       riderProvider = typeof fn === 'function' ? fn : null;
       scheduleRender();
@@ -1599,6 +1657,9 @@
       MIN_3D_ZOOM,
       buildDeckTopology,
       packWays,
+      decodeGroundRoads,
+      groundCrossingFraction,
+      deckGroundEdges,
       deckLayerAt,
       rampFactor,
       metresToPixels,

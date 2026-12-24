@@ -13,7 +13,7 @@ import osmium
 CENTER_LAT = 19.0760
 CENTER_LNG = 72.8777
 RADIUS_KM = 150.0
-PACK_VERSION = 4
+PACK_VERSION = 5
 
 VEHICLE_HIGHWAYS = {
     "motorway", "motorway_link",
@@ -219,6 +219,7 @@ class GroundCrossingHandler(osmium.SimpleHandler):
                     self.cell_map[(cx, cy)].append(i)
 
         self.crossings_found = 0
+        self.roads = {}
 
     def way(self, w):
         tags = w.tags
@@ -228,14 +229,20 @@ class GroundCrossingHandler(osmium.SimpleHandler):
         bridge_val = tags.get("bridge", "").strip().lower()
         if bridge_val in BRIDGE_VALUES:
             return
+        if tags.get("tunnel", "no").strip().lower() not in {"", "no"}:
+            return
+        if tags.get("motor_vehicle", tags.get("access", "")).strip().lower() in {"no", "private"}:
+            return
         layer_raw = tags.get("layer", "").strip()
         if layer_raw:
             try:
-                if int(layer_raw) > 0:
+                if int(layer_raw) != 0:
                     return
             except ValueError:
                 pass
-        pts = [(n.lat, n.lon) for n in w.nodes if n.location.valid()]
+        if any(not n.location.valid() for n in w.nodes):
+            return
+        pts = [(n.lat, n.lon) for n in w.nodes]
         if len(pts) < 2:
             return
         w_min_lat = min(p[0] for p in pts)
@@ -280,7 +287,16 @@ class GroundCrossingHandler(osmium.SimpleHandler):
                     if dist_along < 12.0 or dist_along > total - 12.0:
                         continue
                     b_deg = round(compass_deg(c, d))
-                    self.decks[di]["crossings"].append((round(dist_along), b_deg, half_w))
+                    self.decks[di]["crossings"].append((dist_along, b_deg, half_w, w.id))
+                    if w.id not in self.roads:
+                        oneway = tags.get("oneway", "").strip().lower()
+                        if oneway in {"-1", "reverse"}:
+                            path, directed = pts[::-1], 1
+                        else:
+                            implied = hw in {"motorway", "motorway_link"} or tags.get("junction") == "roundabout"
+                            directed = int(oneway in {"yes", "1", "true"} or (not oneway and implied))
+                            path = pts
+                        self.roads[w.id] = [w.id, directed, [value for point in path for value in point]]
                     self.crossings_found += 1
 
 
@@ -292,12 +308,14 @@ def dedup_crossings(decks):
             continue
         raw.sort(key=lambda x: x[0])
         kept = []
-        for dist_a, deg, hw in raw:
-            if kept and abs(dist_a - kept[-1][0]) < 16:
-                if hw > kept[-1][2]:
-                    kept[-1] = (kept[-1][0], deg, hw)
+        seen = set()
+        for crossing in raw:
+            distance, _, _, road = crossing
+            key = (round(distance), road)
+            if key in seen:
                 continue
-            kept.append((dist_a, deg, hw))
+            seen.add(key)
+            kept.append(crossing)
         d["crossings"] = kept[:16]
         total_kept += len(d["crossings"])
     return total_kept
@@ -350,6 +368,9 @@ def main():
         "radiusKm": RADIUS_KM,
         "count": len(compact),
         "decks": compact,
+        "roads": [cross_handler.roads[road] for road in sorted(
+            {crossing[3] for deck in decks for crossing in deck["crossings"]}
+        )],
     }
     raw_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)

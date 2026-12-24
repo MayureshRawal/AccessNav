@@ -26,7 +26,11 @@ object RoadLevelOverlay {
         val oneWay: Boolean,
         val lanes: Int,
     )
-    data class Result(val spans: List<Span>, val bridges: List<BridgeDeck>, val status: String)
+    data class GroundRoad(val id: Long, val points: List<Point>, val oneWay: Boolean)
+    data class Result(
+        val spans: List<Span>, val bridges: List<BridgeDeck>, val status: String,
+        val groundRoads: List<GroundRoad> = emptyList(),
+    )
     private data class QueryOutcome(val elements: org.json.JSONArray?, val status: String)
 
     private val vehicleRoads = setOf(
@@ -71,6 +75,20 @@ object RoadLevelOverlay {
             tags.optString("name").trim(), oneWay, lanes)
     }
 
+    internal fun parseGroundRoad(way: JSONObject): GroundRoad? {
+        val tags = way.optJSONObject("tags") ?: return null
+        val highway = tags.optString("highway").trim().lowercase(Locale.US)
+        val access = tags.optString("motor_vehicle", tags.optString("access")).trim().lowercase(Locale.US)
+        val bridge = tags.optString("bridge").trim().lowercase(Locale.US)
+        val layer = tags.optString("layer").trim().toIntOrNull() ?: 0
+        val id = way.optLong("id", 0L)
+        if (id <= 0L || highway.removeSuffix("_link") !in vehicleRoads || layer != 0 ||
+            (bridge.isNotEmpty() && bridge != "no") || isTunnel(tags) || access == "no" || access == "private"
+        ) return null
+        val (points, oneWay) = parseWayMeta(tags, parseRoad(way) ?: return null)
+        return GroundRoad(id, points, oneWay)
+    }
+
     private fun parseWayMeta(tags: JSONObject, road: List<Point>): Triple<List<Point>, Boolean, Int> {
         val onewayTag = tags.optString("oneway").trim().lowercase(Locale.US)
         val highwayTag = tags.optString("highway").trim().lowercase(Locale.US)
@@ -96,13 +114,18 @@ object RoadLevelOverlay {
         }
         return try {
             val bbox = String.format(Locale.US, "%.5f,%.5f,%.5f,%.5f", south, west, north, east)
-            val query = "[out:json][timeout:8];way[highway][bridge]($bbox)->.decks;" +
-                "node(w.decks)->.joints;(.decks;way(bn.joints)[highway][bridge];);out body geom;"
-            val outcome = queryRoads(query)
+            val topology = "[out:json][timeout:8];way[highway][bridge]($bbox)->.decks;" +
+                "node(w.decks)->.joints;(.decks;way(bn.joints)[highway][bridge];)->.bridges;"
+            val withGroundRoads = topology +
+                "(.bridges;way(around.decks:22)[highway][!bridge][!tunnel];);out body geom;"
+            val initial = queryRoads(withGroundRoads, maxEndpoints = 1)
+            val outcome = if (initial.elements != null) initial else queryRoads(topology + ".bridges out body geom;")
             val elements = outcome.elements
                 ?: return Result(emptyList(), emptyList(), "bbox ${outcome.status}")
-            val bridges = (0 until elements.length()).mapNotNull { elements.optJSONObject(it)?.let(::parseBridgeWay) }
-            Result(emptyList(), bridges, "ok bbox elems=${elements.length()} bridges=${bridges.size}")
+            val ways = (0 until elements.length()).mapNotNull(elements::optJSONObject)
+            val bridges = ways.mapNotNull(::parseBridgeWay)
+            val ground = ways.asSequence().mapNotNull(::parseGroundRoad).take(500).toList()
+            Result(emptyList(), bridges, "ok bbox elems=${elements.length()} bridges=${bridges.size}", ground)
         } catch (ex: Exception) {
             Result(emptyList(), emptyList(), "err=${ex.javaClass.simpleName}: ${ex.message?.take(60)}")
         }
@@ -181,7 +204,7 @@ object RoadLevelOverlay {
         }
     }
 
-    private fun queryRoads(query: String): QueryOutcome {
+    private fun queryRoads(query: String, maxEndpoints: Int = 4): QueryOutcome {
         val body = ("data=" + URLEncoder.encode(query, "UTF-8")).toByteArray(Charsets.UTF_8)
         val errors = ArrayList<String>()
         val endpoints = listOf(
@@ -190,7 +213,7 @@ object RoadLevelOverlay {
             "de" to "https://overpass-api.de/api/interpreter",
             "kumi" to "https://overpass.kumi.systems/api/interpreter",
         )
-        for ((host, endpoint) in endpoints) {
+        for ((host, endpoint) in endpoints.take(maxEndpoints)) {
             val conn = runCatching { URL(endpoint).openConnection() as HttpURLConnection }.getOrNull() ?: continue
             try {
                 conn.requestMethod = "POST"
