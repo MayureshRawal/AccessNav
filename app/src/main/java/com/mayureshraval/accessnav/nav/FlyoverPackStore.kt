@@ -19,21 +19,21 @@ import java.util.zip.GZIPInputStream
  * shouldInterceptRequest() so toggling 3D is instant and completely offline afterwards.
  */
 object FlyoverPackStore {
-    const val PACK_VERSION = 2
-    const val EXPECTED_GZ_BYTES = 92_721L
+    const val PACK_VERSION = 3
+    const val EXPECTED_GZ_BYTES = 107_759L
     private const val DIR_NAME = "flyovers"
-    private const val FILE_NAME = "mumbai_thane_150km_v2.json"
-    private const val META_NAME = "mumbai_thane_150km_v2.meta.json"
+    private const val FILE_NAME = "mumbai_thane_150km_v3.json"
+    private const val META_NAME = "mumbai_thane_150km_v3.meta.json"
     private const val VIRTUAL_URL_PATH = "/__accessnav__/flyovers.json"
 
     private val DOWNLOAD_URLS = listOf(
-        "github-raw" to "https://raw.githubusercontent.com/MayureshRawal/AccessNav/master/data/flyovers/mumbai_thane_150km_v2.json.gz",
-        "jsdelivr" to "https://cdn.jsdelivr.net/gh/MayureshRawal/AccessNav@master/data/flyovers/mumbai_thane_150km_v2.json.gz",
+        "github-raw" to "https://raw.githubusercontent.com/MayureshRawal/AccessNav/master/data/flyovers/mumbai_thane_150km_v3.json.gz",
+        "jsdelivr" to "https://cdn.jsdelivr.net/gh/MayureshRawal/AccessNav@master/data/flyovers/mumbai_thane_150km_v3.json.gz",
     )
 
     private val META_URLS = listOf(
-        "github-raw" to "https://raw.githubusercontent.com/MayureshRawal/AccessNav/master/data/flyovers/mumbai_thane_150km_v2.meta.json",
-        "jsdelivr" to "https://cdn.jsdelivr.net/gh/MayureshRawal/AccessNav@master/data/flyovers/mumbai_thane_150km_v2.meta.json",
+        "github-raw" to "https://raw.githubusercontent.com/MayureshRawal/AccessNav/master/data/flyovers/mumbai_thane_150km_v3.meta.json",
+        "jsdelivr" to "https://cdn.jsdelivr.net/gh/MayureshRawal/AccessNav@master/data/flyovers/mumbai_thane_150km_v3.meta.json",
     )
 
     data class Status(

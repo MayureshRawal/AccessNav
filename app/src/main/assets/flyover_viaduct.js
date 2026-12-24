@@ -39,6 +39,14 @@
     return Math.atan2((b.lat - a.lat) * latScale, (b.lng - a.lng) * lonScale);
   }
 
+  function compassBearingDeg(a, b) {
+    const latScale = 111320;
+    const lonScale = 111320 * Math.cos((((a.lat + b.lat) * 0.5) * Math.PI) / 180);
+    const dx = (b.lng - a.lng) * lonScale;
+    const dy = (b.lat - a.lat) * latScale;
+    return ((Math.atan2(dx, dy) * 180) / Math.PI + 360) % 360;
+  }
+
   function angleDelta(a, b) {
     let d = a - b;
     while (d > Math.PI) d -= Math.PI * 2;
@@ -51,6 +59,11 @@
     while (d > Math.PI) d -= Math.PI * 2;
     while (d < -Math.PI) d += Math.PI * 2;
     return d;
+  }
+
+  function headingAlignCos(degA, degB) {
+    const rad = ((degA - degB) * Math.PI) / 180;
+    return Math.abs(Math.cos(rad));
   }
 
   function segDistMeters(p, a, b) {
@@ -68,7 +81,6 @@
     return Math.hypot(ax + t * dx, ay + t * dy);
   }
 
-  // Ramer-Douglas-Peucker simplification to keep straight flyovers crisp without micro-jitter.
   function simplifyPath(path, toleranceM) {
     if (!path || path.length < 3) return path ? path.slice() : [];
     const n = path.length;
@@ -102,28 +114,21 @@
     return out;
   }
 
-  // Classify road geometry shape: straight, left_turn, right_turn, u_turn, or roundabout.
   function classifyShape(path) {
     if (!path || path.length < 3) return 'straight';
     const closed = path.length >= 6 && distMeters(path[0], path[path.length - 1]) <= 22;
     if (closed) return 'roundabout';
     let totalSignedTurn = 0;
-    let totalAbsTurn = 0;
     let prevAng = null;
     for (let i = 1; i < path.length; i++) {
       if (distMeters(path[i - 1], path[i]) < 2.5) continue;
       const ang = bearingRad(path[i - 1], path[i]);
-      if (prevAng !== null) {
-        const d = signedAngleDelta(prevAng, ang);
-        totalSignedTurn += d;
-        totalAbsTurn += Math.abs(d);
-      }
+      if (prevAng !== null) totalSignedTurn += signedAngleDelta(prevAng, ang);
       prevAng = ang;
     }
     const absNet = Math.abs(totalSignedTurn);
     if (absNet >= (135 * Math.PI) / 180) return 'u_turn';
     if (absNet >= (26 * Math.PI) / 180) return totalSignedTurn > 0 ? 'left_turn' : 'right_turn';
-    if (totalAbsTurn < (20 * Math.PI) / 180) return 'straight';
     return 'straight';
   }
 
@@ -192,8 +197,6 @@
     return out;
   }
 
-  // Merge split OSM bridge ways that meet end-to-end with matching direction into one continuous viaduct.
-  // Eliminates fake mid-flyover roller-coaster dips when a single flyover is split into multiple OSM ways.
   function stitchRawBridges(rawItems) {
     const items = [];
     for (let i = 0; i < (rawItems || []).length; i++) {
@@ -209,103 +212,14 @@
         name: (it && typeof it.name === 'string') ? it.name.trim() : '',
         oneWay: !!(it && it.oneWay),
         lanes: (it && Number(it.lanes)) ? Number(it.lanes) : 0,
+        layer: (it && Number(it.layer)) ? Number(it.layer) : 1,
         onRoute: !!(it && it.onRoute),
         connectedStart: false,
         connectedEnd: false,
+        crossings: (it && Array.isArray(it.x)) ? it.x : [],
       });
     }
-
-    const used = new Array(items.length).fill(false);
-    const merged = [];
-    const joinDistM = 20;
-    const maxAngleRad = (38 * Math.PI) / 180;
-
-    function tailAngle(pts) {
-      const n = pts.length;
-      return bearingRad(pts[Math.max(0, n - 2)], pts[n - 1]);
-    }
-    function headAngle(pts) {
-      return bearingRad(pts[0], pts[Math.min(pts.length - 1, 1)]);
-    }
-
-    for (let i = 0; i < items.length; i++) {
-      if (used[i]) continue;
-      used[i] = true;
-      const chain = {
-        pts: items[i].pts.slice(),
-        name: items[i].name,
-        oneWay: items[i].oneWay,
-        lanes: items[i].lanes,
-        onRoute: items[i].onRoute,
-        connectedStart: false,
-        connectedEnd: false,
-      };
-
-      let extended = true;
-      while (extended) {
-        extended = false;
-        const cEnd = chain.pts[chain.pts.length - 1];
-        const cStart = chain.pts[0];
-        const cEndAng = tailAngle(chain.pts);
-        const cStartAng = headAngle(chain.pts);
-
-        for (let j = 0; j < items.length; j++) {
-          if (used[j]) continue;
-          const cand = items[j];
-          if (cand.oneWay !== chain.oneWay) continue;
-          const candStart = cand.pts[0];
-          const candEnd = cand.pts[cand.pts.length - 1];
-
-          // Append cand after chain
-          if (distMeters(cEnd, candStart) <= joinDistM &&
-              angleDelta(cEndAng, headAngle(cand.pts)) <= maxAngleRad) {
-            const skipFirst = distMeters(cEnd, candStart) < 2.0 ? 1 : 0;
-            chain.pts = chain.pts.concat(cand.pts.slice(skipFirst));
-            if (!chain.name && cand.name) chain.name = cand.name;
-            chain.lanes = Math.max(chain.lanes, cand.lanes);
-            chain.onRoute = chain.onRoute || cand.onRoute;
-            used[j] = true;
-            extended = true;
-            break;
-          }
-          // Prepend cand before chain
-          if (distMeters(candEnd, cStart) <= joinDistM &&
-              angleDelta(tailAngle(cand.pts), cStartAng) <= maxAngleRad) {
-            const skipLast = distMeters(candEnd, cStart) < 2.0 ? cand.pts.length - 1 : cand.pts.length;
-            chain.pts = cand.pts.slice(0, skipLast).concat(chain.pts);
-            if (!chain.name && cand.name) chain.name = cand.name;
-            chain.lanes = Math.max(chain.lanes, cand.lanes);
-            chain.onRoute = chain.onRoute || cand.onRoute;
-            used[j] = true;
-            extended = true;
-            break;
-          }
-        }
-      }
-      merged.push(chain);
-    }
-
-    // Mark ends that touch another bridge deck (e.g. a ramp joining a main viaduct)
-    // so they stay elevated at the junction instead of dipping to the ground.
-    const touchDistM = 22;
-    for (let i = 0; i < merged.length; i++) {
-      const a = merged[i];
-      const aStart = a.pts[0];
-      const aEnd = a.pts[a.pts.length - 1];
-      for (let j = 0; j < merged.length; j++) {
-        if (i === j) continue;
-        const b = merged[j];
-        for (let k = 0; k < b.pts.length; k++) {
-          const p = b.pts[k];
-          if (!a.connectedStart && distMeters(aStart, p) <= touchDistM) a.connectedStart = true;
-          if (!a.connectedEnd && distMeters(aEnd, p) <= touchDistM) a.connectedEnd = true;
-          if (a.connectedStart && a.connectedEnd) break;
-        }
-        if (a.connectedStart && a.connectedEnd) break;
-      }
-    }
-
-    return merged;
+    return items;
   }
 
   function computeSmoothedNormals(screenPts) {
@@ -366,7 +280,6 @@
       rightTop[i] = { x: rx, y: ry - lift };
       centerTop[i] = { x: p.x, y: p.y - lift };
 
-      // Thin concrete slab fascia directly under the deck so the piers underneath stay visible.
       leftFascia[i] = { x: lx, y: ly - lift + thick };
       rightFascia[i] = { x: rx, y: ry - lift + thick };
 
@@ -389,12 +302,21 @@
     };
   }
 
-  // Reusable offscreen sprite/pattern textures built once for instant, low-cost rendering.
+  function computeDeckLiftPx(isOneWay, layer, zoom, tiltDeg) {
+    // Low/zero tilt keeps the deck snapped dead-center right on the road line;
+    // steep 3D tilt raises it smoothly so underside pillars & crossing cars show cleanly.
+    const tiltRatio = Math.max(0, Math.min(1, tiltDeg / 45));
+    const tiltBoost = 0.22 + 0.78 * tiltRatio;
+    const base = isOneWay ? 19 : 23;
+    const zoomScale = zoom >= 17 ? 1.08 : (zoom >= 16 ? 0.96 : 0.84);
+    const layerBonus = layer >= 2 ? 13 * tiltBoost : 0;
+    return Math.max(4, Math.min(48, base * tiltBoost * zoomScale + layerBonus));
+  }
+
   function createSprites(mainCtx) {
     const sprites = { pier: null, arrow: null, asphaltPattern: null };
     if (typeof document === 'undefined' || !document.createElement) return sprites;
     try {
-      // 1. Pre-shaded cylindrical concrete pier sprite
       const pierCv = document.createElement('canvas');
       pierCv.width = 24;
       pierCv.height = 64;
@@ -408,18 +330,17 @@
         g.addColorStop(1.0, '#334155');
         pc.fillStyle = g;
         pc.fillRect(0, 0, 24, 62);
-        pc.fillStyle = 'rgba(15, 23, 42, 0.5)';
+        pc.fillStyle = 'rgba(15, 23, 42, 0.52)';
         pc.fillRect(0, 60, 24, 4);
         sprites.pier = pierCv;
       }
 
-      // 2. Reusable crisp white one-way forward chevron arrow sprite
       const arrCv = document.createElement('canvas');
       arrCv.width = 20;
       arrCv.height = 20;
       const ac = arrCv.getContext('2d');
       if (ac) {
-        ac.fillStyle = 'rgba(248, 250, 252, 0.90)';
+        ac.fillStyle = 'rgba(248, 250, 252, 0.88)';
         ac.beginPath();
         ac.moveTo(19, 10);
         ac.lineTo(3, 3);
@@ -430,7 +351,6 @@
         sprites.arrow = arrCv;
       }
 
-      // 3. Reusable subtle asphalt deck grain pattern
       const tileCv = document.createElement('canvas');
       tileCv.width = 16;
       tileCv.height = 16;
@@ -438,18 +358,19 @@
       if (tc && mainCtx && mainCtx.createPattern) {
         tc.fillStyle = '#334155';
         tc.fillRect(0, 0, 16, 16);
-        tc.fillStyle = 'rgba(255, 255, 255, 0.035)';
+        tc.fillStyle = 'rgba(255, 255, 255, 0.03)';
         tc.fillRect(2, 3, 2, 2);
         tc.fillRect(10, 8, 2, 2);
-        tc.fillRect(6, 13, 2, 2);
         tc.fillStyle = 'rgba(2, 6, 23, 0.08)';
         tc.fillRect(11, 2, 2, 2);
-        tc.fillRect(3, 10, 2, 2);
         sprites.asphaltPattern = mainCtx.createPattern(tileCv, 'repeat');
       }
     } catch (_) {}
     return sprites;
   }
+
+  // Car color palette for subtle miniature 3D cars beneath flyovers
+  const CAR_COLORS = ['#E2E8F0', '#F59E0B', '#38BDF8', '#94A3B8', '#F87171', '#A7F3D0'];
 
   function installFlyoverViaduct(map) {
     if (!map || !root.google || !root.google.maps || !root.google.maps.OverlayView) return null;
@@ -464,9 +385,15 @@
     let rafId = null;
     let lastReport = '';
     let riderProvider = null;
+    let routeProvider = null;
     let riderImg = null;
     let riderImgSrc = '';
     let riderHiddenOnMap = false;
+
+    // Ephemeral pool of animated 3D cars beneath nearby flyovers in nav mode ONLY.
+    // Created when rider enters <= 320m of a flyover; discarded immediately past 360m or when nav ends.
+    const activeCarPools = new Map();
+    let lastCarTickMs = 0;
 
     function report(message) {
       if (message === lastReport) return;
@@ -521,8 +448,8 @@
       const rawShape = br.shape || classifyShape(br.rawPts);
       const prepped = br.skipStitch
         ? (rawShape === 'straight' ? br.rawPts : smoothLatLng(br.rawPts, rawShape === 'roundabout' ? 1 : 2))
-        : (rawShape === 'straight' ? simplifyPath(br.rawPts, 3.0) : smoothLatLng(br.rawPts, rawShape === 'roundabout' ? 1 : 2));
-      const stepM = rawShape === 'straight' ? 18 : 10;
+        : (rawShape === 'straight' ? simplifyPath(br.rawPts, 2.5) : smoothLatLng(br.rawPts, rawShape === 'roundabout' ? 1 : 2));
+      const stepM = rawShape === 'straight' ? 16 : 10;
       const path = densifyLatLng(prepped, stepM);
       const cum = computeCumDist(path);
       br.path = path;
@@ -542,19 +469,22 @@
               name: (it && typeof it.name === 'string') ? it.name.trim() : '',
               oneWay: !!(it && it.oneWay),
               lanes: (it && Number(it.lanes)) ? Number(it.lanes) : 0,
+              layer: (it && Number(it.layer)) ? Number(it.layer) : 1,
               onRoute: !!(it && it.onRoute),
               shape: (it && typeof it.shape === 'string') ? it.shape : null,
               connectedStart: !!(it && it.cs),
               connectedEnd: !!(it && it.ce),
               rampStartM: (it && Number(it.rs) > 0) ? Number(it.rs) : 0,
               rampEndM: (it && Number(it.re) > 0) ? Number(it.re) : 0,
+              crossings: (it && Array.isArray(it.x)) ? it.x : [],
             };
           })
         : stitchRawBridges(rawItems);
       return items
-        .map(function (item) {
+        .map(function (item, idx) {
           if (!item.pts || item.pts.length < 2) return null;
           return {
+            id: idx,
             rawPts: item.pts,
             path: null,
             cum: null,
@@ -563,6 +493,7 @@
             name: item.name,
             oneWay: item.oneWay,
             lanes: item.lanes,
+            layer: item.layer || 1,
             onRoute: item.onRoute,
             shape: item.shape,
             skipStitch: !!skipStitch,
@@ -570,6 +501,7 @@
             connectedEnd: !!item.connectedEnd,
             rampStartM: item.rampStartM || 0,
             rampEndM: item.rampEndM || 0,
+            crossings: item.crossings || [],
           };
         })
         .filter(Boolean);
@@ -597,6 +529,7 @@
     }
 
     function strokePath(c, pts, color, width, dash, cap) {
+      if (!pts || pts.length < 2) return;
       c.save();
       c.strokeStyle = color;
       c.lineWidth = width;
@@ -610,8 +543,198 @@
       c.restore();
     }
 
+    function interpolateLatLngAtDist(bridge, distM) {
+      const cum = bridge.cum;
+      const path = bridge.path;
+      if (!cum || !path || path.length < 2) return null;
+      if (distM <= 0) return path[0];
+      if (distM >= cum[cum.length - 1]) return path[path.length - 1];
+      for (let i = 0; i < cum.length - 1; i++) {
+        if (distM >= cum[i] && distM <= cum[i + 1]) {
+          const span = cum[i + 1] - cum[i] || 1;
+          const t = (distM - cum[i]) / span;
+          return {
+            lat: path[i].lat + (path[i + 1].lat - path[i].lat) * t,
+            lng: path[i].lng + (path[i + 1].lng - path[i].lng) * t,
+          };
+        }
+      }
+      return path[path.length - 1];
+    }
+
+    // Check whether a pillar at distAlongM would stand inside a real crossing road beneath.
+    function isPierBlockedByRoad(bridge, distAlongM) {
+      const xs = bridge.crossings;
+      if (!xs || !xs.length) return false;
+      for (let i = 0; i < xs.length; i++) {
+        const crossDist = xs[i][0];
+        const halfW = xs[i][2] || 6;
+        if (Math.abs(distAlongM - crossDist) <= halfW + 9) return true;
+      }
+      return false;
+    }
+
+    function bridgeDistanceToPointM(bridge, lat, lng) {
+      const b = bridge.bounds;
+      if (!b) return Infinity;
+      const cLat = Math.max(b.minLat, Math.min(b.maxLat, lat));
+      const cLng = Math.max(b.minLng, Math.min(b.maxLng, lng));
+      return distMeters({ lat: lat, lng: lng }, { lat: cLat, lng: cLng });
+    }
+
+    function getRampLengths(bridge) {
+      const total = bridge.totalLength;
+      const defaultRamp = Math.min(82, Math.max(40, total * 0.24));
+      return {
+        startRampM: bridge.rampStartM > 0 ? Math.max(36, bridge.rampStartM) : defaultRamp,
+        endRampM: bridge.rampEndM > 0 ? Math.max(36, bridge.rampEndM) : defaultRamp,
+      };
+    }
+
+    // Nearest point on a bridge centerline + heading alignment cos.
+    function projectOntoBridge(bridge, lat, lng, headingDeg) {
+      ensurePrepared(bridge);
+      if (!bridge.path || bridge.path.length < 2) return null;
+      const latScale = 111320;
+      const lonScale = 111320 * Math.cos((lat * Math.PI) / 180);
+      let bestDist = Infinity;
+      let bestDistAlong = 0;
+      let bestAlign = 1;
+      for (let i = 0; i < bridge.path.length - 1; i++) {
+        const a = bridge.path[i];
+        const b = bridge.path[i + 1];
+        const ax = (a.lng - lng) * lonScale;
+        const ay = (a.lat - lat) * latScale;
+        const bx = (b.lng - lng) * lonScale;
+        const by = (b.lat - lat) * latScale;
+        const dx = bx - ax;
+        const dy = by - ay;
+        const lenSq = dx * dx + dy * dy;
+        let t = 0;
+        if (lenSq > 0.001) t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lenSq));
+        const d = Math.hypot(ax + dx * t, ay + dy * t);
+        if (d < bestDist) {
+          bestDist = d;
+          bestDistAlong = bridge.cum[i] + (bridge.cum[i + 1] - bridge.cum[i]) * t;
+          if (typeof headingDeg === 'number' && Number.isFinite(headingDeg)) {
+            bestAlign = headingAlignCos(headingDeg, compassBearingDeg(a, b));
+          } else {
+            bestAlign = 1;
+          }
+        }
+      }
+      return { dist: bestDist, distAlong: bestDistAlong, align: bestAlign };
+    }
+
+    function drawMiniCar3D(c, x, y, angleRad, color, scale) {
+      const len = 11.5 * scale;
+      const wid = 5.4 * scale;
+      c.save();
+      c.translate(x, y);
+      c.rotate(angleRad);
+      // Ground shadow
+      c.fillStyle = 'rgba(2, 6, 23, 0.45)';
+      c.fillRect(-len * 0.52, -wid * 0.36 + 1.5, len * 1.04, wid * 1.02);
+      // Lower body chassis
+      c.fillStyle = color;
+      c.fillRect(-len * 0.5, -wid * 0.5, len, wid);
+      // Raised roof / cabin
+      c.fillStyle = 'rgba(15, 23, 42, 0.65)';
+      c.fillRect(-len * 0.22, -wid * 0.38, len * 0.46, wid * 0.76);
+      c.fillStyle = color;
+      c.fillRect(-len * 0.14, -wid * 0.30, len * 0.28, wid * 0.60);
+      // Headlights & taillights
+      c.fillStyle = '#FEF08A';
+      c.fillRect(len * 0.44, -wid * 0.42, 1.8 * scale, 1.4 * scale);
+      c.fillRect(len * 0.44, wid * 0.28, 1.8 * scale, 1.4 * scale);
+      c.fillStyle = '#EF4444';
+      c.fillRect(-len * 0.5, -wid * 0.42, 1.5 * scale, 1.4 * scale);
+      c.fillRect(-len * 0.5, wid * 0.28, 1.5 * scale, 1.4 * scale);
+      c.restore();
+    }
+
+    function updateAndDrawCarsBeneath(c, bridge, projection, zoom, nowMs, dtSec) {
+      const pool = activeCarPools.get(bridge.id);
+      if (!pool || !pool.length) return;
+      const scale = zoom >= 18 ? 1.05 : (zoom >= 17 ? 0.92 : 0.78);
+      for (let i = 0; i < pool.length; i++) {
+        const car = pool[i];
+        car.pos += car.speed * car.dir * dtSec;
+        if (car.pos > car.halfRun) car.pos = -car.halfRun;
+        if (car.pos < -car.halfRun) car.pos = car.halfRun;
+
+        const rad = (car.bearingDeg * Math.PI) / 180;
+        const fwdLat = Math.cos(rad);
+        const fwdLng = Math.sin(rad);
+        const sideLat = -fwdLng;
+        const sideLng = fwdLat;
+        const cosLat = Math.cos((car.lat * Math.PI) / 180);
+        const lat = car.lat + (fwdLat * car.pos + sideLat * car.laneOffset) / 111320;
+        const lng = car.lng + (fwdLng * car.pos + sideLng * car.laneOffset) / (111320 * cosLat);
+        const p0 = projection.fromLatLngToContainerPixel(new google.maps.LatLng(lat, lng));
+        const p1 = projection.fromLatLngToContainerPixel(
+          new google.maps.LatLng(lat + (fwdLat * car.dir * 4) / 111320, lng + (fwdLng * car.dir * 4) / (111320 * cosLat))
+        );
+        if (!p0 || !p1 || !Number.isFinite(p0.x) || !Number.isFinite(p0.y)) continue;
+        const scrAng = Math.atan2(p1.y - p0.y, p1.x - p0.x);
+        drawMiniCar3D(c, p0.x, p0.y, scrAng, car.color, scale);
+      }
+    }
+
+    function syncCarPoolsForNav(visibleBridges, navMode, rider) {
+      if (!navMode || !rider || !Number.isFinite(rider.lat) || !Number.isFinite(rider.lng)) {
+        if (activeCarPools.size > 0) activeCarPools.clear();
+        return;
+      }
+      const keepIds = new Set();
+      for (let i = 0; i < visibleBridges.length; i++) {
+        const br = visibleBridges[i];
+        if (!br.crossings || !br.crossings.length) continue;
+        const d = bridgeDistanceToPointM(br, rider.lat, rider.lng);
+        const existing = activeCarPools.get(br.id);
+        if (d > (existing ? 360 : 320)) {
+          // Discard car pool as soon as rider leaves the flyover
+          if (existing) activeCarPools.delete(br.id);
+          continue;
+        }
+        keepIds.add(br.id);
+        if (!existing) {
+          ensurePrepared(br);
+          const cars = [];
+          for (let k = 0; k < br.crossings.length; k++) {
+            const cross = br.crossings[k];
+            const crossPt = interpolateLatLngAtDist(br, cross[0]);
+            if (!crossPt) continue;
+            const bearingDeg = cross[1];
+            const halfRun = Math.max(24, Math.min(40, (cross[2] || 6) * 5));
+            const laneOff = Math.max(2.0, (cross[2] || 6) * 0.42);
+            // 2 opposing lanes under each real crossing street
+            for (const dir of [-1, 1]) {
+              const seed = (br.id * 31 + k * 17 + (dir > 0 ? 7 : 3));
+              cars.push({
+                lat: crossPt.lat,
+                lng: crossPt.lng,
+                bearingDeg: bearingDeg,
+                dir: dir,
+                laneOffset: dir * laneOff,
+                halfRun: halfRun,
+                pos: ((seed % 100) / 100 - 0.5) * halfRun * 1.6,
+                speed: 5.5 + (seed % 5) * 1.1,
+                color: CAR_COLORS[seed % CAR_COLORS.length],
+              });
+            }
+          }
+          if (cars.length > 0) activeCarPools.set(br.id, cars);
+        }
+      }
+      // Clean out any pools for bridges no longer visible in viewport
+      for (const id of Array.from(activeCarPools.keys())) {
+        if (!keepIds.has(id)) activeCarPools.delete(id);
+      }
+    }
+
     function drawOneWayArrows(c, centerTop, realHalfW) {
-      const size = Math.max(8, Math.min(13, realHalfW * 1.15));
+      const size = Math.max(6.5, Math.min(10.5, realHalfW * 1.15));
       const arrowSprite = sprites && sprites.arrow;
       let distAccum = 28;
       for (let i = 1; i < centerTop.length; i++) {
@@ -620,7 +743,7 @@
         const seg = Math.hypot(b.x - a.x, b.y - a.y);
         if (seg < 2) continue;
         distAccum += seg;
-        if (distAccum < 58) continue;
+        if (distAccum < 60) continue;
         distAccum = 0;
         const mx = (a.x + b.x) * 0.5;
         const my = (a.y + b.y) * 0.5;
@@ -632,7 +755,7 @@
           c.drawImage(arrowSprite, -size * 0.5, -size * 0.5, size, size);
         } else {
           const half = size * 0.45;
-          c.fillStyle = 'rgba(248, 250, 252, 0.90)';
+          c.fillStyle = 'rgba(248, 250, 252, 0.88)';
           c.beginPath();
           c.moveTo(half, 0);
           c.lineTo(-half * 0.8, -half * 0.65);
@@ -658,7 +781,7 @@
         centerTop[centerTop.length - 1].x - centerTop[0].x,
         centerTop[centerTop.length - 1].y - centerTop[0].y
       );
-      if (spanPx < 120) return;
+      if (spanPx < 130) return;
       let angle = Math.atan2(b.y - a.y, b.x - a.x);
       if (angle > Math.PI / 2) angle -= Math.PI;
       if (angle < -Math.PI / 2) angle += Math.PI;
@@ -666,11 +789,11 @@
       c.save();
       c.translate(m.x, m.y);
       c.rotate(angle);
-      c.font = '700 11px system-ui, -apple-system, sans-serif';
+      c.font = '700 10.5px system-ui, -apple-system, sans-serif';
       c.textAlign = 'center';
       c.textBaseline = 'middle';
-      c.lineWidth = 3.5;
-      c.strokeStyle = 'rgba(15, 23, 42, 0.92)';
+      c.lineWidth = 3.2;
+      c.strokeStyle = 'rgba(15, 23, 42, 0.90)';
       c.strokeText(name, 0, 0);
       c.fillStyle = '#F8FAFC';
       c.fillText(name, 0, 0);
@@ -683,14 +806,13 @@
       const shaftH = shaftBotY - shaftTopY;
       if (shaftH <= 2) return;
 
-      // Ground shadow under pillar foot
-      c.fillStyle = 'rgba(2, 6, 23, 0.44)';
+      c.fillStyle = 'rgba(2, 6, 23, 0.36)';
       c.beginPath();
       c.ellipse(
         bx + shadowDx * 0.25 * h,
         by + shadowDy * 0.25 * h,
-        pierHalfW * 1.55,
-        pierHalfW * 0.85,
+        pierHalfW * 1.45,
+        pierHalfW * 0.80,
         0,
         0,
         Math.PI * 2
@@ -703,7 +825,6 @@
         return;
       }
 
-      // Fallback vector shaft when running in a minimal mock context
       c.fillStyle = '#CBD5E1';
       traceQuad(
         c,
@@ -724,16 +845,101 @@
       c.fill();
     }
 
-    function drawBridge(c, bridge, projection, vw, vh, zoom, tiltDeg, usedLabels) {
+    function getTrafficColorForSeg(segIdx, spans) {
+      if (!spans || !spans.length) return null;
+      for (let i = 0; i < spans.length; i++) {
+        const sp = spans[i];
+        if (segIdx >= sp.s && segIdx < sp.e) {
+          return sp.c === 2
+            ? { core: '#EF4444', casing: '#7F1D1D' }
+            : { core: '#FBBF24', casing: '#78350F' };
+        }
+      }
+      return null;
+    }
+
+    // Draw active route + live traffic indicator lines ON TOP of the elevated flyover deck.
+    function drawElevatedRouteAndTraffic(c, bridge, projection, liftPx, routeState, realHalfW) {
+      if (!routeState || !Array.isArray(routeState.route) || routeState.route.length < 2) return;
+      const route = routeState.route;
+      const b = bridge.bounds;
+      const pad = 0.00025;
+      const ramps = getRampLengths(bridge);
+      const split = typeof routeState.progressSegIdx === 'number' ? routeState.progressSegIdx : -1;
+      const activeCore = routeState.activeColor || '#4F7CFF';
+      const activeCasing = routeState.casingColor || '#0D1B3E';
+      const coreW = Math.max(3.6, Math.min(6.4, realHalfW * 0.62));
+      const casingW = coreW + 2.4;
+
+      let curRun = [];
+      let curStyle = null;
+      const flush = function () {
+        if (curRun.length >= 2 && curStyle) {
+          strokePath(c, curRun, curStyle.casing, casingW, null, 'round');
+          strokePath(c, curRun, curStyle.core, coreW, null, 'round');
+        }
+        curRun = [];
+        curStyle = null;
+      };
+
+      const liftAt = function (lat, lng, hdgDeg) {
+        const proj = projectOntoBridge(bridge, lat, lng, hdgDeg);
+        if (!proj || proj.dist > 14 || proj.align < 0.72) return null;
+        const h = rampFactor(proj.distAlong, bridge.totalLength, ramps.startRampM, bridge.connectedStart, bridge.connectedEnd, ramps.endRampM);
+        return liftPx * h;
+      };
+
+      for (let i = 0; i < route.length - 1; i++) {
+        const a = route[i];
+        const d = route[i + 1];
+        if ((a.lat < b.minLat - pad && d.lat < b.minLat - pad) ||
+            (a.lat > b.maxLat + pad && d.lat > b.maxLat + pad) ||
+            (a.lng < b.minLng - pad && d.lng < b.minLng - pad) ||
+            (a.lng > b.maxLng + pad && d.lng > b.maxLng + pad)) {
+          flush();
+          continue;
+        }
+        const segHdg = compassBearingDeg(a, d);
+        const la = liftAt(a.lat, a.lng, segHdg);
+        const ld = liftAt(d.lat, d.lng, segHdg);
+        if (la === null || ld === null) {
+          flush();
+          continue;
+        }
+        const pa = projection.fromLatLngToContainerPixel(new google.maps.LatLng(a.lat, a.lng));
+        const pd = projection.fromLatLngToContainerPixel(new google.maps.LatLng(d.lat, d.lng));
+        if (!pa || !pd || !Number.isFinite(pa.x) || !Number.isFinite(pd.x)) {
+          flush();
+          continue;
+        }
+        const completed = split >= 0 && i < split;
+        const tCol = completed ? null : getTrafficColorForSeg(i, routeState.spans);
+        const style = completed
+          ? { core: '#64748B', casing: '#1E293B' }
+          : (tCol || { core: activeCore, casing: activeCasing });
+        const ptA = { x: pa.x, y: pa.y - la };
+        const ptD = { x: pd.x, y: pd.y - ld };
+        if (curStyle && (curStyle.core !== style.core || curStyle.casing !== style.casing)) {
+          curRun.push(ptA);
+          flush();
+        }
+        if (curRun.length === 0) curRun.push(ptA);
+        curRun.push(ptD);
+        curStyle = style;
+      }
+      flush();
+    }
+
+    function drawBridge(c, bridge, projection, vw, vh, zoom, tiltDeg, usedLabels, routeState, nowMs, dtSec) {
       ensurePrepared(bridge);
       const rawPts = [];
       let anyVisible = false;
       const margin = 160;
       const total = bridge.totalLength;
       if (total < (bridge.onRoute ? 20 : 28)) return null;
-      const defaultRamp = Math.min(84, Math.max(42, total * 0.24));
-      const startRampM = bridge.rampStartM > 0 ? Math.max(36, bridge.rampStartM) : defaultRamp;
-      const endRampM = bridge.rampEndM > 0 ? Math.max(36, bridge.rampEndM) : defaultRamp;
+      const ramps = getRampLengths(bridge);
+      const startRampM = ramps.startRampM;
+      const endRampM = ramps.endRampM;
       const maxRampM = Math.max(startRampM, endRampM);
 
       for (let i = 0; i < bridge.path.length; i++) {
@@ -753,69 +959,39 @@
 
       const midLat = bridge.path[Math.floor(bridge.path.length / 2)].lat;
       const isOneWay = !!bridge.oneWay;
-      const nominalHalfM = isOneWay ? 4.3 : 7.8;
-      const minHalfW = isOneWay ? (zoom >= 15.5 ? 5.6 : 4.2) : (zoom >= 15.5 ? 8.6 : 6.2);
-      const maxHalfW = isOneWay ? 16 : 24;
+      // Sleeker, thinner flyover widths matching Google Maps road lines closely
+      const nominalHalfM = isOneWay ? 3.0 : 5.4;
+      const minHalfW = isOneWay ? (zoom >= 15.5 ? 4.0 : 3.2) : (zoom >= 15.5 ? 6.2 : 4.8);
+      const maxHalfW = isOneWay ? 10.5 : 16.5;
       const realHalfW = Math.max(minHalfW, Math.min(maxHalfW, metresToPixels(nominalHalfM, midLat, zoom)));
-      const tiltBoost = 0.78 + 0.42 * Math.min(1, tiltDeg / 45);
-      const liftPx = Math.max(16, Math.min(44, (isOneWay ? 22 : 28) * tiltBoost * (zoom >= 17 ? 1.1 : 0.92)));
-      const deckThickPx = Math.max(4.5, Math.min(8.5, liftPx * 0.24));
-      const shadowDx = realHalfW * 0.75;
-      const shadowDy = Math.max(8, liftPx * 0.42);
+      const liftPx = computeDeckLiftPx(isOneWay, bridge.layer, zoom, tiltDeg);
+      const deckThickPx = Math.max(3.2, Math.min(6.5, liftPx * 0.22));
+      const shadowDx = realHalfW * 0.65;
+      const shadowDy = Math.max(4, liftPx * 0.36);
 
       const geom = buildDeckGeometry(rawPts, realHalfW, liftPx, deckThickPx, shadowDx, shadowDy);
       if (!geom) return null;
 
-      // 1. Soft cast shadow on ground under the elevated viaduct (shows open gap below road)
+      // 1. Soft cast shadow on ground under the elevated viaduct
       c.save();
-      c.fillStyle = 'rgba(2, 6, 23, 0.36)';
+      c.fillStyle = 'rgba(2, 6, 23, 0.30)';
       traceRibbon(c, geom.leftShadow, geom.rightShadow);
       c.fill();
       c.restore();
 
-      // 1b. Ground touchdown asphalt apron at unconnected entry/exit ramp ends
-      const drawApron = function (idx, dirSign) {
-        const p = rawPts[idx];
-        const nextIdx = Math.max(0, Math.min(rawPts.length - 1, idx + dirSign));
-        const q = rawPts[nextIdx];
-        if (!p || !q) return;
-        const tx = q.x - p.x;
-        const ty = q.y - p.y;
-        const tLen = Math.hypot(tx, ty) || 1;
-        const ux = (tx / tLen) * Math.min(26, realHalfW * 2.4);
-        const uy = (ty / tLen) * Math.min(26, realHalfW * 2.4);
-        const norm = geom.normals[idx];
-        const w = realHalfW * 1.02;
-        c.save();
-        c.fillStyle = 'rgba(47, 59, 76, 0.85)';
-        traceQuad(
-          c,
-          { x: p.x + norm.x * w, y: p.y + norm.y * w },
-          { x: p.x - norm.x * w, y: p.y - norm.y * w },
-          { x: p.x - ux - norm.x * w * 0.88, y: p.y - uy - norm.y * w * 0.88 },
-          { x: p.x - ux + norm.x * w * 0.88, y: p.y - uy + norm.y * w * 0.88 }
-        );
-        c.fill();
-        // Crisp white chevron bar marking ground-level ramp mouth
-        c.strokeStyle = 'rgba(226, 232, 240, 0.65)';
-        c.lineWidth = 1.4;
-        c.beginPath();
-        c.moveTo(p.x + norm.x * w * 0.82, p.y + norm.y * w * 0.82);
-        c.lineTo(p.x - norm.x * w * 0.82, p.y - norm.y * w * 0.82);
-        c.stroke();
-        c.restore();
-      };
-      if (!bridge.connectedStart) drawApron(0, 1);
-      if (!bridge.connectedEnd) drawApron(rawPts.length - 1, -1);
+      // 1b. Animated 3D cars beneath crossing roads (ONLY in nav mode and when rider is close)
+      if (activeCarPools.has(bridge.id)) {
+        updateAndDrawCarsBeneath(c, bridge, projection, zoom, nowMs, dtSec);
+      }
 
-      // 2. Open-air concrete support piers / pillars rising from ground to deck soffit
-      //    (placed along the raised middle span where h >= 0.78; sloped ends use retaining walls)
+      // 2. Open-air concrete support piers (NEVER placed on a crossing road beneath!)
       const pierIndices = computePierIndices(bridge.cum, total, 44, maxRampM, bridge.connectedStart, bridge.connectedEnd);
-      const pierHalfW = Math.max(2.6, Math.min(5.2, realHalfW * (isOneWay ? 0.28 : 0.2)));
+      const pierHalfW = Math.max(2.1, Math.min(4.2, realHalfW * (isOneWay ? 0.27 : 0.20)));
       for (let k = 0; k < pierIndices.length; k++) {
         const idx = pierIndices[k];
         const p = rawPts[idx];
         if (!p || p.h < 0.78) continue;
+        if (isPierBlockedByRoad(bridge, bridge.cum[idx])) continue;
         const norm = geom.normals[idx];
         const lift = liftPx * p.h;
         const deckThick = deckThickPx * Math.min(1, p.h * 1.6);
@@ -823,15 +999,12 @@
           drawPierColumn(c, p.x, p.y, pierHalfW, lift, deckThick, shadowDx, shadowDy, p.h);
         } else {
           for (const side of [-0.46, 0.46]) {
-            const bx = p.x + norm.x * realHalfW * side;
-            const by = p.y + norm.y * realHalfW * side;
-            drawPierColumn(c, bx, by, pierHalfW, lift, deckThick, shadowDx, shadowDy, p.h);
+            drawPierColumn(c, p.x + norm.x * realHalfW * side, p.y + norm.y * realHalfW * side, pierHalfW, lift, deckThick, shadowDx, shadowDy, p.h);
           }
         }
-        // Horizontal concrete pier cap crossbeam right beneath the deck soffit
         const capTopY = p.y - lift + deckThick * 0.52;
-        const capBotY = p.y - lift + deckThick * 1.38;
-        const capHalfW = realHalfW * 0.88;
+        const capBotY = p.y - lift + deckThick * 1.32;
+        const capHalfW = realHalfW * 0.86;
         c.fillStyle = '#64748B';
         traceQuad(
           c,
@@ -843,7 +1016,9 @@
         c.fill();
       }
 
-      // 2b. Solid tapered concrete retaining walls (abutments) on sloped entry/exit ramps ONLY (h < 0.78)
+      // 2b. Solid tapered concrete retaining abutment walls on sloped entry/exit ramps ONLY (h < 0.78)
+      c.save();
+      c.globalAlpha = 0.86;
       for (let i = 0; i < rawPts.length - 1; i++) {
         const hMid = (rawPts[i].h + rawPts[i + 1].h) * 0.5;
         if (hMid <= 0.015 || hMid >= 0.78) continue;
@@ -852,16 +1027,14 @@
         const inStartRamp = !bridge.connectedStart && dStart <= startRampM;
         const inEndRamp = !bridge.connectedEnd && dEnd <= endRampM;
         if (!inStartRamp && !inEndRamp) continue;
-
         c.fillStyle = '#475569';
         traceQuad(c, geom.leftTop[i], geom.leftTop[i + 1], geom.leftBot[i + 1], geom.leftBot[i]);
         c.fill();
         c.fillStyle = '#94A3B8';
         traceQuad(c, geom.rightTop[i], geom.rightTop[i + 1], geom.rightBot[i + 1], geom.rightBot[i]);
         c.fill();
-        // Vertical concrete expansion joint rib along the ramp retaining wall
-        c.strokeStyle = 'rgba(15, 23, 42, 0.42)';
-        c.lineWidth = 0.9;
+        c.strokeStyle = 'rgba(15, 23, 42, 0.36)';
+        c.lineWidth = 0.75;
         c.beginPath();
         c.moveTo(geom.leftTop[i].x, geom.leftTop[i].y);
         c.lineTo(geom.leftBot[i].x, geom.leftBot[i].y);
@@ -870,7 +1043,7 @@
         c.stroke();
       }
 
-      // 3. Thin concrete deck slab fascia (leaves middle underside open so pillars stay visible!)
+      // 3. Thin concrete deck slab fascia (open underside so piers & roads beneath show clearly)
       for (let i = 0; i < rawPts.length - 1; i++) {
         if ((rawPts[i].h + rawPts[i + 1].h) * 0.5 <= 0.03) continue;
         c.fillStyle = '#475569';
@@ -879,60 +1052,60 @@
         c.fillStyle = '#94A3B8';
         traceQuad(c, geom.rightTop[i], geom.rightTop[i + 1], geom.rightFascia[i + 1], geom.rightFascia[i]);
         c.fill();
-        c.strokeStyle = 'rgba(15, 23, 42, 0.72)';
-        c.lineWidth = 1.1;
-        c.beginPath();
-        c.moveTo(geom.leftFascia[i].x, geom.leftFascia[i].y);
-        c.lineTo(geom.leftFascia[i + 1].x, geom.leftFascia[i + 1].y);
-        c.moveTo(geom.rightFascia[i].x, geom.rightFascia[i].y);
-        c.lineTo(geom.rightFascia[i + 1].x, geom.rightFascia[i + 1].y);
-        c.stroke();
       }
+      c.restore();
 
-      // 4. Elevated dark slate asphalt deck surface using reusable pre-baked pattern
+      // 4. Translucent elevated dark slate asphalt deck (lets road lines & 3D cars beneath show through)
+      c.save();
+      c.globalAlpha = bridge.layer >= 2 ? 0.80 : 0.76;
       c.fillStyle = (sprites && sprites.asphaltPattern) ? sprites.asphaltPattern : '#2F3B4C';
       traceRibbon(c, geom.leftTop, geom.rightTop);
       c.fill();
-      const innerL = geom.leftTop.map((p, i) => lerpPt(p, geom.rightTop[i], 0.14));
-      const innerR = geom.leftTop.map((p, i) => lerpPt(p, geom.rightTop[i], 0.86));
-      c.fillStyle = 'rgba(71, 85, 105, 0.35)';
-      traceRibbon(c, innerL, innerR);
-      c.fill();
 
-      // 5. Outer bright concrete curbs + green strips + lane markings (1-way vs 2-way)
-      const curbW = Math.max(1.4, realHalfW * 0.14);
-      const greenW = Math.max(1.2, realHalfW * 0.11);
+      // 5. Crisp thin curbs + green edge strips + lane dividers (skip curb ends at connected junctions)
+      const curbStart = bridge.connectedStart ? 1 : 0;
+      const curbEnd = bridge.connectedEnd ? Math.max(curbStart + 1, geom.leftTop.length - 1) : geom.leftTop.length;
+      const lCurbPts = geom.leftTop.slice(curbStart, curbEnd);
+      const rCurbPts = geom.rightTop.slice(curbStart, curbEnd);
+      const curbW = Math.max(1.0, realHalfW * 0.13);
+      const greenW = Math.max(0.95, realHalfW * 0.11);
       const gLeft = geom.leftTop.map((p, i) => lerpPt(p, geom.rightTop[i], 0.11));
       const gRight = geom.leftTop.map((p, i) => lerpPt(p, geom.rightTop[i], 0.89));
 
-      strokePath(c, geom.leftTop, '#CBD5E1', curbW, null, 'butt');
-      strokePath(c, geom.rightTop, '#E2E8F0', curbW, null, 'butt');
+      strokePath(c, lCurbPts, '#CBD5E1', curbW, null, 'butt');
+      strokePath(c, rCurbPts, '#E2E8F0', curbW, null, 'butt');
       strokePath(c, gLeft, '#4ADE80', greenW, null, 'butt');
       strokePath(c, gRight, '#4ADE80', greenW, null, 'butt');
 
-      const dashLen = Math.max(5, realHalfW * 0.55);
-      const dashGap = Math.max(5, realHalfW * 0.5);
-      const dashW = Math.max(1.1, realHalfW * 0.09);
+      const dashLen = Math.max(4.5, realHalfW * 0.58);
+      const dashGap = Math.max(4.5, realHalfW * 0.52);
+      const dashW = Math.max(0.95, realHalfW * 0.09);
 
       if (isOneWay) {
-        if (bridge.lanes >= 2 && realHalfW >= 8) {
-          strokePath(c, geom.centerTop, 'rgba(248, 250, 252, 0.90)', dashW, [dashLen, dashGap], 'butt');
+        if (bridge.lanes >= 2 && realHalfW >= 6.5) {
+          strokePath(c, geom.centerTop, 'rgba(248, 250, 252, 0.88)', dashW, [dashLen, dashGap], 'butt');
         }
         drawOneWayArrows(c, geom.centerTop, realHalfW);
       } else {
         const laneL = geom.leftTop.map((p, i) => lerpPt(p, geom.rightTop[i], 0.28));
         const laneR = geom.leftTop.map((p, i) => lerpPt(p, geom.rightTop[i], 0.72));
-        strokePath(c, geom.centerTop, '#4ADE80', Math.max(1.4, greenW * 0.95), null, 'butt');
-        if (realHalfW >= 9) {
-          strokePath(c, laneL, 'rgba(248, 250, 252, 0.92)', dashW, [dashLen, dashGap], 'butt');
-          strokePath(c, laneR, 'rgba(248, 250, 252, 0.92)', dashW, [dashLen, dashGap], 'butt');
+        strokePath(c, geom.centerTop, '#4ADE80', Math.max(1.1, greenW * 0.92), null, 'butt');
+        if (realHalfW >= 7.5) {
+          strokePath(c, laneL, 'rgba(248, 250, 252, 0.88)', dashW, [dashLen, dashGap], 'butt');
+          strokePath(c, laneR, 'rgba(248, 250, 252, 0.88)', dashW, [dashLen, dashGap], 'butt');
         } else {
-          strokePath(c, geom.centerTop, 'rgba(248, 250, 252, 0.92)', dashW, [dashLen, dashGap], 'butt');
+          strokePath(c, geom.centerTop, 'rgba(248, 250, 252, 0.88)', dashW, [dashLen, dashGap], 'butt');
         }
       }
+      c.restore();
 
-      // 6. Road/flyover name label rendered once per unique name per frame
-      if (bridge.name && realHalfW >= 7.5) {
+      // 6. Active route + live traffic indicator lines ON TOP of the elevated flyover deck
+      if (routeState && routeState.route && routeState.route.length >= 2) {
+        drawElevatedRouteAndTraffic(c, bridge, projection, liftPx, routeState, realHalfW);
+      }
+
+      // 7. Flyover name label
+      if (bridge.name && realHalfW >= 6) {
         drawBridgeLabel(c, geom.centerTop, bridge.name, vw, vh, usedLabels);
       }
 
@@ -955,76 +1128,46 @@
       } catch (_) {}
     }
 
-    function findRiderDeckLift(riderLat, riderLng, zoom, tiltDeg) {
+    // Works for ALL prebuilt flyovers (not just OSM onRoute tags) when navigating or test riding!
+    function findRiderDeckLift(visibleBridges, rider, zoom, tiltDeg) {
       let bestLift = 0;
-      const latScale = 111320;
-      const lonScale = 111320 * Math.cos((riderLat * Math.PI) / 180);
-      const rampLen = 78;
-
-      for (let b = 0; b < bridges.length; b++) {
-        const bridge = bridges[b];
-        if (!bridge.onRoute) continue;
-        ensurePrepared(bridge);
-        const maxDistM = bridge.oneWay ? 9.5 : 13.5;
-        const isOneWay = !!bridge.oneWay;
-        const tiltBoost = 0.78 + 0.42 * Math.min(1, tiltDeg / 45);
-        const liftPx = Math.max(16, Math.min(44, (isOneWay ? 22 : 28) * tiltBoost * (zoom >= 17 ? 1.1 : 0.92)));
-        const total = bridge.totalLength;
-        const defaultRamp = Math.min(84, Math.max(42, total * 0.24));
-        const startRampM = bridge.rampStartM > 0 ? Math.max(36, bridge.rampStartM) : defaultRamp;
-        const endRampM = bridge.rampEndM > 0 ? Math.max(36, bridge.rampEndM) : defaultRamp;
-        for (let i = 0; i < bridge.path.length - 1; i++) {
-          const a = bridge.path[i];
-          const c = bridge.path[i + 1];
-          const ax = (a.lng - riderLng) * lonScale;
-          const ay = (a.lat - riderLat) * latScale;
-          const bx = (c.lng - riderLng) * lonScale;
-          const by = (c.lat - riderLat) * latScale;
-          const dx = bx - ax;
-          const dy = by - ay;
-          const lenSq = dx * dx + dy * dy;
-          let t = 0;
-          if (lenSq > 0.001) {
-            t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lenSq));
-          }
-          const dist = Math.hypot(ax + dx * t, ay + dy * t);
-          if (dist <= maxDistM) {
-            const distAlong = bridge.cum[i] + (bridge.cum[i + 1] - bridge.cum[i]) * t;
-            const h = rampFactor(distAlong, total, startRampM, bridge.connectedStart, bridge.connectedEnd, endRampM);
-            const lift = liftPx * h;
-            if (lift > bestLift) bestLift = lift;
-          }
-        }
+      const list = visibleBridges && visibleBridges.length ? visibleBridges : bridges;
+      for (let b = 0; b < list.length; b++) {
+        const bridge = list[b];
+        const maxDistM = bridge.oneWay ? 11.5 : 14.5;
+        const proj = projectOntoBridge(bridge, rider.lat, rider.lng, rider.heading);
+        if (!proj || proj.dist > maxDistM || proj.align < 0.72) continue;
+        const ramps = getRampLengths(bridge);
+        const h = rampFactor(proj.distAlong, bridge.totalLength, ramps.startRampM, bridge.connectedStart, bridge.connectedEnd, ramps.endRampM);
+        const lift = computeDeckLiftPx(!!bridge.oneWay, bridge.layer, zoom, tiltDeg) * h;
+        if (lift > bestLift) bestLift = lift;
       }
       return bestLift;
     }
 
-    function drawElevatedRider(c, projection, zoom, tiltDeg) {
-      if (!riderProvider) return;
-      let r = null;
-      try { r = riderProvider(); } catch (_) { return; }
-      if (!r || !Number.isFinite(r.lat) || !Number.isFinite(r.lng) || !r.svgUrl) {
+    function drawElevatedRider(c, visibleBridges, projection, zoom, tiltDeg, rider) {
+      if (!rider || !Number.isFinite(rider.lat) || !Number.isFinite(rider.lng) || !rider.svgUrl) {
         setMapRiderVisible(true);
         return;
       }
-      const lift = findRiderDeckLift(r.lat, r.lng, zoom, tiltDeg);
-      if (lift < 2) {
+      const lift = findRiderDeckLift(visibleBridges, rider, zoom, tiltDeg);
+      if (lift < 1.5) {
         setMapRiderVisible(true);
         return;
       }
-      const cp = projection.fromLatLngToContainerPixel(new google.maps.LatLng(r.lat, r.lng));
+      const cp = projection.fromLatLngToContainerPixel(new google.maps.LatLng(rider.lat, rider.lng));
       if (!cp || !Number.isFinite(cp.x) || !Number.isFinite(cp.y)) {
         setMapRiderVisible(true);
         return;
       }
 
-      if (riderImgSrc !== r.svgUrl) {
-        riderImgSrc = r.svgUrl;
+      if (riderImgSrc !== rider.svgUrl) {
+        riderImgSrc = rider.svgUrl;
         const img = new Image();
         img.onload = function () {
-          if (riderImgSrc === r.svgUrl) scheduleRender();
+          if (riderImgSrc === rider.svgUrl) scheduleRender();
         };
-        img.src = r.svgUrl;
+        img.src = rider.svgUrl;
         riderImg = img;
       }
       if (!riderImg || !riderImg.complete) {
@@ -1033,11 +1176,10 @@
       }
 
       setMapRiderVisible(false);
-      // Contact shadow directly on the elevated deck under the scooter
       c.save();
       c.fillStyle = 'rgba(2, 6, 23, 0.42)';
       c.beginPath();
-      c.ellipse(cp.x, cp.y - lift + 7, 15, 9, 0, 0, Math.PI * 2);
+      c.ellipse(cp.x, cp.y - lift + 7, 14, 8, 0, 0, Math.PI * 2);
       c.fill();
       c.drawImage(riderImg, cp.x - 29, cp.y - lift - 29, 58, 58);
       c.restore();
@@ -1068,35 +1210,34 @@
       if (!anyVisible || pts.length < 2) return null;
 
       if (zoom >= 12.0) {
-        // Mid-zoom simplified elevated ribbon + soft shadow
-        const w = zoom >= 14.0 ? (bridge.oneWay ? 5.5 : 8.5) : (bridge.oneWay ? 3.5 : 5.5);
+        const w = zoom >= 14.0 ? (bridge.oneWay ? 4.4 : 6.8) : (bridge.oneWay ? 2.8 : 4.4);
         c.save();
+        c.globalAlpha = 0.85;
         c.lineCap = 'round';
         c.lineJoin = 'round';
-        c.strokeStyle = 'rgba(2, 6, 23, 0.35)';
-        c.lineWidth = w + 1.5;
+        c.strokeStyle = 'rgba(2, 6, 23, 0.30)';
+        c.lineWidth = w + 1.2;
         c.beginPath();
-        c.moveTo(pts[0].x + 2, pts[0].y + 3);
-        for (let i = 1; i < pts.length; i++) c.lineTo(pts[i].x + 2, pts[i].y + 3);
+        c.moveTo(pts[0].x + 1.5, pts[0].y + 2);
+        for (let i = 1; i < pts.length; i++) c.lineTo(pts[i].x + 1.5, pts[i].y + 2);
         c.stroke();
 
         c.strokeStyle = '#334155';
         c.lineWidth = w;
         c.beginPath();
-        c.moveTo(pts[0].x, pts[0].y - 3);
-        for (let i = 1; i < pts.length; i++) c.lineTo(pts[i].x, pts[i].y - 3);
+        c.moveTo(pts[0].x, pts[0].y - 2);
+        for (let i = 1; i < pts.length; i++) c.lineTo(pts[i].x, pts[i].y - 2);
         c.stroke();
 
         c.strokeStyle = '#4ADE80';
-        c.lineWidth = Math.max(1.2, w * 0.24);
+        c.lineWidth = Math.max(1.0, w * 0.24);
         c.beginPath();
-        c.moveTo(pts[0].x, pts[0].y - 3);
-        for (let i = 1; i < pts.length; i++) c.lineTo(pts[i].x, pts[i].y - 3);
+        c.moveTo(pts[0].x, pts[0].y - 2);
+        for (let i = 1; i < pts.length; i++) c.lineTo(pts[i].x, pts[i].y - 2);
         c.stroke();
         c.restore();
       } else {
-        // Low-zoom (100-150 km overview): crisp glowing flyover marker line
-        const w = zoom >= 10.0 ? 2.6 : 1.9;
+        const w = zoom >= 10.0 ? 2.4 : 1.8;
         c.save();
         c.lineCap = 'round';
         c.lineJoin = 'round';
@@ -1152,6 +1293,7 @@
       ctx.clearRect(0, 0, vw, vh);
 
       if (!enabled || !bridges.length) {
+        activeCarPools.clear();
         setMapRiderVisible(true);
         return;
       }
@@ -1161,14 +1303,24 @@
         report('viaduct waiting: projection not ready');
         return;
       }
+
       const zoom = map.getZoom() || 17;
       const tiltDeg = map.getTilt() || 0;
       const usedLabels = Object.create(null);
       const cull = getCullBounds();
-
-      let rendered = 0;
-      let samplePt = null;
       const fullDetail = zoom >= 15.0;
+
+      let rider = null;
+      if (riderProvider) {
+        try { rider = riderProvider(); } catch (_) {}
+      }
+      let routeState = null;
+      if (routeProvider) {
+        try { routeState = routeProvider(); } catch (_) {}
+      }
+      const navMode = !!(routeState && routeState.navMode);
+
+      const visible = [];
       for (let i = 0; i < bridges.length; i++) {
         const br = bridges[i];
         if (cull && br.bounds) {
@@ -1177,8 +1329,32 @@
             continue;
           }
         }
+        visible.push(br);
+      }
+
+      if (fullDetail) {
+        // Draw lower layer first, shorter ramps behind longer main viaducts (fixes double-decker overlap!)
+        visible.sort(function (a, b) {
+          if ((a.layer || 1) !== (b.layer || 1)) return (a.layer || 1) - (b.layer || 1);
+          const la = a.totalLength || (a.rawPts ? a.rawPts.length : 0);
+          const lb = b.totalLength || (b.rawPts ? b.rawPts.length : 0);
+          return la - lb;
+        });
+        syncCarPoolsForNav(visible, navMode, rider);
+      } else if (activeCarPools.size > 0) {
+        activeCarPools.clear();
+      }
+
+      const nowMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      const dtSec = lastCarTickMs > 0 ? Math.min(0.08, Math.max(0.008, (nowMs - lastCarTickMs) / 1000)) : 0.016;
+      lastCarTickMs = nowMs;
+
+      let rendered = 0;
+      let samplePt = null;
+      for (let i = 0; i < visible.length; i++) {
+        const br = visible[i];
         const pt = fullDetail
-          ? drawBridge(ctx, br, projection, vw, vh, zoom, tiltDeg, usedLabels)
+          ? drawBridge(ctx, br, projection, vw, vh, zoom, tiltDeg, usedLabels, routeState, nowMs, dtSec)
           : drawOverviewLine(ctx, br, projection, vw, vh, zoom);
         if (pt) {
           rendered++;
@@ -1186,17 +1362,22 @@
         }
       }
 
-      // Draw rider ON TOP of elevated flyover deck whenever route puts them on a flyover
+      // Draw rider ON TOP of elevated flyover deck whenever aligned along any flyover!
       if (fullDetail) {
-        drawElevatedRider(ctx, projection, zoom, tiltDeg);
+        drawElevatedRider(ctx, visible, projection, zoom, tiltDeg, rider);
       } else {
         setMapRiderVisible(true);
       }
 
       if (rendered > 0 && samplePt) {
-        report('viaduct draw: ' + rendered + '/' + bridges.length + ' visible @ (' + Math.round(samplePt.x) + ',' + Math.round(samplePt.y) + ') z=' + zoom.toFixed(1) + ' lod=' + (fullDetail ? '3d' : (zoom >= 12 ? 'ribbon' : 'overview')));
+        report('viaduct draw: ' + rendered + '/' + bridges.length + ' visible z=' + zoom.toFixed(1) + ' lod=' + (fullDetail ? '3d' : (zoom >= 12 ? 'ribbon' : 'overview')) + ' cars=' + activeCarPools.size);
       } else {
         report('viaduct draw: 0/' + bridges.length + ' in viewport z=' + zoom.toFixed(1));
+      }
+
+      // Keep animating ONLY while nav mode cars beneath a nearby flyover are active
+      if (enabled && fullDetail && activeCarPools.size > 0) {
+        scheduleRender();
       }
     }
 
@@ -1207,20 +1388,14 @@
     }
 
     const overlay = new google.maps.OverlayView();
-    overlay.onAdd = function () {
-      ensureCanvas();
-    };
+    overlay.onAdd = function () { ensureCanvas(); };
     overlay.draw = scheduleRender;
     overlay.onRemove = function () {
+      activeCarPools.clear();
       setMapRiderVisible(true);
-      if (rafId !== null) {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
+      if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
       if (canvas && canvas.parentNode) canvas.parentNode.removeChild(canvas);
-      canvas = null;
-      ctx = null;
-      sprites = null;
+      canvas = null; ctx = null; sprites = null;
     };
     overlay.setMap(map);
 
@@ -1250,7 +1425,7 @@
     api.setBridges = function (decks, skipStitch) {
       nearbyBridges = buildBridgeList(decks || [], !!skipStitch);
       bridges = nearbyBridges.length > 0 ? nearbyBridges : routeBridges;
-      report('viaduct data: ' + bridges.length + ' bridge(s) (' + nearbyBridges.length + ' nearby, ' + routeBridges.length + ' on-route) enabled=' + enabled);
+      report('viaduct data: ' + bridges.length + ' bridge(s) enabled=' + enabled);
       scheduleRender();
     };
     api.setPack = function (pack) {
@@ -1272,11 +1447,13 @@
           name: d.n || '',
           oneWay: d.o === 1,
           lanes: d.l || 0,
+          layer: d.y || 1,
           shape: d.s || null,
           cs: d.cs === 1,
           ce: d.ce === 1,
           rs: d.rs || 0,
           re: d.re || 0,
+          x: Array.isArray(d.x) ? d.x : [],
           onRoute: false,
         };
       }
@@ -1309,7 +1486,10 @@
     };
     api.setEnabled = function (on) {
       enabled = !!on;
-      if (!enabled) setMapRiderVisible(true);
+      if (!enabled) {
+        activeCarPools.clear();
+        setMapRiderVisible(true);
+      }
       report('viaduct enabled=' + enabled + ' bridges=' + bridges.length);
       scheduleRender();
     };
@@ -1318,14 +1498,19 @@
       riderProvider = typeof fn === 'function' ? fn : null;
       scheduleRender();
     };
+    api.setRouteProvider = function (fn) {
+      routeProvider = typeof fn === 'function' ? fn : null;
+      scheduleRender();
+    };
     api.refreshRider = scheduleRender;
     api.destroy = function () {
+      activeCarPools.clear();
       setMapRiderVisible(true);
       extraListeners.forEach(function (l) { if (l && l.remove) l.remove(); });
       if (root.removeEventListener) root.removeEventListener('resize', scheduleRender);
       overlay.setMap(null);
     };
-    report('viaduct overlay ready (fixed canvas + sprites + stitch)');
+    report('viaduct overlay ready (v3 thin+translucent+traffic+cars)');
     return api;
   }
 
@@ -1335,9 +1520,9 @@
       rampFactor,
       metresToPixels,
       computePierIndices,
+      computeDeckLiftPx,
       simplifyPath,
       classifyShape,
-      stitchRawBridges,
       smoothLatLng,
       densifyLatLng,
       buildDeckGeometry,

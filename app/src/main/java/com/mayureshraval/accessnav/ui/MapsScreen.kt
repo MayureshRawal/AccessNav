@@ -8286,6 +8286,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 let lastActiveLabel = null;
                 let progressSegIdx = -1;
                 let progressPt = null;
+                let isNavCameraOn = false;
 
                 window.gm_authFailure = function() {
                   AccessBridge.onMapError('Google Maps API key authentication failed (gm_authFailure).');
@@ -8442,7 +8443,22 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                               marker: scooterMarker,
                               lat: pos.lat(),
                               lng: pos.lng(),
+                              heading: (typeof curMarkerHead === 'number' ? curMarkerHead : undefined),
                               svgUrl: riderSvg(lastRelDeg || 0, currentTravelMode || 0)
+                            };
+                          });
+                        }
+                        if (flyoverDeck && typeof flyoverDeck.setRouteProvider === 'function') {
+                          flyoverDeck.setRouteProvider(function() {
+                            const st = routeStyle(currentTravelMode);
+                            return {
+                              navMode: !!(isNavCameraOn || practiceEnabled),
+                              route: lastRoute || null,
+                              spans: lastSpans || [],
+                              progressSegIdx: progressSegIdx,
+                              progressPt: progressPt,
+                              activeColor: st.innerColor,
+                              casingColor: st.outerColor
                             };
                           });
                         }
@@ -8602,6 +8618,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 }
 
                 window.setNavCameraMode = function(on) {
+                  isNavCameraOn = !!on;
+                  if (flyoverDeck && typeof flyoverDeck.refreshRider === 'function') flyoverDeck.refreshRider();
                   if (!map) return;
                   map.setOptions({
                     padding: on ? { top: 200, bottom: 130, left: 0, right: 0 } : { top: 75, bottom: 190, left: 0, right: 0 }
@@ -9141,6 +9159,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     clearActiveLinesOnly();
                     drawActiveLinesOnly(lastRoute, lastSpans);
                   }
+                  if (flyoverDeck && typeof flyoverDeck.refreshRider === 'function') flyoverDeck.refreshRider();
                 };
 
                 window.setTravelMode = function(modeVal) {
@@ -9461,6 +9480,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   if (changed && lastRoute && lastRoute.length >= 2) {
                     drawRouteLines(lastRoute, lastSpans, lastAlts, lastActiveLabel);
                   }
+                  if (flyoverDeck && typeof flyoverDeck.refreshRider === 'function') flyoverDeck.refreshRider();
                   if (practiceLine) { practiceLine.setMap(null); practiceLine = null; }
                   practiceMarkers.forEach(marker => marker.setMap(null));
                   practiceMarkers = [];
