@@ -27,7 +27,7 @@ import java.util.Date
 import java.util.Locale
 
 /** Interactive trip replay with GPS accuracy, speed, prompts, reroutes, RoadSense events, jump-to-spot, and section export. */
-class RideReplayScreen(host: MainActivity, private val id: Long) : Screen(host) {
+class RideReplayScreen(host: MainActivity, private val tripId: Long) : Screen(host) {
 
     private val handler = Handler(Looper.getMainLooper())
     private var trip: Trip? = null
@@ -76,7 +76,7 @@ class RideReplayScreen(host: MainActivity, private val id: Long) : Screen(host) 
             isFocusable = true
             contentDescription = "Back to Trip"
             setPadding(ui.dp(4), 0, ui.dp(14), ui.dp(4))
-            setOnClickListener { host.showTrip(id) }
+            setOnClickListener { host.showTrip(tripId) }
         }
         val header = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -117,7 +117,7 @@ class RideReplayScreen(host: MainActivity, private val id: Long) : Screen(host) 
     }
 
     override fun onShow() {
-        val loadedTrip = TripStore.all(host).firstOrNull { it.id == id }
+        val loadedTrip = TripStore.all(host).firstOrNull { it.id == tripId }
         if (loadedTrip == null) {
             host.showTab(MainActivity.Tab.TRIPS)
             return
@@ -133,7 +133,7 @@ class RideReplayScreen(host: MainActivity, private val id: Long) : Screen(host) 
         val correctedJerks = RoadSenseCorrections.applyCorrections(loadedTrip.id, loadedTrip.jerks, corrections)
         problems = RideReplay.findProblemSpots(points, events, correctedJerks)
 
-        mapView.set(points, Prefs.ROUTE_SPEED, 0, 0)
+        mapView.set(points, Prefs.ROUTE_SPEED)
         val problemIndices = problems.mapNotNull { spot ->
             RideReplay.indexAt(points, spot.atMs).takeIf { it >= 0 }
         }.toSet()
