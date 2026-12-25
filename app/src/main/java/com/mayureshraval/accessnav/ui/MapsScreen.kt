@@ -284,6 +284,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var trafficRoadViewport: RoadViewport? = null
     private var trafficRoadRequest = false
     private var trafficRoadRetryAt = 0L
+    private var browseTrafficInFlight = false
+    private var nextBrowseTrafficAt = 0L
     private var bundledPackLoading = false
     private var bundledPackPushedToJs = false
     private var layerPopupOpen = false
@@ -2412,6 +2414,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
 
         @JavascriptInterface
+        fun onBrowseTrafficProbes(payload: String) {
+            if (payload.length <= 2500) host.runOnUiThread { fetchBrowseTraffic(payload) }
+        }
+
+        @JavascriptInterface
         fun onCameraHeading(deg: Float) {
             val normalized = normalizeHeadingDeg(deg)
             host.runOnUiThread {
@@ -2919,7 +2926,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     pointBudget -= road.points.size
                     val flat = JSONArray()
                     for (point in road.points) flat.put(point.lat).put(point.lng)
-                    payload.put(JSONArray().put(road.id).put(if (road.oneWay) 1 else 0).put(flat))
+                    payload.put(JSONArray().put(road.id).put(if (road.oneWay) 1 else 0).put(flat).put(road.priority))
                 }
             }
             host.runOnUiThread {
@@ -2929,6 +2936,65 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 } else if (mapReady && !host.isDestroyed) {
                     trafficRoadViewport = bounds
                     jsEval("window.setTrafficRoads($payload); window.requestTrafficViewport();")
+                }
+            }
+        }.start()
+    }
+
+    private data class TrafficProbe(val id: Long, val direction: Int, val points: List<GeoPoint>)
+
+    private fun fetchBrowseTraffic(payload: String) {
+        if (!screenVisible || !mapReady || !trafficOn || navActive || externalNavSnap != null ||
+            !prefs.showMapVehicles || browseTrafficInFlight || !hasApiKey ||
+            SystemClock.elapsedRealtime() < nextBrowseTrafficAt || prefs.isMapsManualLimitReached()
+        ) return
+        val requested = runCatching { JSONArray(payload) }.getOrNull() ?: return
+        val probes = (0 until minOf(requested.length(), 2)).mapNotNull { index ->
+            val row = requested.optJSONArray(index) ?: return@mapNotNull null
+            val id = row.optLong(0)
+            val direction = row.optInt(1)
+            if (id <= 0 || direction !in listOf(-1, 1) || row.length() != 8) return@mapNotNull null
+            val points = (2..6 step 2).map { i ->
+                val lat = row.optDouble(i, Double.NaN)
+                val lng = row.optDouble(i + 1, Double.NaN)
+                if (lat !in -90.0..90.0 || lng !in -180.0..180.0) return@mapNotNull null
+                GeoPoint(lat, lng)
+            }
+            if (points.zipWithNext().any { (a, b) -> distanceMeters(a, b) !in 20.0..650.0 }) return@mapNotNull null
+            TrafficProbe(id, direction, points)
+        }
+        if (probes.isEmpty()) return
+        browseTrafficInFlight = true
+        nextBrowseTrafficAt = SystemClock.elapsedRealtime() + 60_000L
+        Thread {
+            val results = JSONArray()
+            try {
+                for (probe in probes) {
+                    if (prefs.isMapsManualLimitReached()) break
+                    val key = apiKey
+                    if (key.isEmpty()) break
+                    prefs.recordMapsApiUse()
+                    val route = executeComputeRoutes(key, probe.points.first(), probe.points.last(), "DRIVE",
+                        requestTraffic = true, requestAlternatives = false,
+                        via = listOf(probe.points[1]), trafficProbe = true).firstOrNull() ?: continue
+                    if (!route.trafficAware) continue
+                    val points = JSONArray()
+                    for (p in route.points) points.put(JSONObject().put("lat", p.latitude).put("lng", p.longitude))
+                    val spans = JSONArray()
+                    for (interval in RouteTrafficLogic.buildColoredSpans(route.points.size, route.trafficIntervals)) {
+                        val code = when (interval.speed) {
+                            RouteTrafficLogic.TrafficSpeed.SLOW -> 1
+                            RouteTrafficLogic.TrafficSpeed.TRAFFIC_JAM -> 2
+                            else -> 0
+                        }
+                        spans.put(JSONObject().put("s", interval.startIdx).put("e", interval.endIdx).put("c", code))
+                    }
+                    results.put(JSONArray().put(probe.id).put(probe.direction).put(points).put(spans))
+                }
+            } finally {
+                host.runOnUiThread {
+                    browseTrafficInFlight = false
+                    if (mapReady && !host.isDestroyed) jsEval("window.setBrowseTraffic($results);")
                 }
             }
         }.start()
@@ -8126,9 +8192,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         requestTraffic: Boolean,
         requestAlternatives: Boolean,
         via: List<GeoPoint> = emptyList(),
+        trafficProbe: Boolean = false,
     ): List<ComputedRoute> {
         var curKey = key.trim().ifEmpty { apiKey }
-        val maxAttempts = prefs.mapsApiKeys.size.coerceAtLeast(1)
+        val maxAttempts = if (trafficProbe) 1 else prefs.mapsApiKeys.size.coerceAtLeast(1)
         for (attempt in 0 until maxAttempts) {
             if (curKey.isEmpty()) return emptyList()
             try {
@@ -8140,6 +8207,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                         put("routingPreference", "TRAFFIC_AWARE")
                     }
                     put("computeAlternativeRoutes", requestAlternatives)
+                    if (trafficProbe) put("polylineQuality", "HIGH_QUALITY")
                     if (via.isNotEmpty()) put("intermediates", JSONArray().apply {
                         for (point in via) put(latLngJson(point).put("via", true))
                     })
@@ -8159,7 +8227,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     setRequestProperty("X-Goog-Api-Key", curKey)
                     setRequestProperty(
                         "X-Goog-FieldMask",
-                        "routes.duration,routes.distanceMeters,routes.description,routes.polyline.encodedPolyline," +
+                        if (trafficProbe) "routes.duration,routes.distanceMeters,routes.polyline.encodedPolyline,routes.travelAdvisory.speedReadingIntervals"
+                        else "routes.duration,routes.distanceMeters,routes.description,routes.polyline.encodedPolyline," +
                             "routes.travelAdvisory.speedReadingIntervals," +
                             "routes.legs.steps.distanceMeters,routes.legs.steps.staticDuration," +
                             "routes.legs.steps.navigationInstruction,routes.legs.steps.startLocation," +
@@ -8171,7 +8240,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 if (code !in 200..299) {
                     val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
                     AppLog.d("Maps", "Routes HTTP $code: ${err?.take(120)}")
-                    if (code == 429) {
+                    if (code == 429 && !trafficProbe) {
                         curKey = rotateKeyAndNotify(curKey, "HTTP 429 (Routes)") ?: return emptyList()
                         continue
                     }
@@ -8195,7 +8264,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     if (advisoryArr != null) {
                         for (ivIdx in 0 until advisoryArr.length()) {
                             val iv = advisoryArr.optJSONObject(ivIdx) ?: continue
-                            val startI = iv.optInt("startPolylinePointIndex", -1)
+                            val startI = iv.optInt("startPolylinePointIndex", 0)
                             val endI = iv.optInt("endPolylinePointIndex", -1)
                             val spd = RouteTrafficLogic.parseTrafficSpeed(iv.optString("speed"))
                             if (startI >= 0 && endI > startI && spd != RouteTrafficLogic.TrafficSpeed.NORMAL) {
@@ -8237,7 +8306,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                         }
                     }
                     out += ComputedRoute(dist, durSec, desc, pts, intervals, parsedSteps,
-                        trafficAware = mode == "DRIVE" || (mode == "TWO_WHEELER" && requestTraffic))
+                        trafficAware = if (trafficProbe) advisoryArr != null && advisoryArr.length() > 0
+                        else mode == "DRIVE" || (mode == "TWO_WHEELER" && requestTraffic))
                 }
                 return out.sortedBy { NearbySearchLogic.routeDirectnessScore(it.durationSeconds, it.distanceMeters) }
             } catch (_: Exception) {
@@ -8320,6 +8390,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   trafficMapVisible = !!visible;
                   if (flyoverDeck) flyoverDeck.setMapVisible(trafficMapVisible);
                   if (trafficMapVisible) window.requestTrafficViewport();
+                };
+                window.setBrowseTraffic = function(samples) {
+                  if (flyoverDeck) flyoverDeck.setBrowseTraffic(samples);
                 };
                 window.setTrafficRoads = function(roads) {
                   if (flyoverDeck) flyoverDeck.setTrafficRoads(roads);
@@ -8515,6 +8588,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     if (typeof installFlyoverViaduct === 'function') {
                       try {
                         flyoverDeck = installFlyoverViaduct(map);
+                        if (flyoverDeck) flyoverDeck.setTrafficProbeListener(probes => {
+                          AccessBridge.onBrowseTrafficProbes(JSON.stringify(probes));
+                        });
                         if (flyoverDeck) flyoverDeck.setZoomListener(available => {
                           AccessBridge.onFlyoverZoomAvailability(available);
                           if (available) window.requestFlyoverViewport();

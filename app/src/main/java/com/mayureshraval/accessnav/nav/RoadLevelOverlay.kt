@@ -26,7 +26,7 @@ object RoadLevelOverlay {
         val oneWay: Boolean,
         val lanes: Int,
     )
-    data class GroundRoad(val id: Long, val points: List<Point>, val oneWay: Boolean)
+    data class GroundRoad(val id: Long, val points: List<Point>, val oneWay: Boolean, val priority: Int)
     data class Result(
         val spans: List<Span>, val bridges: List<BridgeDeck>, val status: String,
         val groundRoads: List<GroundRoad> = emptyList(),
@@ -86,7 +86,12 @@ object RoadLevelOverlay {
             (bridge.isNotEmpty() && bridge != "no") || isTunnel(tags) || access == "no" || access == "private"
         ) return null
         val (points, oneWay) = parseWayMeta(tags, parseRoad(way) ?: return null)
-        return GroundRoad(id, points, oneWay)
+        val priority = when (highway.removeSuffix("_link")) {
+            "motorway", "trunk", "primary" -> 2
+            "secondary", "tertiary" -> 1
+            else -> 0
+        }
+        return GroundRoad(id, points, oneWay, priority)
     }
 
     private fun parseWayMeta(tags: JSONObject, road: List<Point>): Triple<List<Point>, Boolean, Int> {

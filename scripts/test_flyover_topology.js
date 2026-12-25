@@ -99,6 +99,7 @@ const ctx = new Proxy({ globalAlpha: 1, globalCompositeOperation: 'source-over' 
     if (prop === 'save') return () => canvasStack.push({ globalAlpha: target.globalAlpha, globalCompositeOperation: target.globalCompositeOperation });
     if (prop === 'restore') return () => Object.assign(target, canvasStack.pop());
     if (prop === 'fill') return () => { painted++; paints.push(['fill', target.fillStyle, target.globalAlpha, target.globalCompositeOperation]); };
+    if (prop === 'fillRect') return (x, y, w, h) => paints.push(['rect', x, y, w, h, target.fillStyle]);
     if (prop === 'stroke') return () => paints.push(['stroke', target.strokeStyle]);
     if (prop === 'translate') return (x, y) => paints.push(['translate', x, y]);
     if (prop === 'rotate') return angle => paints.push(['rotate', angle]);
@@ -355,6 +356,40 @@ const streetFirst = selectedVehicles();
 assert.ok(streetFirst.length >= 2 && streetFirst.every(([, x, y]) => x > 195 && x <= 201 && y >= 0 && y <= 400),
   'flat browse mode draws cars and left-side bikes on a crossing road even when both way endpoints are off-screen');
 assert.notDeepEqual(selectedVehicles(), streetFirst, 'flat map vehicles keep moving without a rider or route');
+// Traffic advisories work without navigation and only affect the matched direction.
+const parallel = [622, 1, [0.006, 0.0003, -0.006, 0.0003], 2];
+overlay.setTrafficRoads([[...street, 2], parallel]);
+overlay.setRouteProvider(() => ({ vehiclesOn: true, baseTraffic: true }));
+let probes = [];
+overlay.setTrafficProbeListener(request => { probes = request; });
+selectedVehicles();
+assert.deepEqual(probes.map(probe => probe.slice(0, 2)), [[620, 1], [622, 1]],
+  'browsing requests traffic for both visible carriageways without navigation');
+assert.ok(probes[0][2] < probes[0][6] && probes[1][2] > probes[1][6]);
+const segment = [point(-0.002, 0), point(0.002, 0)];
+function streetProfile(code) {
+  overlay.setBrowseTraffic([[620, 1, segment, [{ s: 0, e: 1, c: code }]]]);
+  const measured = selectedVehicles();
+  const types = paints.filter(([action, , , w]) => action === 'rect' && w > 20);
+  const north = measured.filter(([, x]) => x < 210);
+  const south = measured.filter(([, x]) => x > 210);
+  const next = selectedVehicles().filter(([, x]) => x < 210);
+  return { north, south, types, movement: Math.abs(next[0][2] - north[0][2]) };
+}
+const streetGreen = streetProfile(0);
+const streetYellow = streetProfile(1);
+const streetRed = streetProfile(2);
+assert.ok(streetGreen.north.length < streetYellow.north.length && streetYellow.north.length < streetRed.north.length,
+  'browsing shows a substantially denser red queue');
+assert.ok(streetGreen.movement > streetYellow.movement && streetYellow.movement > streetRed.movement,
+  'green is quickest, yellow is slower and red crawls');
+assert.equal(streetRed.south.length, streetGreen.south.length, 'the other carriageway keeps its own traffic');
+assert.ok(streetRed.types.some(([, , , w]) => w > 26), 'the red queue includes long vehicle bodies');
+const splitStreet = [point(-0.002, 0), point(0, 0), point(0.002, 0)];
+overlay.setBrowseTraffic([[620, 1, splitStreet, [{ s: 0, e: 1, c: 2 }, { s: 1, e: 2, c: 0 }]]]);
+const splitFleet = selectedVehicles().filter(([, x]) => x < 210);
+assert.ok(splitFleet.filter(([, , y]) => y < 195).length > splitFleet.filter(([, , y]) => y > 205).length,
+  'a red subsection queues vehicles only on that part of the road');
 const busyView = Array.from({ length: 40 }, (_, i) => [700 + i, 0, [-0.006, i / 20000, 0.006, i / 20000]]);
 overlay.setTrafficRoads(busyView);
 const count = selectedVehicles().length;

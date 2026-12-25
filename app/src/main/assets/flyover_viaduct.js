@@ -280,7 +280,7 @@
     const roads = new Map();
     for (const entry of Array.isArray(entries) ? entries : []) {
       if (!Array.isArray(entry)) continue;
-      const [id, oneWay, flat] = entry;
+      const [id, oneWay, flat, priority = 0] = entry;
       if (!Number.isSafeInteger(id) || !Array.isArray(flat) || flat.length < 4 || flat.length % 2 !== 0) continue;
       const path = [];
       for (let i = 0; i < flat.length; i += 2) {
@@ -292,7 +292,7 @@
           Number.isFinite(p.lng) && Math.abs(p.lng) <= 180)) continue;
       const cum = [0];
       for (let i = 1; i < path.length; i++) cum.push(cum[i - 1] + distMeters(path[i - 1], path[i]));
-      roads.set(id, { path, cum, totalLength: cum[cum.length - 1], oneWay: oneWay === 1 });
+      roads.set(id, { path, cum, totalLength: cum[cum.length - 1], oneWay: oneWay === 1, priority });
     }
     return roads;
   }
@@ -626,6 +626,10 @@
     let streetPools = new Map();
     let lastStreetSelectionMs = -Infinity;
     let streetSelectionDirty = true;
+    let trafficProbeListener;
+    let nextTrafficProbeMs = 0;
+    let browseSamples = new Map();
+    const BROWSE_TRAFFIC_TTL = 120_000;
     let lastCarTickMs = 0;
     let lastCarSelectionMs = -Infinity;
     let carCanvas;
@@ -841,9 +845,10 @@
     }
 
     const TRAFFIC_FLOWS = [
-      { speed: 9, cars: [0, 3], bikes: 1 },
-      { speed: 4.5, cars: [0, 2, 3, 5], bikes: 1 },
-      { speed: 1.35, cars: [0, 1, 2, 3, 4, 5], bikes: 2 },
+      { speed: 13, cars: [0, 3], bikes: 1, count: 3, spacing: 52, types: ['car', 'bike', 'car'] },
+      { speed: 5.5, cars: [0, 2, 3, 5], bikes: 1, count: 7, spacing: 24, types: ['car', 'bike', 'car', 'bus', 'car', 'bike', 'truck'] },
+      { speed: 0.85, cars: [0, 1, 2, 3, 4, 5], bikes: 2, count: 15, spacing: 9,
+        types: ['car', 'bus', 'bike', 'car', 'truck', 'bike', 'car', 'car', 'bike', 'truck', 'car', 'bus', 'bike', 'car', 'car'] },
     ];
 
     function directionTraffic(pool, dir, state) {
@@ -890,9 +895,12 @@
       }
     }
 
-    function drawMiniCar3D(c, x, y, angleRad, color, scale, bike) {
-      const len = (bike ? 7.4 : 11.5) * scale;
-      const wid = (bike ? 2.7 : 5.4) * scale;
+    function drawMiniCar3D(c, x, y, angleRad, color, scale, kind) {
+      const bike = kind === 'bike';
+      const bus = kind === 'bus';
+      const truck = kind === 'truck';
+      const len = (bike ? 7.4 : bus ? 22 : truck ? 19 : 11.5) * scale;
+      const wid = (bike ? 2.7 : bus || truck ? 6.5 : 5.4) * scale;
       c.save();
       c.translate(x, y);
       c.rotate(angleRad);
@@ -912,11 +920,21 @@
       // Lower body chassis
       c.fillStyle = color;
       c.fillRect(-len * 0.5, -wid * 0.5, len, wid);
-      // Raised roof / cabin
-      c.fillStyle = 'rgba(15, 23, 42, 0.65)';
-      c.fillRect(-len * 0.22, -wid * 0.38, len * 0.46, wid * 0.76);
-      c.fillStyle = color;
-      c.fillRect(-len * 0.14, -wid * 0.30, len * 0.28, wid * 0.60);
+      if (bus) {
+        c.fillStyle = '#1E3A5F';
+        for (let i = -3; i <= 3; i++) c.fillRect(i * len * 0.105 - len * 0.035, -wid * 0.36, len * 0.075, wid * 0.72);
+      } else if (truck) {
+        c.fillStyle = '#CBD5E1';
+        c.fillRect(-len * 0.43, -wid * 0.38, len * 0.63, wid * 0.76);
+        c.fillStyle = '#334155';
+        c.fillRect(len * 0.31, -wid * 0.36, len * 0.08, wid * 0.72);
+      } else {
+        // Raised roof / cabin
+        c.fillStyle = 'rgba(15, 23, 42, 0.65)';
+        c.fillRect(-len * 0.22, -wid * 0.38, len * 0.46, wid * 0.76);
+        c.fillStyle = color;
+        c.fillRect(-len * 0.14, -wid * 0.30, len * 0.28, wid * 0.60);
+      }
       // Headlights & taillights
       c.fillStyle = '#FEF08A';
       c.fillRect(len * 0.44, -wid * 0.42, 1.8 * scale, 1.4 * scale);
@@ -1010,9 +1028,10 @@
         if (!section) continue;
         const { start, end, code } = section;
         const length = end - start;
-        const count = Math.max(1, Math.min([3, 5, 7][code], Math.floor(length / 8)));
+        const profile = TRAFFIC_FLOWS[code];
+        const count = Math.max(1, Math.min(profile.count, Math.floor(length / (code === 0 ? 35 : profile.spacing))));
         const cycle = length + 10;
-        scene.phases[code] += TRAFFIC_FLOWS[code].speed * dtSec;
+        scene.phases[code] += profile.speed * dtSec;
         for (let i = 0; i < count; i++) {
           const offset = (scene.phases[code] + (i + 0.5) * cycle / count) % cycle;
           if (offset >= length || start + offset < remainingFrom) continue;
@@ -1022,7 +1041,7 @@
           if (!p || p.x < -20 || p.x > vw + 20 || p.y < -20 || p.y > vh + 20) continue;
           c.save();
           c.globalAlpha *= Math.min(1, offset / 6, (length - offset) / 6);
-          drawMiniCar3D(c, p.x, p.y, p.angle, CAR_COLORS[i % CAR_COLORS.length], 0.85, false);
+          drawMiniCar3D(c, p.x, p.y, p.angle, CAR_COLORS[i % CAR_COLORS.length], 0.85, profile.types[i]);
           c.restore();
         }
       }
@@ -1051,7 +1070,7 @@
             limit--;
             c.save();
             c.globalAlpha *= Math.min(1, offset / 14, (length - offset) / 14);
-            drawMiniCar3D(c, p.x, p.y, p.angle, bike ? '#93C5FD' : color, scale, bike);
+            drawMiniCar3D(c, p.x, p.y, p.angle, bike ? '#93C5FD' : color, scale, bike ? 'bike' : profile === TRAFFIC_FLOWS[2] ? profile.types[slot] : 'car');
             c.restore();
           };
           for (const slot of new Set(profile.cars.map(i => Math.floor(i * slots / 6)))) draw(slot, false);
@@ -1124,7 +1143,7 @@
       }
       if (!best || best.end - best.start < 24) return null;
       const mid = (best.start + best.end) / 2;
-      return { start: Math.max(best.start, mid - 100), end: Math.min(best.end, mid + 100) };
+      return { start: Math.max(best.start, mid - 525), end: Math.min(best.end, mid + 525) };
     }
 
     function syncStreetPools(projection, width, height, cull) {
@@ -1137,7 +1156,7 @@
         const p = interpolateLatLngAtDist(road, middle);
         const screen = projection.fromLatLngToContainerPixel(new google.maps.LatLng(p.lat, p.lng));
         if (!screen) return;
-        const score = Math.hypot(screen.x - width / 2, screen.y - height / 2) - Math.min(90, span.end - span.start);
+        const score = Math.hypot(screen.x - width / 2, screen.y - height / 2) - Math.min(90, span.end - span.start) - 18 * road.priority;
         candidates.push({ id, road, span, middle, score });
       }
       for (const [id, road] of trafficRoads) consider(id, road);
@@ -1170,6 +1189,109 @@
         next.set(id, { road, ...span, crossingDistance: middle, flows });
       }
       streetPools = next;
+    }
+
+    function nearestProbeTraffic(road, distance, dir, sample) {
+      const point = interpolateLatLngAtDist(road, distance);
+      const before = interpolateLatLngAtDist(road, distance - dir * 3);
+      const after = interpolateLatLngAtDist(road, distance + dir * 3);
+      const heading = compassBearingDeg(before, after);
+      const scale = Math.cos(point.lat * Math.PI / 180) * 111320;
+      let best = 14;
+      let code = 0;
+      for (let i = 1; i < sample.path.length; i++) {
+        const a = sample.path[i - 1], b = sample.path[i];
+        const x = (a.lng - point.lng) * scale, y = (a.lat - point.lat) * 111320;
+        const dx = (b.lng - a.lng) * scale, dy = (b.lat - a.lat) * 111320;
+        const lengthSq = dx * dx + dy * dy;
+        if (!lengthSq || Math.abs(x) > best + Math.abs(dx) || Math.abs(y) > best + Math.abs(dy)) continue;
+        const t = Math.max(0, Math.min(1, -(x * dx + y * dy) / lengthSq));
+        const gap = Math.hypot(x + dx * t, y + dy * t);
+        if (gap >= best || headingAlignCos(heading, compassBearingDeg(a, b)) < 0.85) continue;
+        best = gap;
+        code = sample.codes[i - 1];
+      }
+      return code;
+    }
+
+    function requestBrowseTraffic(state, now) {
+      if (!trafficProbeListener || !state?.baseTraffic || state.navMode || now < nextTrafficProbeMs) return;
+      const candidates = [...streetPools].filter(([, pool]) => pool.end - pool.start >= 70);
+      candidates.sort(([, a], [, b]) => b.road.priority - a.road.priority || (b.end - b.start) - (a.end - a.start));
+      const probes = [];
+      for (const [id, pool] of candidates) {
+        for (const flow of pool.flows) {
+          const distances = [pool.start + 8, (pool.start + pool.end) / 2, pool.end - 8];
+          if (flow.dir < 0) distances.reverse();
+          probes.push([id, flow.dir, ...distances.flatMap(d => {
+            const p = interpolateLatLngAtDist(pool.road, d);
+            return [p.lat, p.lng];
+          })]);
+          if (probes.length >= 2) break;
+        }
+        if (probes.length >= 2) break;
+      }
+      if (!probes.length) return;
+      nextTrafficProbeMs = now + 60_000;
+      trafficProbeListener(probes);
+    }
+
+    function drawStreetTraffic(c, projection, vw, vh, zoom, dtSec, state, now) {
+      const batches = [];
+      const scale = Math.max(0.8, Math.min(1.45, 2 ** ((zoom - 17) * 0.25)));
+      for (const [id, pool] of streetPools) {
+        updateTrafficFlow(pool, state);
+        const { road, start, end } = pool;
+        for (const flow of pool.flows) {
+          const reading = state?.baseTraffic ? browseSamples.get(id + ':' + flow.dir) : null;
+          const sample = reading && reading.expires > now ? reading : null;
+          if (flow.sample !== sample || flow.fallback !== flow.profile) {
+            flow.sample = sample;
+            flow.fallback = flow.profile;
+            const groups = [];
+            const pieces = sample ? Math.ceil((end - start) / 12) : 1;
+            for (let i = 0; i < pieces; i++) {
+              const a = start + (end - start) * i / pieces;
+              const b = start + (end - start) * (i + 1) / pieces;
+              const code = sample ? nearestProbeTraffic(road, (a + b) / 2, flow.dir, sample) : TRAFFIC_FLOWS.indexOf(flow.profile);
+              const last = groups[groups.length - 1];
+              if (last?.code === code) last.end = b;
+              else groups.push({ start: a, end: b, code, phase: flow.phase });
+            }
+            flow.groups = groups;
+          }
+          for (const group of flow.groups) batches.push({ pool, flow, group });
+        }
+      }
+      // Give each busy stretch room before spending the remaining sprite budget on easy traffic.
+      batches.sort((a, b) => b.group.code - a.group.code);
+      let limit = 32;
+      for (const { pool, flow, group } of batches) {
+        const { road } = pool;
+        const { start, end, code } = group;
+        const length = end - start;
+        const profile = TRAFFIC_FLOWS[code];
+        const pixelsPerMetre = Math.max(0.02, metresToPixels(1, road.path[0].lat, zoom));
+        const spacing = Math.max(profile.spacing, 10 * scale / pixelsPerMetre);
+        const count = Math.min(profile.count, Math.max(1, Math.floor(length / spacing)));
+        const cycle = length + spacing * 0.35;
+        group.phase = (group.phase + profile.speed * dtSec) % cycle;
+        flow.phase = group.phase;
+        for (let i = 0; i < count && limit > 0; i++) {
+          const offset = (group.phase + (i + 0.5) * cycle / count) % cycle;
+          if (offset >= length) continue;
+          const kind = profile.types[i];
+          const lane = kind === 'bike' ? (road.oneWay ? 1.35 : 2.3) : (road.oneWay ? 0.45 : 1.2);
+          const p = projectCarOnRoad(road, flow.dir > 0 ? start + offset : end - offset,
+            flow.dir, projection, lane, state?.leftHandTraffic !== false);
+          if (!p || p.x < -10 || p.y < -10 || p.x > vw + 10 || p.y > vh + 10) continue;
+          limit--;
+          c.save();
+          c.globalAlpha *= Math.min(1, offset / 8, (length - offset) / 8);
+          drawMiniCar3D(c, p.x, p.y, p.angle, kind === 'bike' ? '#93C5FD' : CAR_COLORS[i % CAR_COLORS.length], scale, kind);
+          c.restore();
+        }
+      }
     }
 
     function syncVisibleCarPools(visibleBridges, projection, vw, vh) {
@@ -1852,7 +1974,8 @@
         streetSelectionDirty = false;
       }
       if (streetPools.size) {
-        drawGroundVehicles(ctx, projection, vw, vh, zoom, dtSec, routeState, streetPools, 32);
+        requestBrowseTraffic(routeState, nowMs);
+        drawStreetTraffic(ctx, projection, vw, vh, zoom, dtSec, routeState, nowMs);
       }
 
       // Smooth fade-in near the minimum drawing zoom (14.2 -> 14.6)
@@ -1957,6 +2080,19 @@
       } else {
         scheduleRender();
       }
+    };
+    api.setTrafficProbeListener = function (listener) { trafficProbeListener = listener; };
+    api.setBrowseTraffic = function (samples) {
+      const now = performance.now();
+      for (const [id, dir, path, spans] of samples) {
+        const codes = new Uint8Array(path.length - 1);
+        for (const span of spans) codes.fill(span.c, span.s, span.e);
+        const key = id + ':' + dir;
+        browseSamples.delete(key);
+        browseSamples.set(key, { path, codes, expires: now + BROWSE_TRAFFIC_TTL });
+      }
+      while (browseSamples.size > 12) browseSamples.delete(browseSamples.keys().next().value);
+      scheduleRender();
     };
     api.setTrafficRoads = function (roads) {
       trafficRoads = decodeGroundRoads(roads);
