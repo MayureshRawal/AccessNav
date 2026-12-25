@@ -2892,7 +2892,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             pointBudget -= road.points.size
             val flat = JSONArray()
             for (point in road.points) flat.put(point.lat).put(point.lng)
-            roads.put(JSONArray().put(road.id).put(if (road.oneWay) 1 else 0).put(flat))
+            roads.put(JSONArray().put(road.id).put(if (road.oneWay) 1 else 0).put(flat).put(road.priority).put(road.twoWayConfirmed))
         }
         jsEval("window.setNearbyFlyovers($decks,$roads);")
     }
@@ -2926,7 +2926,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     pointBudget -= road.points.size
                     val flat = JSONArray()
                     for (point in road.points) flat.put(point.lat).put(point.lng)
-                    payload.put(JSONArray().put(road.id).put(if (road.oneWay) 1 else 0).put(flat).put(road.priority))
+                    payload.put(JSONArray().put(road.id).put(if (road.oneWay) 1 else 0).put(flat).put(road.priority).put(road.twoWayConfirmed))
                 }
             }
             host.runOnUiThread {
@@ -2981,7 +2981,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     val points = JSONArray()
                     for (p in route.points) points.put(JSONObject().put("lat", p.latitude).put("lng", p.longitude))
                     val spans = JSONArray()
-                    for (interval in RouteTrafficLogic.buildColoredSpans(route.points.size, route.trafficIntervals)) {
+                    for (interval in route.trafficIntervals) {
                         val code = when (interval.speed) {
                             RouteTrafficLogic.TrafficSpeed.SLOW -> 1
                             RouteTrafficLogic.TrafficSpeed.TRAFFIC_JAM -> 2
@@ -8200,8 +8200,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             if (curKey.isEmpty()) return emptyList()
             try {
                 val body = JSONObject().apply {
-                    put("origin", latLngJson(origin))
-                    put("destination", latLngJson(dest))
+                    val first = latLngJson(origin)
+                    val last = latLngJson(dest)
+                    if (trafficProbe && via.isNotEmpty()) {
+                        first.getJSONObject("location").put("heading", RouteNavigator.bearingDegrees(origin.toNav(), via.first().toNav()).toInt())
+                        last.getJSONObject("location").put("heading", RouteNavigator.bearingDegrees(via.last().toNav(), dest.toNav()).toInt())
+                    }
+                    put("origin", first)
+                    put("destination", last)
                     put("travelMode", mode)
                     if (mode == "DRIVE" || (mode == "TWO_WHEELER" && requestTraffic)) {
                         put("routingPreference", "TRAFFIC_AWARE")
@@ -8266,8 +8272,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                             val iv = advisoryArr.optJSONObject(ivIdx) ?: continue
                             val startI = iv.optInt("startPolylinePointIndex", 0)
                             val endI = iv.optInt("endPolylinePointIndex", -1)
-                            val spd = RouteTrafficLogic.parseTrafficSpeed(iv.optString("speed"))
-                            if (startI >= 0 && endI > startI && spd != RouteTrafficLogic.TrafficSpeed.NORMAL) {
+                            val rawSpeed = iv.optString("speed")
+                            if (trafficProbe && rawSpeed !in listOf("NORMAL", "SLOW", "TRAFFIC_JAM")) continue
+                            val spd = RouteTrafficLogic.parseTrafficSpeed(rawSpeed)
+                            if (startI >= 0 && endI > startI && (trafficProbe || spd != RouteTrafficLogic.TrafficSpeed.NORMAL)) {
                                 intervals += RouteTrafficLogic.TrafficInterval(startI, endI, spd)
                             }
                         }
