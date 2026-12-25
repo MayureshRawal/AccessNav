@@ -83,15 +83,17 @@ object FlyoverPackStore {
             return DownloadResult(false, null, 0, msg)
         }
 
-        // Fetch remote metadata first (best-effort) to get exact SHA-256 & byte size
+        // Fetch remote metadata first (best-effort) with tight timeouts so progress never feels frozen.
         var shaTarget = expectedSha256?.takeIf { it.isNotBlank() }
         var totalExpected = EXPECTED_GZ_BYTES
         for ((label, metaUrl) in META_URLS) {
             val conn = runCatching { URL(metaUrl).openConnection() as HttpURLConnection }.getOrNull() ?: continue
             try {
-                conn.connectTimeout = 6_000
-                conn.readTimeout = 8_000
+                conn.useCaches = false
+                conn.connectTimeout = 3_500
+                conn.readTimeout = 4_500
                 conn.setRequestProperty("User-Agent", "AccessNav/1.0 FlyoverPack")
+                conn.setRequestProperty("Connection", "close")
                 val code = conn.responseCode
                 AppLog.d("Flyover3D", "meta [$label] HTTP $code ($metaUrl)")
                 if (code in 200..299) {
@@ -114,48 +116,58 @@ object FlyoverPackStore {
 
         val errors = ArrayList<String>()
         for ((label, urlStr) in DOWNLOAD_URLS) {
-            val t0 = System.currentTimeMillis()
-            AppLog.d("Flyover3D", "download start [$label]: $urlStr")
-            onProgress(0L, totalExpected, 0, "Connecting…")
-            val conn = runCatching { URL(urlStr).openConnection() as HttpURLConnection }.getOrNull()
-            if (conn == null) {
-                errors += "$label:bad-url"
-                continue
-            }
-            try {
-                conn.instanceFollowRedirects = true
-                conn.connectTimeout = 8_000
-                conn.readTimeout = 20_000
-                conn.setRequestProperty("User-Agent", "AccessNav/1.0 FlyoverPack")
-                conn.setRequestProperty("Accept-Encoding", "identity")
-                val code = conn.responseCode
-                AppLog.d("Flyover3D", "download [$label] HTTP $code contentLength=${conn.contentLengthLong}")
-                if (code !in 200..299) {
-                    errors += "$label:http$code"
-                    continue
+            for (attempt in 1..2) {
+                val t0 = System.currentTimeMillis()
+                AppLog.d("Flyover3D", "download start [$label] attempt $attempt: $urlStr")
+                onProgress(0L, totalExpected, 0, if (attempt > 1) "Retrying on current network…" else "Connecting…")
+                val conn = runCatching { URL(urlStr).openConnection() as HttpURLConnection }.getOrNull()
+                if (conn == null) {
+                    errors += "$label:bad-url"
+                    break
                 }
-                val totalBytes = if (conn.contentLengthLong > 0L) conn.contentLengthLong else totalExpected
-                val baos = ByteArrayOutputStream(totalBytes.toInt().coerceAtLeast(32_768))
-                val buf = ByteArray(8192)
-                var downloaded = 0L
-                var lastLoggedPct = -1
-                conn.inputStream.use { input ->
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        baos.write(buf, 0, n)
-                        downloaded += n
-                        val pct = ((downloaded * 100L) / totalBytes.coerceAtLeast(1L)).toInt().coerceIn(0, 99)
-                        onProgress(downloaded, totalBytes, pct, "Downloading 3D flyovers…")
-                        if (pct >= lastLoggedPct + 25) {
-                            lastLoggedPct = pct
-                            AppLog.d("Flyover3D", "download [$label] $pct% ($downloaded / $totalBytes B)")
+                try {
+                    conn.useCaches = false
+                    conn.instanceFollowRedirects = true
+                    conn.connectTimeout = 6_000
+                    conn.readTimeout = 12_000
+                    conn.setRequestProperty("User-Agent", "AccessNav/1.0 FlyoverPack")
+                    conn.setRequestProperty("Accept-Encoding", "identity")
+                    conn.setRequestProperty("Connection", "close")
+                    val code = conn.responseCode
+                    AppLog.d("Flyover3D", "download [$label] HTTP $code contentLength=${conn.contentLengthLong}")
+                    if (code !in 200..299) {
+                        errors += "$label:http$code"
+                        break
+                    }
+                    val totalBytes = if (conn.contentLengthLong > 0L) conn.contentLengthLong else totalExpected
+                    val baos = ByteArrayOutputStream(totalBytes.toInt().coerceAtLeast(32_768))
+                    val buf = ByteArray(16 * 1024)
+                    var downloaded = 0L
+                    var lastLoggedPct = -1
+                    var lastUiMs = 0L
+                    var lastUiPct = -1
+                    conn.inputStream.use { input ->
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            baos.write(buf, 0, n)
+                            downloaded += n
+                            val pct = ((downloaded * 100L) / totalBytes.coerceAtLeast(1L)).toInt().coerceIn(0, 99)
+                            val nowMs = System.currentTimeMillis()
+                            if (nowMs - lastUiMs >= 45L || pct >= lastUiPct + 2) {
+                                lastUiMs = nowMs
+                                lastUiPct = pct
+                                onProgress(downloaded, totalBytes, pct, "Downloading 3D flyovers…")
+                            }
+                            if (pct >= lastLoggedPct + 25) {
+                                lastLoggedPct = pct
+                                AppLog.d("Flyover3D", "download [$label] $pct% ($downloaded / $totalBytes B)")
+                            }
                         }
                     }
-                }
-                val gzBytes = baos.toByteArray()
-                val dlMs = System.currentTimeMillis() - t0
-                AppLog.d("Flyover3D", "download [$label] complete: ${gzBytes.size} B in ${dlMs}ms")
+                    val gzBytes = baos.toByteArray()
+                    val dlMs = System.currentTimeMillis() - t0
+                    AppLog.d("Flyover3D", "download [$label] complete: ${gzBytes.size} B in ${dlMs}ms")
 
                 if (shaTarget != null) {
                     val actualSha = sha256Hex(gzBytes)
@@ -211,10 +223,12 @@ object FlyoverPackStore {
                 return DownloadResult(true, destFile, count)
             } catch (ex: Exception) {
                 val msg = "$label:${ex.javaClass.simpleName}:${ex.message?.take(60)}"
-                AppLog.d("Flyover3D", "download ERROR $msg")
-                errors += msg
+                AppLog.d("Flyover3D", "download ERROR attempt $attempt $msg")
+                if (attempt == 2) errors += msg
+                else runCatching { Thread.sleep(400L) }
             } finally {
                 conn.disconnect()
+            }
             }
         }
         val finalErr = errors.joinToString("; ").ifBlank { "no download mirrors available" }

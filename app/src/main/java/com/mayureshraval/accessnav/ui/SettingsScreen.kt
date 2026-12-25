@@ -795,93 +795,281 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 .setNegativeButton("Cancel", null).show()
         }
         fun editorDialog() {
-            val canvas = LaunchCanvasEditor(host, prefs)
+            var nudgeStepPx = 20
+            lateinit var refreshChips: () -> Unit
+            lateinit var syncStyleButtons: () -> Unit
+            lateinit var canvas: LaunchCanvasEditor
+
+            val chipsRow = LinearLayout(host).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val chipsScroll = android.widget.HorizontalScrollView(host).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(chipsRow, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            }
+
+            canvas = LaunchCanvasEditor(host, prefs) {
+                refreshChips()
+                syncStyleButtons()
+            }
+
+            val boldBtn = android.widget.Button(host).apply { text = "B"; isAllCaps = false; textSize = 13f }
+            val italicBtn = android.widget.Button(host).apply { text = "I"; isAllCaps = false; textSize = 13f }
+            val shadowBtn = android.widget.Button(host).apply { text = "S"; isAllCaps = false; textSize = 13f }
+            val stepLabel = ui.text("Move step: ${nudgeStepPx} px", 11.5f, Palette.MUTED)
+
+            refreshChips = {
+                chipsRow.removeAllViews()
+                canvas.items.forEachIndexed { idx, item ->
+                    val selected = idx == canvas.selectedIndex
+                    val chip = ui.text(item.shortLabel(idx), 12f, if (selected) 0xFFFFFFFF.toInt() else Palette.TEXT, Ui.Weight.BOLD).apply {
+                        setPadding(ui.dp(12), ui.dp(7), ui.dp(12), ui.dp(7))
+                        background = ui.rounded(if (selected) Palette.ACCENT else Palette.INSET, 16, if (selected) Palette.ACCENT else Palette.BORDER)
+                        setOnClickListener { canvas.selectedIndex = idx }
+                    }
+                    chipsRow.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        marginEnd = ui.dp(6)
+                    })
+                }
+            }
+
+            syncStyleButtons = {
+                val cur = canvas.selectedItem()
+                boldBtn.alpha = if (cur?.bold == true) 1f else 0.5f
+                italicBtn.alpha = if (cur?.italic == true) 1f else 0.5f
+                shadowBtn.alpha = if (cur?.shadow == true) 1f else 0.5f
+            }
+
+            fun miniBtn(label: String, click: () -> Unit) = android.widget.Button(host).apply {
+                text = label
+                isAllCaps = false
+                textSize = 11f
+                setPadding(ui.dp(4), 0, ui.dp(4), 0)
+                setOnClickListener { click() }
+            }
+
             val panel = LinearLayout(host).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8))
                 setBackgroundColor(Palette.BG)
             }
-            val tabs = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-            fun tab(label: String, element: LaunchCanvasEditor.Element) {
-                val b = android.widget.Button(host).apply {
-                    text = label; isAllCaps = false; textSize = 12f
-                    setOnClickListener { canvas.selected = element }
+            val scroll = android.widget.ScrollView(host).apply { addView(panel) }
+
+            // Layer chips + Add/Remove row
+            panel.addView(chipsScroll)
+            val addRow = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            addRow.addView(miniBtn("+ Text") {
+                canvas.addItem(CanvasItem(kind = CanvasItemKind.TEXT, text = "New Text", x = 0.5f, y = 0.42f, scale = 0.9f, bold = true, color = android.graphics.Color.WHITE))
+                refreshChips(); syncStyleButtons()
+            }, LinearLayout.LayoutParams(0, ui.dp(38), 1f).apply { marginEnd = ui.dp(3) })
+            addRow.addView(miniBtn("+ Button") {
+                canvas.addItem(CanvasItem(kind = CanvasItemKind.BUTTON, text = "Let's Go", x = 0.5f, y = 0.78f, scale = 0.9f, bold = true, color = android.graphics.Color.WHITE, bgColor = Palette.ACCENT, outline = true))
+                refreshChips(); syncStyleButtons()
+            }, LinearLayout.LayoutParams(0, ui.dp(38), 1f).apply { marginEnd = ui.dp(3) })
+            addRow.addView(miniBtn("+ Image") {
+                host.pickLaunchLayerImage { uri ->
+                    canvas.addItem(CanvasItem(kind = CanvasItemKind.IMAGE, text = "Image", imageUri = uri.toString(), x = 0.5f, y = 0.30f, scale = 0.9f))
+                    refreshChips(); syncStyleButtons()
                 }
-                tabs.addView(b, LinearLayout.LayoutParams(0, ui.dp(44), 1f).apply { marginEnd = ui.dp(4) })
-            }
-            tab("Title", LaunchCanvasEditor.Element.TITLE)
-            tab("Subtitle", LaunchCanvasEditor.Element.SUBTITLE)
-            tab("Button", LaunchCanvasEditor.Element.BUTTON)
-            panel.addView(tabs)
-            panel.addView(canvas, LinearLayout.LayoutParams(-1, ui.dp(390)).apply { topMargin = ui.dp(8); bottomMargin = ui.dp(8) })
-            val controls = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-            fun action(label: String, click: () -> Unit) {
-                val b = android.widget.Button(host).apply { text = label; isAllCaps = false; textSize = 11f; setOnClickListener { click() } }
-                controls.addView(b, LinearLayout.LayoutParams(0, ui.dp(44), 1f).apply { marginEnd = ui.dp(3) })
-            }
-            action("Edit text") {
-                when (canvas.selected) {
-                    LaunchCanvasEditor.Element.TITLE -> editText("Main title", prefs.launchTitle, "Blank hides title") { prefs.launchTitle = it; canvas.refresh() }
-                    LaunchCanvasEditor.Element.SUBTITLE -> editText("Subtitle", prefs.launchSubtitle, "Blank hides subtitle") { prefs.launchSubtitle = it; canvas.refresh() }
-                    LaunchCanvasEditor.Element.BUTTON -> editText("Button label", prefs.launchButtonText, "Button text") { prefs.launchButtonText = it; canvas.refresh() }
+            }, LinearLayout.LayoutParams(0, ui.dp(38), 1f).apply { marginEnd = ui.dp(3) })
+            addRow.addView(miniBtn("Delete") {
+                if (canvas.removeSelected()) {
+                    refreshChips(); syncStyleButtons()
                 }
-            }
-            action("Font") {
-                android.app.AlertDialog.Builder(host, host.dialogTheme)
-                    .setTitle("Launch font").setItems(arrayOf("Use app font", "System", "Rounded", "Serif", "Monospace", "Condensed", "Import TTF / OTF")) { _, which ->
-                        val values = arrayOf("global", "system", "rounded", "serif", "mono", "condensed")
-                        if (which == 6) { host.pickLaunchCustomFont() }
-                        else { prefs.launchFont = values[which]; canvas.refresh() }
-                    }.show()
-            }
-            action("Colour") {
-                val colors = intArrayOf(android.graphics.Color.WHITE, android.graphics.Color.BLACK, 0xFFFFD166.toInt(), 0xFF64C7FF.toInt(), 0xFFFF6B8A.toInt(), 0xFF8BE28B.toInt())
-                val labels = arrayOf("White", "Black", "Gold", "Sky blue", "Pink", "Mint")
-                android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle("Element colour").setItems(labels) { _, which ->
-                    if (canvas.selected == LaunchCanvasEditor.Element.BUTTON) prefs.launchButtonTextColor = colors[which]
-                    else prefs.launchTextColor = colors[which]
-                    canvas.refresh()
-                }.show()
-            }
-            panel.addView(controls)
-            val buttonControls = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-            fun buttonAction(label: String, click: () -> Unit) {
-                val b = android.widget.Button(host).apply { text = label; isAllCaps = false; textSize = 10f; setOnClickListener { click() } }
-                buttonControls.addView(b, LinearLayout.LayoutParams(0, ui.dp(42), 1f).apply { marginEnd = ui.dp(3) })
-            }
-            buttonAction("Button style") {
-                val choices = arrayOf("Glass dark", "Accent", "White", "Black", "Outline on", "Outline off")
-                android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle("Button appearance").setItems(choices) { _, which ->
-                    when (which) {
-                        0 -> prefs.launchButtonColor = 0xCC171D1A.toInt()
-                        1 -> prefs.launchButtonColor = Palette.ACCENT
-                        2 -> prefs.launchButtonColor = android.graphics.Color.WHITE
-                        3 -> prefs.launchButtonColor = android.graphics.Color.BLACK
-                        4 -> prefs.launchButtonOutline = true
-                        5 -> prefs.launchButtonOutline = false
+            }, LinearLayout.LayoutParams(0, ui.dp(38), 1f))
+            panel.addView(addRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(4) })
+
+            // Live canvas preview
+            panel.addView(canvas, LinearLayout.LayoutParams(-1, ui.dp(320)).apply { topMargin = ui.dp(6); bottomMargin = ui.dp(6) })
+
+            // Text / Font / Color / Size row
+            val editRow = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            editRow.addView(miniBtn("Text") {
+                val cur = canvas.selectedItem() ?: return@miniBtn
+                if (cur.kind == CanvasItemKind.IMAGE) { host.toast("Images don't have text"); return@miniBtn }
+                val field = android.widget.EditText(host).apply {
+                    setText(cur.text); hint = "Enter text"; setSingleLine(true); textSize = 16f
+                    setTextColor(Palette.TEXT); setHintTextColor(Palette.MUTED)
+                    setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12))
+                    background = ui.rounded(Palette.INSET, 12, Palette.BORDER)
+                }
+                android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle("Edit label").setView(field)
+                    .setPositiveButton("Apply") { _, _ ->
+                        canvas.updateSelected { it.copy(text = field.text.toString()) }
+                        refreshChips()
+                    }.setNegativeButton("Cancel", null).show()
+            }, LinearLayout.LayoutParams(0, ui.dp(40), 1f).apply { marginEnd = ui.dp(3) })
+
+            editRow.addView(miniBtn("Font") {
+                val cur = canvas.selectedItem() ?: return@miniBtn
+                val list = LinearLayout(host).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(8))
+                }
+                lateinit var fontDlg: android.app.AlertDialog
+                val sample = cur.text.ifBlank { "AccessNav" }.take(18)
+                LaunchCanvasModel.FONT_OPTIONS.forEach { (key, label) ->
+                    val row = android.widget.TextView(host).apply {
+                        text = "$label  ·  $sample"
+                        textSize = 17f
+                        setTextColor(if (cur.font == key) Palette.ACCENT else Palette.TEXT)
+                        typeface = LaunchCanvasModel.resolveTypeface(prefs, cur.copy(font = key))
+                        setPadding(ui.dp(10), ui.dp(11), ui.dp(10), ui.dp(11))
+                        setOnClickListener {
+                            canvas.updateSelected { it.copy(font = key) }
+                            fontDlg.dismiss()
+                        }
                     }
-                    canvas.refresh()
-                }.show()
+                    list.addView(row)
+                }
+                val importRow = android.widget.TextView(host).apply {
+                    text = "+ Import custom TTF / OTF…"
+                    textSize = 15f
+                    setTextColor(Palette.ACCENT)
+                    setPadding(ui.dp(10), ui.dp(12), ui.dp(10), ui.dp(10))
+                    setOnClickListener { fontDlg.dismiss(); host.pickLaunchCustomFont() }
+                }
+                list.addView(importRow)
+                fontDlg = android.app.AlertDialog.Builder(host, host.dialogTheme)
+                    .setTitle("Live Font Preview")
+                    .setView(android.widget.ScrollView(host).apply { addView(list) })
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }, LinearLayout.LayoutParams(0, ui.dp(40), 1f).apply { marginEnd = ui.dp(3) })
+
+            editRow.addView(miniBtn("Color") {
+                val cur = canvas.selectedItem() ?: return@miniBtn
+                val swatches = LaunchCanvasModel.wallpaperPalette(prefs)
+                val grid = LinearLayout(host).apply { orientation = LinearLayout.VERTICAL; setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(8)) }
+                lateinit var colorDlg: android.app.AlertDialog
+                swatches.forEach { (name, col) ->
+                    val row = LinearLayout(host).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(ui.dp(6), ui.dp(8), ui.dp(6), ui.dp(8))
+                        setOnClickListener {
+                            canvas.updateSelected {
+                                if (cur.kind == CanvasItemKind.BUTTON) it.copy(color = col) else it.copy(color = col)
+                            }
+                            colorDlg.dismiss()
+                        }
+                    }
+                    val dot = View(host).apply {
+                        background = android.graphics.drawable.GradientDrawable().apply {
+                            shape = android.graphics.drawable.GradientDrawable.OVAL
+                            setColor(col)
+                            setStroke(ui.dp(1), Palette.BORDER)
+                        }
+                    }
+                    row.addView(dot, LinearLayout.LayoutParams(ui.dp(24), ui.dp(24)).apply { marginEnd = ui.dp(12) })
+                    row.addView(ui.text(name, 14f, Palette.TEXT))
+                    grid.addView(row)
+                }
+                colorDlg = android.app.AlertDialog.Builder(host, host.dialogTheme)
+                    .setTitle("Wallpaper Palette & Colors")
+                    .setView(android.widget.ScrollView(host).apply { addView(grid) })
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }, LinearLayout.LayoutParams(0, ui.dp(40), 1f).apply { marginEnd = ui.dp(3) })
+
+            editRow.addView(miniBtn("Size") {
+                val cur = canvas.selectedItem() ?: return@miniBtn
+                val seek = android.widget.SeekBar(host).apply {
+                    max = 320
+                    progress = ((cur.scale - 0.3f) * 100f).toInt().coerceIn(0, 320)
+                }
+                seek.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(sb: android.widget.SeekBar?, p: Int, fromUser: Boolean) {
+                        if (fromUser) canvas.updateSelected { it.copy(scale = 0.3f + p / 100f) }
+                    }
+                    override fun onStartTrackingTouch(sb: android.widget.SeekBar?) = Unit
+                    override fun onStopTrackingTouch(sb: android.widget.SeekBar?) = Unit
+                })
+                android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle("Object size").setView(seek)
+                    .setPositiveButton("Done", null).show()
+            }, LinearLayout.LayoutParams(0, ui.dp(40), 1f))
+            panel.addView(editRow)
+
+            // Style row: Bold, Italic, Shadow, BG / Outline, Animation
+            val styleRow = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            boldBtn.setOnClickListener { canvas.updateSelected { it.copy(bold = !it.bold) }; syncStyleButtons() }
+            italicBtn.setOnClickListener { canvas.updateSelected { it.copy(italic = !it.italic) }; syncStyleButtons() }
+            shadowBtn.setOnClickListener {
+                val cur = canvas.selectedItem() ?: return@setOnClickListener
+                val toggle = !cur.shadow
+                canvas.updateSelected { it.copy(shadow = toggle, shadowRadius = if (toggle && it.shadowRadius < 2f) 6f else it.shadowRadius) }
+                syncStyleButtons()
             }
-            buttonAction("Button size") {
-                val seek = android.widget.SeekBar(host).apply { max = 74; progress = (prefs.launchButtonHeight-36f).toInt() }
-                android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle("Button height").setView(seek)
-                    .setPositiveButton("Apply") { _, _ -> prefs.launchButtonHeight = 36f+seek.progress; canvas.refresh() }.show()
+            shadowBtn.setOnLongClickListener {
+                val cur = canvas.selectedItem() ?: return@setOnLongClickListener true
+                val seek = android.widget.SeekBar(host).apply { max = 24; progress = cur.shadowRadius.toInt().coerceIn(0, 24) }
+                seek.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(sb: android.widget.SeekBar?, p: Int, fromUser: Boolean) {
+                        if (fromUser) canvas.updateSelected { it.copy(shadow = p > 0, shadowRadius = p.toFloat()) }
+                    }
+                    override fun onStartTrackingTouch(sb: android.widget.SeekBar?) = Unit
+                    override fun onStopTrackingTouch(sb: android.widget.SeekBar?) = Unit
+                })
+                android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle("Shadow blur").setView(seek)
+                    .setPositiveButton("Done", null).show()
+                true
             }
-            buttonAction("Animation") {
+            styleRow.addView(boldBtn, LinearLayout.LayoutParams(0, ui.dp(40), 1f).apply { marginEnd = ui.dp(3) })
+            styleRow.addView(italicBtn, LinearLayout.LayoutParams(0, ui.dp(40), 1f).apply { marginEnd = ui.dp(3) })
+            styleRow.addView(shadowBtn, LinearLayout.LayoutParams(0, ui.dp(40), 1f).apply { marginEnd = ui.dp(3) })
+            styleRow.addView(miniBtn("Btn BG") {
+                val cur = canvas.selectedItem() ?: return@miniBtn
+                if (cur.kind != CanvasItemKind.BUTTON) { host.toast("Select a button to change its fill"); return@miniBtn }
+                val swatches = LaunchCanvasModel.wallpaperPalette(prefs)
+                val labels = swatches.map { it.first }.toTypedArray() + "Toggle Outline"
+                android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle("Button background")
+                    .setItems(labels) { _, which ->
+                        if (which == swatches.size) canvas.updateSelected { it.copy(outline = !it.outline) }
+                        else canvas.updateSelected { it.copy(bgColor = swatches[which].second) }
+                    }.show()
+            }, LinearLayout.LayoutParams(0, ui.dp(40), 1.3f).apply { marginEnd = ui.dp(3) })
+            styleRow.addView(miniBtn("Anim") {
                 val labels = arrayOf("Fade", "Pulse", "Slide up", "Slide down", "None")
                 val keys = arrayOf("fade", "pulse", "slide_up", "slide_down", "none")
                 android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle("Launch animation")
                     .setItems(labels) { _, which -> prefs.launchAnimation = keys[which] }.show()
+            }, LinearLayout.LayoutParams(0, ui.dp(40), 1.1f))
+            panel.addView(styleRow)
+
+            // PixelLab-style exact pixel position nudge bar (1 px -> 600 px slider!)
+            panel.addView(stepLabel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(6) })
+            val stepSeek = android.widget.SeekBar(host).apply {
+                max = 599
+                progress = nudgeStepPx - 1
             }
-            panel.addView(buttonControls)
-            val hint = ui.text("Drag the selected item to move it. Pinch with two fingers to resize. Your layout is saved as you edit.", 12f, Palette.MUTED)
-            panel.addView(hint)
+            stepSeek.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: android.widget.SeekBar?, p: Int, fromUser: Boolean) {
+                    nudgeStepPx = p + 1
+                    stepLabel.text = "Move step: $nudgeStepPx px"
+                }
+                override fun onStartTrackingTouch(sb: android.widget.SeekBar?) = Unit
+                override fun onStopTrackingTouch(sb: android.widget.SeekBar?) = Unit
+            })
+            panel.addView(stepSeek)
+            val nudgeRow = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            nudgeRow.addView(miniBtn("←") { canvas.nudgeSelected(-nudgeStepPx.toFloat(), 0f) }, LinearLayout.LayoutParams(0, ui.dp(40), 1f).apply { marginEnd = ui.dp(3) })
+            nudgeRow.addView(miniBtn("↑") { canvas.nudgeSelected(0f, -nudgeStepPx.toFloat()) }, LinearLayout.LayoutParams(0, ui.dp(40), 1f).apply { marginEnd = ui.dp(3) })
+            nudgeRow.addView(miniBtn("↓") { canvas.nudgeSelected(0f, nudgeStepPx.toFloat()) }, LinearLayout.LayoutParams(0, ui.dp(40), 1f).apply { marginEnd = ui.dp(3) })
+            nudgeRow.addView(miniBtn("→") { canvas.nudgeSelected(nudgeStepPx.toFloat(), 0f) }, LinearLayout.LayoutParams(0, ui.dp(40), 1f).apply { marginEnd = ui.dp(3) })
+            nudgeRow.addView(miniBtn("Center") { canvas.updateSelected { it.copy(x = 0.5f) } }, LinearLayout.LayoutParams(0, ui.dp(40), 1.2f))
+            panel.addView(nudgeRow)
+
+            val hint = ui.text("Tap an item to select · Drag to move · Pinch to resize · Long-press S for shadow blur · Saved automatically.", 11.5f, Palette.MUTED)
+            panel.addView(hint, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(4) })
+
+            refreshChips()
+            syncStyleButtons()
+
             val dialog = android.app.AlertDialog.Builder(host, host.dialogTheme)
-                .setTitle("Launch Screen Canvas")
-                .setView(panel)
-                .setPositiveButton("Save design", null)
-                .setNegativeButton("Close", null)
+                .setTitle("Canvas Design Studio")
+                .setView(scroll)
+                .setPositiveButton("Done", null)
                 .create()
             dialog.setOnShowListener {
                 dialog.window?.setLayout((host.resources.displayMetrics.widthPixels * .96f).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT)

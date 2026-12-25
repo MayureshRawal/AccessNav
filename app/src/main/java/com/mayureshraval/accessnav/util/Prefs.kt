@@ -879,4 +879,8 @@ class Prefs(context: Context) {
     var ridingHideBanners: Boolean
         get() = sp.getBoolean("maps_riding_hide_banners", true)
         set(v) = sp.edit().putBoolean("maps_riding_hide_banners", v).apply()
+
+    var launchCanvasItemsJson: String
+        get() = sp.getString("launch_canvas_items_json", "") ?: ""
+        set(v) = sp.edit().putString("launch_canvas_items_json", v).apply()
 }

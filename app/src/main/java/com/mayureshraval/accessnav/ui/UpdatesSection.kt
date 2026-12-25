@@ -54,6 +54,11 @@ class UpdatesSection(private val host: MainActivity) {
         Updater.removeListener(listener)
     }
 
+    private var dlVersionShown: String? = null
+    private var dlTitle: android.widget.TextView? = null
+    private var dlBar: ProgressBar? = null
+    private var dlDetail: android.widget.TextView? = null
+
     private fun render(s: State) {
         val (label, color) = when (s) {
             State.Idle -> "Tap To Check" to Palette.MUTED
@@ -67,10 +72,19 @@ class UpdatesSection(private val host: MainActivity) {
         status.text = label
         status.setTextColor(color)
 
+        if (s is State.Downloading) {
+            downloading(s)
+            card.visibility = View.VISIBLE
+            card.background = ui.rounded(Palette.SURFACE, 20, Palette.BORDER)
+            return
+        }
+        dlVersionShown = null
+        dlTitle = null
+        dlBar = null
+        dlDetail = null
         card.removeAllViews()
         when (s) {
             is State.Available -> available(s.release)
-            is State.Downloading -> downloading(s)
             is State.Installing -> {
                 card.addView(ui.text("Installing v${s.release.version}", 16f, Palette.TEXT, Ui.Weight.MEDIUM))
                 card.addView(ui.text("Confirm the update in Android's prompt. The app restarts on the new version.", 13f, Palette.MUTED))
@@ -100,16 +114,27 @@ class UpdatesSection(private val host: MainActivity) {
     }
 
     private fun downloading(s: State.Downloading) {
-        card.addView(ui.text("Downloading v${s.release.version}", 16f, Palette.TEXT, Ui.Weight.MEDIUM))
-        val bar = ProgressBar(ui.ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 1000
-            isIndeterminate = s.total <= 0
-            if (s.total > 0) progress = (s.done * 1000 / s.total).toInt()
-            progressTintList = ColorStateList.valueOf(Palette.ACCENT)
+        if (dlVersionShown != s.release.version || dlBar == null) {
+            card.removeAllViews()
+            dlVersionShown = s.release.version
+            dlTitle = ui.text("Downloading v${s.release.version}", 16f, Palette.TEXT, Ui.Weight.MEDIUM)
+            dlBar = ProgressBar(ui.ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
+                max = 1000
+                progressTintList = ColorStateList.valueOf(Palette.ACCENT)
+            }
+            dlDetail = ui.text("", 13f, Palette.MUTED)
+            card.addView(dlTitle)
+            card.addView(dlBar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, ui.dp(8)))
+            card.addView(dlDetail)
         }
-        card.addView(bar, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, ui.dp(8)))
+        val bar = dlBar ?: return
+        bar.isIndeterminate = s.total <= 0 || s.done <= 0L
+        if (s.total > 0 && s.done > 0L) {
+            bar.progress = (s.done * 1000 / s.total).toInt().coerceIn(0, 1000)
+        }
         val of = if (s.total > 0) " of ${mb(s.total)}" else ""
-        card.addView(ui.text("${mb(s.done)}$of MB", 13f, Palette.MUTED))
+        val phasePart = s.phase.takeIf { it.isNotBlank() }?.let { "$it · " }.orEmpty()
+        dlDetail?.text = "$phasePart${mb(s.done)}$of MB"
     }
 
     private fun install(r: Release) {

@@ -238,6 +238,22 @@ class MainActivity : Activity() {
         catch (_: Exception) { toast("No font picker found") }
     }
 
+    private var launchLayerImageCallback: ((Uri) -> Unit)? = null
+
+    fun pickLaunchLayerImage(onPicked: (Uri) -> Unit) {
+        launchLayerImageCallback = onPicked
+        val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        try { startActivityForResult(pick, REQ_LAUNCH_LAYER_IMAGE) }
+        catch (_: Exception) {
+            launchLayerImageCallback = null
+            toast("No image picker found")
+        }
+    }
+
     private fun saveLaunchCustomFont(uri: Uri) {
         Thread {
             val saved = try {
@@ -1139,6 +1155,19 @@ class MainActivity : Activity() {
         if (requestCode == REQ_CUSTOM_THEME && resultCode == RESULT_OK) { data?.data?.let(::applyCustomThemeImage); return }
         if (requestCode == REQ_CUSTOM_FONT && resultCode == RESULT_OK) { data?.data?.let(::saveCustomFont); return }
         if (requestCode == REQ_LAUNCH_CUSTOM_FONT && resultCode == RESULT_OK) { data?.data?.let(::saveLaunchCustomFont); return }
+        if (requestCode == REQ_LAUNCH_LAYER_IMAGE) {
+            val cb = launchLayerImageCallback
+            launchLayerImageCallback = null
+            if (resultCode == RESULT_OK) {
+                data?.data?.let { uri ->
+                    runCatching {
+                        contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    cb?.invoke(uri)
+                }
+            }
+            return
+        }
         if (requestCode == REQ_WAKE) {
             val cb = wakeCallback
             wakeCallback = null
@@ -1369,6 +1398,7 @@ class MainActivity : Activity() {
         private const val REQ_CUSTOM_FONT = 14
         private const val REQ_LAUNCH_CUSTOM_FONT = 15
         private const val REQ_RIDE_EXPORT = 16
+        private const val REQ_LAUNCH_LAYER_IMAGE = 17
         private const val REQ_BACKUP_CREATE = 5
         private const val REQ_BACKUP_OPEN = 6
         private const val REQ_WAKE = 7

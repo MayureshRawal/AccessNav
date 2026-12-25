@@ -39,7 +39,7 @@ object Updater {
         data object Checking : State
         data class UpToDate(val latest: String) : State
         data class Available(val release: Release) : State
-        data class Downloading(val release: Release, val done: Long, val total: Long) : State
+        data class Downloading(val release: Release, val done: Long, val total: Long, val phase: String = "") : State
         /** Waiting for the rider to confirm in Android's prompt. */
         data class Installing(val release: Release) : State
         data class Failed(val message: String, val release: Release? = null) : State
@@ -94,57 +94,79 @@ object Updater {
         }.start()
     }
 
-    /** Downloads [release] straight into an install session, then asks Android to install it. */
+    /** Downloads [release] straight into an install session, retrying automatically on network switches. */
     fun install(ctx: Context, release: Release) {
         if (busy) return
         val app = ctx.applicationContext
-        set(State.Downloading(release, 0, release.apkSize))
+        set(State.Downloading(release, 0, release.apkSize, "Connecting…"))
         Thread {
             val installer = app.packageManager.packageInstaller
             var sessionId = -1
-            try {
-                val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-                params.setAppPackageName(app.packageName)
-                if (release.apkSize > 0) params.setSize(release.apkSize)
-                sessionId = installer.createSession(params)
-                installer.openSession(sessionId).use { session ->
-                    val conn = open(release.apkUrl)
-                    val total = conn.contentLengthLong.takeIf { it > 0 } ?: release.apkSize
-                    conn.inputStream.use { input ->
-                        session.openWrite("mayuresh-nav.apk", 0, total.takeIf { it > 0 } ?: -1).use { out ->
-                            val buf = ByteArray(64 * 1024)
-                            var done = 0L
-                            var lastShown = 0L
-                            while (true) {
-                                val n = input.read(buf)
-                                if (n < 0) break
-                                out.write(buf, 0, n)
-                                done += n
-                                if (done - lastShown > 128 * 1024) {
-                                    lastShown = done
-                                    set(State.Downloading(release, done, total))
-                                }
-                            }
-                            session.fsync(out)
-                        }
+            var lastError: Exception? = null
+            for (attempt in 1..3) {
+                var conn: HttpURLConnection? = null
+                try {
+                    if (attempt > 1) {
+                        set(State.Downloading(release, 0, release.apkSize, "Retrying on current network ($attempt/3)…"))
+                        Thread.sleep(600L * (attempt - 1))
                     }
-                    AppLog.d("Update", "Downloaded ${release.version}, asking Android to install")
-                    set(State.Installing(release))
-                    val intent = Intent(app, InstallReceiver::class.java).putExtra(InstallReceiver.EXTRA_VERSION, release.version)
-                    // Mutable: the installer adds the result to this intent.
-                    val pi = PendingIntent.getBroadcast(
-                        app, sessionId, intent,
-                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
-                    )
-                    PostUpdate.expect(app, release.version)
-                    session.commit(pi.intentSender)
+                    val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+                    params.setAppPackageName(app.packageName)
+                    if (release.apkSize > 0) params.setSize(release.apkSize)
+                    sessionId = installer.createSession(params)
+                    installer.openSession(sessionId).use { session ->
+                        conn = open(release.apkUrl)
+                        val code = conn!!.responseCode
+                        if (code !in 200..299) error("HTTP $code")
+                        val total = conn!!.contentLengthLong.takeIf { it > 0 } ?: release.apkSize
+                        set(State.Downloading(release, 0, total, "Downloading…"))
+                        conn!!.inputStream.use { input ->
+                            session.openWrite("mayuresh-nav.apk", 0, total.takeIf { it > 0 } ?: -1).use { out ->
+                                val buf = ByteArray(64 * 1024)
+                                var done = 0L
+                                var lastShown = 0L
+                                var lastShownMs = 0L
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n < 0) break
+                                    out.write(buf, 0, n)
+                                    done += n
+                                    val nowMs = System.currentTimeMillis()
+                                    if (done - lastShown >= 48 * 1024 || nowMs - lastShownMs >= 100L) {
+                                        lastShown = done
+                                        lastShownMs = nowMs
+                                        set(State.Downloading(release, done, total, "Downloading…"))
+                                    }
+                                }
+                                set(State.Downloading(release, done, total, "Preparing install…"))
+                                session.fsync(out)
+                            }
+                        }
+                        AppLog.d("Update", "Downloaded ${release.version} on attempt $attempt, asking Android to install")
+                        set(State.Installing(release))
+                        val intent = Intent(app, InstallReceiver::class.java).putExtra(InstallReceiver.EXTRA_VERSION, release.version)
+                        val pi = PendingIntent.getBroadcast(
+                            app, sessionId, intent,
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+                        )
+                        PostUpdate.expect(app, release.version)
+                        session.commit(pi.intentSender)
+                    }
+                    return@Thread
+                } catch (e: Exception) {
+                    lastError = e
+                    PostUpdate.clearExpected(app, release.version)
+                    AppLog.d("Update", "Download attempt $attempt failed: $e")
+                    if (sessionId >= 0) {
+                        try { installer.abandonSession(sessionId) } catch (_: Exception) {}
+                        sessionId = -1
+                    }
+                } finally {
+                    conn?.disconnect()
                 }
-            } catch (e: Exception) {
-                PostUpdate.clearExpected(app, release.version)
-                AppLog.d("Update", "Download failed: $e")
-                if (sessionId >= 0) try { installer.abandonSession(sessionId) } catch (_: Exception) {}
-                set(State.Failed("Download failed. Try again.", release))
             }
+            AppLog.d("Update", "All download attempts failed: $lastError")
+            set(State.Failed("Download failed. Check connection and try again.", release))
         }.start()
     }
 
@@ -206,9 +228,11 @@ object Updater {
 
     private fun open(url: String): HttpURLConnection =
         (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15_000
-            readTimeout = 30_000
+            useCaches = false
+            connectTimeout = 8_000
+            readTimeout = 15_000
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", "MayureshNav")
+            setRequestProperty("Connection", "close")
         }
 }
