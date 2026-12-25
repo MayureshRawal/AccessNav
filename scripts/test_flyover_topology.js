@@ -345,6 +345,33 @@ zoom = 19;
 listeners.zoom_changed();
 frames.shift()();
 assert.equal(overlay.isActive(), false, 'restoring zoom never overrides a manual off setting');
+// Browsing the flat map uses visible real roads without a route or any decks.
+tilt = 0;
+overlay.setRouteProvider(() => ({ vehiclesOn: true }));
+const street = [620, 1, [-0.006, 0, 0.006, 0]];
+const distant = [621, 1, [-0.006, 0.01, 0.006, 0.01]];
+overlay.setTrafficRoads([street, distant]);
+const streetFirst = selectedVehicles();
+assert.ok(streetFirst.length >= 2 && streetFirst.every(([, x, y]) => x > 195 && x <= 201 && y >= 0 && y <= 400),
+  'flat browse mode draws cars and left-side bikes on a crossing road even when both way endpoints are off-screen');
+assert.notDeepEqual(selectedVehicles(), streetFirst, 'flat map vehicles keep moving without a rider or route');
+const busyView = Array.from({ length: 40 }, (_, i) => [700 + i, 0, [-0.006, i / 20000, 0.006, i / 20000]]);
+overlay.setTrafficRoads(busyView);
+const count = selectedVehicles().length;
+assert.ok(count > 0 && count <= 32, 'the visible street fleet is capped');
+overlay.setTrafficRoads([distant]);
+assert.equal(selectedVehicles().length, 0, 'moving to roads outside the viewport discards the active fleet');
+assert.equal(frames.length, 0, 'off-screen roads do not schedule animation');
+overlay.setTrafficRoads([street]);
+assert.ok(selectedVehicles().length > 0);
+overlay.setMapVisible(false);
+assert.equal(frames.length, 0, 'leaving Maps stops the animation');
+overlay.setMapVisible(true);
+overlay.setRouteProvider(() => ({ vehiclesOn: false }));
+assert.equal(selectedVehicles().length, 0, 'Map Vehicles can be turned off with 3D manually off');
+overlay.setRouteProvider(() => ({ vehiclesOn: true }));
+zoom = overlay.trafficMinZoom - 1;
+assert.equal(selectedVehicles().length, 0, 'street traffic pauses when zoomed out');
 overlay.destroy();
 
 console.log('Flyover topology, camera, and regional pack checks passed.');

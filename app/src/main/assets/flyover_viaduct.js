@@ -401,6 +401,7 @@
   }
 
   const MIN_3D_ZOOM = 14.2;
+  const MIN_TRAFFIC_ZOOM = 16;
   const DECK_COLOR = '#334155';
 
   function deckOpacity(baseTraffic) {
@@ -503,6 +504,8 @@
     let cachedPackWays = [];
     let packRoads = new Map();
     let liveRoads = new Map();
+    let trafficRoads = new Map();
+    let mapVisible = true;
     let zoomAvailable;
     let zoomListener;
     let rafId = null;
@@ -620,6 +623,9 @@
 
     // A stream of simulated cars for each mapped ground road visible below a deck.
     const activeCarPools = new Map();
+    let streetPools = new Map();
+    let lastStreetSelectionMs = -Infinity;
+    let streetSelectionDirty = true;
     let lastCarTickMs = 0;
     let lastCarSelectionMs = -Infinity;
     let carCanvas;
@@ -1023,9 +1029,10 @@
       return best.some(Boolean);
     }
 
-    function updateAndDrawCarsBeneath(c, projection, vw, vh, zoom, dtSec, state) {
+    function drawGroundVehicles(c, projection, vw, vh, zoom, dtSec, state, pools = activeCarPools, limit = Infinity) {
       const scale = Math.max(0.8, Math.min(1.8, 2 ** ((zoom - 17) * 0.35)));
-      for (const pool of activeCarPools.values()) {
+      for (const pool of pools.values()) {
+        if (limit <= 0) break;
         updateTrafficFlow(pool, state);
         const { road, start, end, flows } = pool;
         const length = end - start;
@@ -1040,7 +1047,8 @@
             const dist = dir > 0 ? start + offset : end - offset;
             const lane = bike ? (road.oneWay ? 1.35 : 2.3) : (road.oneWay ? 0.45 : 1.2);
             const p = projectCarOnRoad(road, dist, dir, projection, lane, state?.leftHandTraffic !== false);
-            if (!p || p.x < -30 || p.y < -30 || p.x > vw + 30 || p.y > vh + 30) return;
+            if (limit <= 0 || !p || p.x < -10 || p.y < -10 || p.x > vw + 10 || p.y > vh + 10) return;
+            limit--;
             c.save();
             c.globalAlpha *= Math.min(1, offset / 14, (length - offset) / 14);
             drawMiniCar3D(c, p.x, p.y, p.angle, bike ? '#93C5FD' : color, scale, bike);
@@ -1066,7 +1074,7 @@
       carContext.clearRect(0, 0, vw, vh);
       carContext.save();
       carContext.globalAlpha = fade;
-      updateAndDrawCarsBeneath(carContext, projection, vw, vh, zoom, dtSec, state);
+      drawGroundVehicles(carContext, projection, vw, vh, zoom, dtSec, state);
       carContext.globalAlpha = 1;
       carContext.fillStyle = '#000';
       carContext.globalCompositeOperation = 'destination-out';
@@ -1084,6 +1092,84 @@
     function sameGroundRoad(a, b) {
       return a === b || (a.oneWay === b.oneWay && a.path.length === b.path.length &&
         a.path.every((p, i) => p.lat === b.path[i].lat && p.lng === b.path[i].lng));
+    }
+
+    // Clip each real road segment to the screen. Both endpoints may be off-screen
+    // even when a long, straight road passes through the entire view.
+    function visibleStreetSpan(road, projection, width, height) {
+      let best = null;
+      let current = null;
+      let a;
+      for (let i = 0; i < road.path.length; i++) {
+        const point = road.path[i];
+        const b = projection.fromLatLngToContainerPixel(new google.maps.LatLng(point.lat, point.lng));
+        if (a && b && Number.isFinite(a.x + a.y + b.x + b.y)) {
+          const dx = b.x - a.x, dy = b.y - a.y;
+          let first = 0, last = 1;
+          for (const [p, q] of [[-dx, a.x], [dx, width - a.x], [-dy, a.y], [dy, height - a.y]]) {
+            if (p < 0) first = Math.max(first, q / p);
+            else if (p > 0) last = Math.min(last, q / p);
+            else if (q < 0) last = -1;
+          }
+          if (first < last) {
+            const distance = road.cum[i] - road.cum[i - 1];
+            const start = road.cum[i - 1] + first * distance;
+            const end = road.cum[i - 1] + last * distance;
+            current = current && first === 0 ? { start: current.start, end } : { start, end };
+            if (!best || current.end - current.start > best.end - best.start) best = current;
+            if (last < 1) current = null;
+          } else current = null;
+        } else current = null;
+        a = b;
+      }
+      if (!best || best.end - best.start < 24) return null;
+      const mid = (best.start + best.end) / 2;
+      return { start: Math.max(best.start, mid - 100), end: Math.min(best.end, mid + 100) };
+    }
+
+    function syncStreetPools(projection, width, height, cull) {
+      const candidates = [];
+      function consider(id, road) {
+        if (activeCarPools.has(id)) return;
+        const span = visibleStreetSpan(road, projection, width, height);
+        if (!span) return;
+        const middle = (span.start + span.end) / 2;
+        const p = interpolateLatLngAtDist(road, middle);
+        const screen = projection.fromLatLngToContainerPixel(new google.maps.LatLng(p.lat, p.lng));
+        if (!screen) return;
+        const score = Math.hypot(screen.x - width / 2, screen.y - height / 2) - Math.min(90, span.end - span.start);
+        candidates.push({ id, road, span, middle, score });
+      }
+      for (const [id, road] of trafficRoads) consider(id, road);
+      // The installed regional pack can supply known nearby streets while the
+      // viewport request is pending or the device is offline.
+      if (cull) {
+        for (const [id, road] of packRoads) {
+          const b = road.bounds;
+          if (trafficRoads.has(id) || b.maxLat < cull.s || b.minLat > cull.n ||
+              b.maxLng < cull.w || b.minLng > cull.e) continue;
+          consider(id, road);
+        }
+      }
+      const next = new Map();
+      for (const { id, road, span, middle } of candidates.sort((a, b) => a.score - b.score).slice(0, 8)) {
+        const previous = streetPools.get(id);
+        if (previous?.road === road && Math.abs(previous.start - span.start) < 5 &&
+            Math.abs(previous.end - span.end) < 5) {
+          next.set(id, previous);
+          continue;
+        }
+        const flows = (road.oneWay ? [1] : [1, -1]).map((dir, i) => {
+          const prior = previous?.flows[i];
+          const shift = dir > 0 ? (previous?.start ?? span.start) - span.start :
+            span.end - (previous?.end ?? span.end);
+          const cycle = span.end - span.start + 20;
+          const phase = prior ? ((prior.phase + shift) % cycle + cycle) % cycle : (id % 19) + 12 * i;
+          return { dir, phase, profile: TRAFFIC_FLOWS[0], color: CAR_COLORS[(id + i) % CAR_COLORS.length] };
+        });
+        next.set(id, { road, ...span, crossingDistance: middle, flows });
+      }
+      streetPools = next;
     }
 
     function syncVisibleCarPools(visibleBridges, projection, vw, vh) {
@@ -1691,9 +1777,13 @@
         zoomAvailable = available;
         if (zoomListener) zoomListener(available);
       }
-      if (!enabled || !available) {
+      const showDecks = enabled && available;
+      const showStreetVehicles = zoom >= MIN_TRAFFIC_ZOOM && (trafficRoads.size > 0 || packRoads.size > 0);
+      if (!mapVisible || (!showDecks && zoom < MIN_TRAFFIC_ZOOM)) {
         activeCarPools.clear();
-        lastCarSelectionMs = -Infinity;
+        streetPools.clear();
+        lastStreetSelectionMs = lastCarSelectionMs = -Infinity;
+        streetSelectionDirty = true;
         lastCarTickMs = 0;
         setMapRiderVisible(true);
         setForegroundRoute(false);
@@ -1722,7 +1812,7 @@
         try { routeState = routeProvider(); } catch (_) {}
       }
       const visible = [];
-      for (let i = 0; i < bridges.length; i++) {
+      for (let i = 0; showDecks && i < bridges.length; i++) {
         const br = bridges[i];
         if (cull && br.bounds) {
           if (br.bounds.maxLat < cull.s || br.bounds.minLat > cull.n ||
@@ -1741,7 +1831,8 @@
         return la - lb;
       });
       const nowMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-      if (routeState?.vehiclesOn === false) {
+      const vehiclesOn = routeState?.vehiclesOn !== false;
+      if (!showDecks || !vehiclesOn) {
         activeCarPools.clear();
         lastCarSelectionMs = -Infinity;
       } else if (nowMs - lastCarSelectionMs >= 180) {
@@ -1750,6 +1841,19 @@
       }
       const dtSec = lastCarTickMs > 0 ? Math.min(0.08, Math.max(0, (nowMs - lastCarTickMs) / 1000)) : 0.016;
       lastCarTickMs = nowMs;
+
+      if (!vehiclesOn || !showStreetVehicles) {
+        streetPools.clear();
+        lastStreetSelectionMs = -Infinity;
+        streetSelectionDirty = true;
+      } else if (streetSelectionDirty && nowMs - lastStreetSelectionMs >= 240) {
+        syncStreetPools(projection, vw, vh, cull);
+        lastStreetSelectionMs = nowMs;
+        streetSelectionDirty = false;
+      }
+      if (streetPools.size) {
+        drawGroundVehicles(ctx, projection, vw, vh, zoom, dtSec, routeState, streetPools, 32);
+      }
 
       // Smooth fade-in near the minimum drawing zoom (14.2 -> 14.6)
       const fadeAlpha = zoom < 14.6 ? Math.max(0.15, (zoom - MIN_3D_ZOOM) / 0.4) : 1.0;
@@ -1777,8 +1881,8 @@
       const showRoute = rendered > 0 && routeState?.route?.length >= 2;
       if (showRoute) drawForegroundRoute(ctx, projection, byWay, zoom, tiltDeg, routeState, cull);
       setForegroundRoute(showRoute);
-      const routeTrafficVisible = drawRouteVehicles(ctx, projection, byWay, routeState, vw, vh, zoom, tiltDeg, dtSec);
-      if (rendered > 0 || routeTrafficVisible) {
+      const routeTrafficVisible = (showDecks || zoom >= MIN_TRAFFIC_ZOOM) && drawRouteVehicles(ctx, projection, byWay, routeState, vw, vh, zoom, tiltDeg, dtSec);
+      if (rendered > 0 || routeTrafficVisible || streetPools.size > 0) {
         drawForegroundRider(ctx, byWay, projection, zoom, tiltDeg, rider, routeState);
         drawForegroundPins(projection, vw, vh);
       } else {
@@ -1792,8 +1896,9 @@
         report('viaduct draw: 0/' + bridges.length + ' in viewport z=' + zoom.toFixed(1));
       }
 
-      // Only keep the animation running while visible flyovers have traffic.
-      if (enabled && (activeCarPools.size > 0 || routeTrafficVisible)) {
+      // Keep animating only while there are vehicle streams in the view.
+      if (activeCarPools.size > 0 || streetPools.size > 0 || routeTrafficVisible ||
+          (vehiclesOn && showStreetVehicles && streetSelectionDirty)) {
         scheduleRender();
       }
     }
@@ -1815,6 +1920,7 @@
     };
     overlay.onRemove = function () {
       activeCarPools.clear();
+      streetPools.clear();
       setMapRiderVisible(true);
       if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
       setForegroundRoute(false);
@@ -1827,6 +1933,8 @@
 
     function cameraChanged() {
       if (!activeCarPools.size) lastCarSelectionMs = -Infinity;
+      if (!streetPools.size) lastStreetSelectionMs = -Infinity;
+      streetSelectionDirty = true;
       scheduleRender();
     }
 
@@ -1837,17 +1945,37 @@
       map.addListener('center_changed', cameraChanged),
       map.addListener('bounds_changed', cameraChanged),
     ];
-    if (root.addEventListener) root.addEventListener('resize', scheduleRender);
+    if (root.addEventListener) root.addEventListener('resize', cameraChanged);
 
     const api = {};
+    api.trafficMinZoom = MIN_TRAFFIC_ZOOM;
+    api.setMapVisible = function (visible) {
+      mapVisible = !!visible;
+      if (!mapVisible) {
+        if (rafId !== null) cancelAnimationFrame(rafId);
+        renderFrame();
+      } else {
+        scheduleRender();
+      }
+    };
+    api.setTrafficRoads = function (roads) {
+      trafficRoads = decodeGroundRoads(roads);
+      streetSelectionDirty = true;
+      lastStreetSelectionMs = -Infinity;
+      scheduleRender();
+    };
     api.setBridges = function (decks, roads) {
       nearbyBridges = decks;
       liveRoads = decodeGroundRoads(roads);
+      streetSelectionDirty = true;
       rebuildBridges();
     };
     api.setPack = function (pack) {
       cachedPackWays = packWays(pack);
       packRoads = decodeGroundRoads(pack?.v === 5 ? pack.roads : []);
+      for (const road of packRoads.values()) road.bounds = computeBounds(road.path);
+      streetSelectionDirty = true;
+      lastStreetSelectionMs = -Infinity;
       rebuildBridges();
       return bridges.length;
     };
@@ -1872,7 +2000,8 @@
     };
     api.setEnabled = function (on) {
       enabled = !!on;
-      lastCarSelectionMs = -Infinity;
+      lastCarSelectionMs = lastStreetSelectionMs = -Infinity;
+      streetSelectionDirty = true;
       if (!enabled) {
         activeCarPools.clear();
         setMapRiderVisible(true);
@@ -1912,9 +2041,11 @@
     api.refreshRider = scheduleRender;
     api.destroy = function () {
       activeCarPools.clear();
+      streetPools.clear();
+      trafficRoads.clear();
       setMapRiderVisible(true);
       extraListeners.forEach(function (l) { if (l && l.remove) l.remove(); });
-      if (root.removeEventListener) root.removeEventListener('resize', scheduleRender);
+      if (root.removeEventListener) root.removeEventListener('resize', cameraChanged);
       overlay.setMap(null);
       pins.clear();
     };

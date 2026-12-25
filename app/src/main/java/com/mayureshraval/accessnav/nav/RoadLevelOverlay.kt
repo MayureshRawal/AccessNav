@@ -131,6 +131,16 @@ object RoadLevelOverlay {
         }
     }
 
+    fun fetchTrafficRoads(south: Double, west: Double, north: Double, east: Double): List<GroundRoad>? {
+        val bbox = String.format(Locale.US, "%.5f,%.5f,%.5f,%.5f", south, west, north, east)
+        val classes = "motorway|trunk|primary|secondary|tertiary|unclassified|residential|service|living_street"
+        val query = """[out:json][timeout:7];way[highway~"^($classes)(_link)?$"][!tunnel]($bbox);out tags geom 2000;"""
+        val elements = queryRoads(query, maxEndpoints = 2, preferredEndpoint = "de").elements ?: return null
+        return (0 until elements.length()).mapNotNull { index ->
+            elements.optJSONObject(index)?.let(::parseGroundRoad)
+        }
+    }
+
     fun fetchWithBridges(points: List<Point>): Result {
         if (points.size < 2) return Result(emptyList(), emptyList(), "skipped: <2 route pts")
         return try {
@@ -204,7 +214,7 @@ object RoadLevelOverlay {
         }
     }
 
-    private fun queryRoads(query: String, maxEndpoints: Int = 4): QueryOutcome {
+    private fun queryRoads(query: String, maxEndpoints: Int = 4, preferredEndpoint: String? = null): QueryOutcome {
         val body = ("data=" + URLEncoder.encode(query, "UTF-8")).toByteArray(Charsets.UTF_8)
         val errors = ArrayList<String>()
         val endpoints = listOf(
@@ -213,7 +223,7 @@ object RoadLevelOverlay {
             "de" to "https://overpass-api.de/api/interpreter",
             "kumi" to "https://overpass.kumi.systems/api/interpreter",
         )
-        for ((host, endpoint) in endpoints.take(maxEndpoints)) {
+        for ((host, endpoint) in endpoints.sortedBy { it.first != preferredEndpoint }.take(maxEndpoints)) {
             val conn = runCatching { URL(endpoint).openConnection() as HttpURLConnection }.getOrNull() ?: continue
             try {
                 conn.requestMethod = "POST"

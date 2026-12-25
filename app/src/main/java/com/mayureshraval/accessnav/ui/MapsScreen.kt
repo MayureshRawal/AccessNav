@@ -277,6 +277,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val flyoverRetryAt = mutableMapOf<String, Long>()
     private val flyoverTileCache = LinkedHashMap<String, RoadLevelOverlay.Result>()
     private var flyoverRoadTile: String? = null
+    private data class RoadViewport(val south: Double, val west: Double, val north: Double, val east: Double) {
+        fun contains(other: RoadViewport) = south <= other.south && west <= other.west &&
+            north >= other.north && east >= other.east
+    }
+    private var trafficRoadViewport: RoadViewport? = null
+    private var trafficRoadRequest = false
+    private var trafficRoadRetryAt = 0L
     private var bundledPackLoading = false
     private var bundledPackPushedToJs = false
     private var layerPopupOpen = false
@@ -1468,7 +1475,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         layerModeRows = builtLayerRows
         layerTrafficPill = compactPill("Traffic") { toggleTraffic() }
-        layerVehiclesPill = compactPill("3D Vehicles") {
+        layerVehiclesPill = compactPill("Map Vehicles") {
             prefs.showMapVehicles = !prefs.showMapVehicles
             jsEval("window.setMapVehicles(${prefs.showMapVehicles});")
             updateControlPills()
@@ -2333,7 +2340,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     jsEval("if (window.loadFlyoverPack) window.loadFlyoverPack();")
                 }
                 pushLiveFlyovers()
-                jsEval("window.setFlyover3dEnabled($flyover3dOn); window.requestFlyoverViewport();")
+                trafficRoadViewport = null
+                jsEval("window.setTrafficMapVisible($screenVisible); window.setFlyover3dEnabled($flyover3dOn); window.requestFlyoverViewport();")
             }
         }
 
@@ -2396,6 +2404,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             host.runOnUiThread {
                 handleFlyoverViewport(lat, lng, zoom)
             }
+        }
+
+        @JavascriptInterface
+        fun onTrafficViewport(south: Double, west: Double, north: Double, east: Double) {
+            host.runOnUiThread { loadTrafficRoads(RoadViewport(south, west, north, east)) }
         }
 
         @JavascriptInterface
@@ -2877,6 +2890,50 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         jsEval("window.setNearbyFlyovers($decks,$roads);")
     }
 
+    private fun loadTrafficRoads(view: RoadViewport) {
+        if (!screenVisible || mode != Mode.API_3D || !mapReady || !prefs.showMapVehicles ||
+            trafficRoadRequest || SystemClock.elapsedRealtime() < trafficRoadRetryAt ||
+            view.south !in -90.0..90.0 || view.north !in -90.0..90.0 ||
+            view.west !in -180.0..180.0 || view.east !in -180.0..180.0 ||
+            view.north - view.south !in 0.00001..0.04 || view.east - view.west !in 0.00001..0.04 ||
+            trafficRoadViewport?.contains(view) == true
+        ) return
+        val pad = 0.003
+        val bounds = RoadViewport(
+            (view.south - pad).coerceAtLeast(-90.0), (view.west - pad).coerceAtLeast(-180.0),
+            (view.north + pad).coerceAtMost(90.0), (view.east + pad).coerceAtMost(180.0),
+        )
+        trafficRoadRequest = true
+        Thread {
+            val roads = RoadLevelOverlay.fetchTrafficRoads(bounds.south, bounds.west, bounds.north, bounds.east)
+            val payload = JSONArray()
+            var pointBudget = 6500
+            if (roads != null) {
+                val centerLat = (view.north + view.south) / 2
+                val centerLng = (view.east + view.west) / 2
+                for (road in roads.sortedBy { road ->
+                    road.points.minOf { point -> abs(point.lat - centerLat) + abs(point.lng - centerLng) }
+                }) {
+                    if (payload.length() >= 420) break
+                    if (road.points.size > pointBudget) continue
+                    pointBudget -= road.points.size
+                    val flat = JSONArray()
+                    for (point in road.points) flat.put(point.lat).put(point.lng)
+                    payload.put(JSONArray().put(road.id).put(if (road.oneWay) 1 else 0).put(flat))
+                }
+            }
+            host.runOnUiThread {
+                trafficRoadRequest = false
+                if (roads == null) {
+                    trafficRoadRetryAt = SystemClock.elapsedRealtime() + 30_000L
+                } else if (mapReady && !host.isDestroyed) {
+                    trafficRoadViewport = bounds
+                    jsEval("window.setTrafficRoads($payload); window.requestTrafficViewport();")
+                }
+            }
+        }.start()
+    }
+
     private fun handleFlyoverViewport(lat: Double, lng: Double, zoom: Double) {
         if (!flyover3dOn || !mapReady || zoom < 14.2 || flyoverRequestInFlight ||
             lat !in -90.0..90.0 || lng !in -180.0..180.0
@@ -3168,6 +3225,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun resume3dMap() {
         webView?.onResume()
+        if (mapReady) jsEval("window.setTrafficMapVisible(true);")
         startCompassUpdates()
         val hasLoc = hasLocationPermission()
         permissionBanner.visibility = if (hasLoc) View.GONE else View.VISIBLE
@@ -3189,6 +3247,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun pause3dMap() {
         stopCompassUpdates()
         if (!navActive) stopLocationUpdates()
+        if (mapReady) jsEval("window.setTrafficMapVisible(false);")
         webView?.onPause()
     }
 
@@ -4088,7 +4147,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
         styleCompact(layerTrafficPill, trafficOn)
         styleCompact(layerVehiclesPill, prefs.showMapVehicles)
-        layerVehiclesPill.text = if (prefs.showMapVehicles) "3D Vehicles On" else "3D Vehicles Off"
+        layerVehiclesPill.text = if (prefs.showMapVehicles) "Map Vehicles On" else "Map Vehicles Off"
         styleCompact(layerTiltPill, is3dTilt)
         layerTrafficPill.text = if (trafficOn) "Traffic On" else "Traffic"
         layerTiltPill.text = if (is3dTilt) "3D Tilt On" else "2D Flat"
@@ -8254,6 +8313,24 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 window.setMapVehicles = function(on) {
                   vehiclesOn = !!on;
                   if (flyoverDeck) flyoverDeck.refreshRider();
+                  if (vehiclesOn) window.requestTrafficViewport();
+                };
+                let trafficMapVisible = false;
+                window.setTrafficMapVisible = function(visible) {
+                  trafficMapVisible = !!visible;
+                  if (flyoverDeck) flyoverDeck.setMapVisible(trafficMapVisible);
+                  if (trafficMapVisible) window.requestTrafficViewport();
+                };
+                window.setTrafficRoads = function(roads) {
+                  if (flyoverDeck) flyoverDeck.setTrafficRoads(roads);
+                };
+                window.requestTrafficViewport = function() {
+                  if (!map || !flyoverDeck || !trafficMapVisible || !vehiclesOn ||
+                      map.getZoom() < flyoverDeck.trafficMinZoom) return;
+                  const bounds = map.getBounds();
+                  if (!bounds) return;
+                  const sw = bounds.getSouthWest(), ne = bounds.getNorthEast();
+                  AccessBridge.onTrafficViewport(sw.lat(), sw.lng(), ne.lat(), ne.lng());
                 };
                 let foregroundRoute = false;
 
@@ -8493,6 +8570,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     map.addListener('idle', () => {
                       drawPracticeTicks();
                       window.requestFlyoverViewport();
+                      window.requestTrafficViewport();
                     });
                     map.addListener('click', (e) => {
                       if (practiceEnabled) return;

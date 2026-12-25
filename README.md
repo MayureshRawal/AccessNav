@@ -28,7 +28,7 @@ The project is still actively being developed. Features are improved as they are
 - **In-app route search and navigation:** search for destinations, inspect route choices and start navigation from AccessNav.
 - **Route alternatives:** compare distance, time, estimated fuel use, cost and predicted arrival bars in the route picker. Map markers identify where alternatives diverge.
 - **Route preview:** inspect a selected route before riding. When Google Maps navigation starts, AccessNav can offer a route picker on return to the app while Google Maps continues turn guidance.
-- **Animated route traffic:** the 3D Vehicles layer shows light, slow or crawling traffic on the selected route using available route traffic intervals.
+- **Map Vehicles:** simulated cars and bikes follow visible mapped roads during browsing and navigation, with or without 3D flyovers. Live route traffic intervals inform vehicle speed and density where available.
 - **Bike-restricted road awareness:** identifies mapped motorcycle restrictions such as selected expressways, sea links and restricted flyovers using OpenStreetMap data. Coverage may be incomplete; always follow actual road signs.
 - **Navigation guidance and rerouting:** designed to support turn guidance and route updates while riding. Map rendering and route behaviour continue to receive testing and improvements.
 
