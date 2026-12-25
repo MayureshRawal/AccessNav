@@ -632,7 +632,7 @@
     const BROWSE_TRAFFIC_TTL = 180_000;
     const attemptedTrafficProbes = new Map();
     let trafficProbeTimer = null;
-    const STREET_TRAFFIC_COLORS = ['#4ADE80', '#FBBF24', '#EF4444'];
+    const UNSAMPLED_FLOW = { speed: 8, count: 2, spacing: 100, types: ['car', 'bike'] };
     let lastCarTickMs = 0;
     let lastCarSelectionMs = -Infinity;
     let carCanvas;
@@ -1159,7 +1159,9 @@
         const p = interpolateLatLngAtDist(road, middle);
         const screen = projection.fromLatLngToContainerPixel(new google.maps.LatLng(p.lat, p.lng));
         if (!screen) return;
-        const score = Math.hypot(screen.x - width / 2, screen.y - height / 2) - Math.min(90, span.end - span.start) - 18 * road.priority;
+        const directionBonus = road.oneWay || road.twoWayConfirmed ? 24 : 0;
+        const score = Math.hypot(screen.x - width / 2, screen.y - height / 2) - Math.min(90, span.end - span.start) -
+          18 * road.priority - directionBonus;
         candidates.push({ id, road, span, middle, score });
       }
       for (const [id, road] of trafficRoads) consider(id, road);
@@ -1174,20 +1176,20 @@
         }
       }
       const next = new Map();
-      for (const { id, road, span, middle } of candidates.sort((a, b) => a.score - b.score).slice(0, 8)) {
+      for (const { id, road, span, middle } of candidates.sort((a, b) => a.score - b.score).slice(0, 12)) {
         const previous = streetPools.get(id);
         if (previous?.road === road && Math.abs(previous.start - span.start) < 5 &&
             Math.abs(previous.end - span.end) < 5) {
           next.set(id, previous);
           continue;
         }
-        const flows = (road.twoWayConfirmed ? [1, -1] : [1]).map((dir, i) => {
-          const prior = previous?.flows[i];
+        const flows = [1, -1].slice(0, road.oneWay ? 1 : 2).map((dir, i) => {
+          const prior = previous?.flows.find(flow => flow.dir === dir);
           const shift = dir > 0 ? (previous?.start ?? span.start) - span.start :
             span.end - (previous?.end ?? span.end);
           const cycle = span.end - span.start + 20;
           const phase = prior ? ((prior.phase + shift) % cycle + cycle) % cycle : (id % 19) + 12 * i;
-          return { dir, phase, profile: TRAFFIC_FLOWS[0], color: CAR_COLORS[(id + i) % CAR_COLORS.length] };
+          return { dir, phase };
         });
         next.set(id, { road, ...span, crossingDistance: middle, flows });
       }
@@ -1201,8 +1203,8 @@
       if (detailed.length < 2) return [];
       let previous = null;
       // Reject the whole sample when Google returned a detour, a U-turn,
-      // or an adjacent carriageway. Keep the returned geometry for both
-      // the coloured stroke and the vehicles once it passes these checks.
+      // or an adjacent carriageway. Transfer only its congestion intervals
+      // to the mapped road, which remains the vehicle geometry.
       for (let i = 0; i < detailed.length; i++) {
         const point = detailed[i];
         const before = detailed[Math.max(0, i - 1)];
@@ -1223,12 +1225,13 @@
         while (i < codes.length && codes[start] === codes[i]) i++;
         const code = codes[start];
         if (code < 0) continue;
-        const segment = path.slice(start, i + 1);
-        const cum = computeCumDist(segment);
-        if (cum[cum.length - 1] < 5) continue;
-        groups.push({ road: { path: segment, cum }, code, phase: 0 });
+        const first = path[start], last = path[i];
+        const from = projectOntoBridge(road, first.lat, first.lng).distAlong;
+        const to = projectOntoBridge(road, last.lat, last.lng).distAlong;
+        if ((to - from) * dir < 5) continue;
+        groups.push({ start: Math.min(from, to), end: Math.max(from, to), code });
       }
-      return groups;
+      return groups.sort((a, b) => a.start - b.start);
     }
 
     function requestBrowseTraffic(state, now) {
@@ -1247,10 +1250,12 @@
       candidates.sort((a, b) => {
         const freshA = now - a.last < BROWSE_TRAFFIC_TTL;
         const freshB = now - b.last < BROWSE_TRAFFIC_TTL;
-        return Number(freshA) - Number(freshB) || b.pool.road.priority - a.pool.road.priority ||
-          (b.pool.end - b.pool.start) - (a.pool.end - a.pool.start) || a.last - b.last;
+        return Number(freshA) - Number(freshB) || a.last - b.last ||
+          b.pool.road.priority - a.pool.road.priority || (b.pool.end - b.pool.start) - (a.pool.end - a.pool.start);
       });
-      const probes = candidates.slice(0, 2).map(({ id, pool, dir, key }) => {
+      const first = candidates[0];
+      const second = first && (candidates.find(candidate => candidate.id !== first.id) || candidates[1]);
+      const probes = [first, second].filter(Boolean).map(({ id, pool, dir, key }) => {
         const distances = [pool.start + 8, (pool.start + pool.end) / 2, pool.end - 8];
         if (dir < 0) distances.reverse();
         attemptedTrafficProbes.delete(key);
@@ -1266,82 +1271,92 @@
       trafficProbeListener(probes);
     }
 
-    function paintStreetTrafficLine(c, road, code, projection) {
-      c.beginPath();
-      let started = false;
-      for (const p of road.path) {
-        const pixel = projection.fromLatLngToContainerPixel(new google.maps.LatLng(p.lat, p.lng));
-        if (!pixel || !Number.isFinite(pixel.x + pixel.y)) {
-          started = false;
-          continue;
-        }
-        if (started) c.lineTo(pixel.x, pixel.y);
-        else c.moveTo(pixel.x, pixel.y);
-        started = true;
+    function streetFlowGroups(pool, flow, sample, allowUnsampled) {
+      if (flow.sample === sample && flow.allowUnsampled === allowUnsampled) return flow.groups;
+      const groups = [];
+      const add = (start, end, code) => {
+        if (end <= start) return;
+        const previous = flow.groups?.find(group => group.code === code &&
+          Math.abs(group.start - start) < 5 && Math.abs(group.end - end) < 5);
+        groups.push({ start, end, code, phase: previous?.phase ?? flow.phase });
+      };
+      let cursor = pool.start;
+      for (const band of sample?.groups || []) {
+        const start = Math.max(cursor, band.start);
+        const end = Math.min(pool.end, band.end);
+        if (end <= start) continue;
+        if (allowUnsampled) add(cursor, start, -1);
+        add(start, end, band.code);
+        cursor = end;
       }
-      c.lineCap = 'round';
-      c.lineJoin = 'round';
-      c.lineWidth = 5;
-      c.strokeStyle = '#1E293B';
-      c.stroke();
-      c.lineWidth = 3;
-      c.strokeStyle = STREET_TRAFFIC_COLORS[code];
-      c.stroke();
+      if (allowUnsampled) add(cursor, pool.end, -1);
+      flow.sample = sample;
+      flow.allowUnsampled = allowUnsampled;
+      flow.groups = groups;
+      return groups;
     }
 
     function drawStreetTraffic(c, projection, vw, vh, zoom, dtSec, state, now) {
       const batches = [];
-      const withTraffic = state?.baseTraffic;
       const scale = Math.max(0.8, Math.min(1.45, 2 ** ((zoom - 17) * 0.25)));
-      if (withTraffic) {
-        for (const sample of browseSamples.values()) {
-          if (sample.expires <= now || (!trafficRoads.has(sample.id) && !packRoads.has(sample.id))) continue;
-          for (const group of sample.groups) {
-            const span = visibleStreetSpan(group.road, projection, vw, vh, 5);
-            if (!span) continue;
-            c.save();
-            paintStreetTrafficLine(c, group.road, group.code, projection);
-            c.restore();
-            batches.push({ road: group.road, dir: 1, group, ...span, lane: 0 });
-          }
-        }
-      } else {
-        for (const pool of streetPools.values()) {
-          if (!pool.road.oneWay && !pool.road.twoWayConfirmed) continue;
-          for (const flow of pool.flows) {
-            if (!flow.group) flow.group = { code: 0, phase: flow.phase };
-            batches.push({ road: pool.road, dir: flow.dir, group: flow.group, start: pool.start,
-              end: pool.end, lane: pool.road.twoWayConfirmed ? 1.2 : 0 });
+      for (const [id, pool] of streetPools) {
+        const { road } = pool;
+        const pixelsPerMetre = Math.max(0.02, metresToPixels(1, road.path[0].lat, zoom));
+        for (const flow of pool.flows) {
+          const reading = state?.baseTraffic ? browseSamples.get(id + ':' + flow.dir) : null;
+          const sample = reading && reading.expires > now && sameGroundRoad(reading.road, road) ? reading : null;
+          const allowUnsampled = road.oneWay || road.twoWayConfirmed;
+          for (const group of streetFlowGroups(pool, flow, sample, allowUnsampled)) {
+            const profile = TRAFFIC_FLOWS[group.code] || UNSAMPLED_FLOW;
+            const length = group.end - group.start;
+            if (length < 8) continue;
+            const spacing = Math.max(profile.spacing, 10 * scale / pixelsPerMetre);
+            const desired = Math.min(profile.count, Math.max(1, Math.floor(length / spacing)));
+            batches.push({ road, flow, group, profile, spacing, desired, count: 0 });
           }
         }
       }
 
-      // Give each busy stretch room before spending the remaining sprite budget on easy traffic.
+      // Reserve a slot on each eligible road, then give the spare slots
+      // to denser stretches. Keep the viewport sprite cap even in a jam.
+      let slots = 32;
+      const reserved = new Set();
+      for (const batch of batches) {
+        if (!slots) break;
+        if (reserved.has(batch.road)) continue;
+        batch.count = 1;
+        reserved.add(batch.road);
+        slots--;
+      }
       batches.sort((a, b) => b.group.code - a.group.code);
-      let limit = 32;
-      for (const { road, dir, group, start, end, lane } of batches) {
+      for (const batch of batches) {
+        const extra = Math.min(slots, batch.desired - batch.count);
+        batch.count += extra;
+        slots -= extra;
+      }
+
+      for (const { road, flow, group, profile, spacing, count } of batches) {
+        const { start, end } = group;
         const length = end - start;
-        const profile = TRAFFIC_FLOWS[group.code];
-        const pixelsPerMetre = Math.max(0.02, metresToPixels(1, road.path[0].lat, zoom));
-        const spacing = Math.max(profile.spacing, 10 * scale / pixelsPerMetre);
-        const count = Math.min(profile.count, Math.max(1, Math.floor(length / spacing)));
         const cycle = length + spacing * 0.35;
         group.phase = (group.phase + profile.speed * dtSec) % cycle;
-        for (let i = 0; i < count && limit > 0; i++) {
+        if (group.code < 0) flow.phase = group.phase;
+        for (let i = 0; i < count; i++) {
           const offset = (group.phase + (i + 0.5) * cycle / count) % cycle;
           if (offset >= length) continue;
           const kind = profile.types[i];
-          const p = projectCarOnRoad(road, dir > 0 ? start + offset : end - offset,
-            dir, projection, lane, state?.leftHandTraffic !== false);
+          const lane = road.twoWayConfirmed ? 1.2 : 0;
+          const p = projectCarOnRoad(road, flow.dir > 0 ? start + offset : end - offset,
+            flow.dir, projection, lane, state?.leftHandTraffic !== false);
           if (!p || p.x < -10 || p.y < -10 || p.x > vw + 10 || p.y > vh + 10) continue;
-          limit--;
           c.save();
           c.globalAlpha *= Math.min(1, offset / 8, (length - offset) / 8);
           drawMiniCar3D(c, p.x, p.y, p.angle, kind === 'bike' ? '#93C5FD' : CAR_COLORS[i % CAR_COLORS.length], scale, kind);
           c.restore();
         }
       }
-      return limit < 32;
+      // Keep eligible streams ticking through short gaps between vehicles.
+      return batches.length > 0;
     }
 
     function syncVisibleCarPools(visibleBridges, projection, vw, vh) {
@@ -2029,7 +2044,7 @@
       const sampling = vehiclesOn && showStreetVehicles && streetPools.size > 0 &&
         routeState?.baseTraffic && !routeState.navMode && trafficProbeListener;
       if (sampling) requestBrowseTraffic(routeState, nowMs);
-      if (vehiclesOn && showStreetVehicles && (streetPools.size || browseSamples.size)) {
+      if (vehiclesOn && showStreetVehicles && streetPools.size) {
         streetTrafficVisible = drawStreetTraffic(ctx, projection, vw, vh, zoom, dtSec, routeState, nowMs);
       }
       if (trafficProbeTimer !== null) {
@@ -2156,10 +2171,8 @@
         const groups = verifiedStreetGroups(road, dir, path, spans);
         if (!groups.length) continue;
         const key = id + ':' + dir;
-        const previous = browseSamples.get(key);
-        for (const [i, group] of groups.entries()) group.phase = previous?.groups[i]?.phase ?? 0;
         browseSamples.delete(key);
-        browseSamples.set(key, { id, groups, expires: now + BROWSE_TRAFFIC_TTL });
+        browseSamples.set(key, { road, groups, expires: now + BROWSE_TRAFFIC_TTL });
       }
       while (browseSamples.size > 12) browseSamples.delete(browseSamples.keys().next().value);
       scheduleRender();

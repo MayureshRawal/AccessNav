@@ -360,11 +360,15 @@ overlay.setTrafficRoads([[620, 0, street[2]]]);
 assert.equal(selectedVehicles().length, 0, 'an unsigned road does not get speculative two-way traffic');
 // Traffic advisories work without navigation and only affect the matched direction.
 const parallel = [622, 1, [0.006, 0.0003, -0.006, 0.0003], 2];
-overlay.setTrafficRoads([[...street, 2], parallel]);
+const service = [623, 1, [-0.006, -0.00055, 0.006, -0.00055], 0];
+overlay.setTrafficRoads([[...street, 2], parallel, service]);
 overlay.setRouteProvider(() => ({ vehiclesOn: true, baseTraffic: true }));
 let probes = [];
 overlay.setTrafficProbeListener(request => { probes = request; });
-assert.equal(selectedVehicles().length, 0, 'a road without a traffic sample does not get a guessed fleet');
+const unsampledFleet = selectedVehicles();
+assert.ok(unsampledFleet.length >= 3 && unsampledFleet.length <= 6 &&
+  [145, 200, 230].every(x => unsampledFleet.some(([, px]) => Math.abs(x - px) < 0.001)),
+  'roads with known directions get a sparse baseline while congestion is loading');
 assert.deepEqual(probes.map(probe => probe.slice(0, 2)), [[620, 1], [622, 1]],
   'browsing requests traffic for both visible carriageways without navigation');
 assert.ok(probes[0][2] < probes[0][6] && probes[1][2] > probes[1][6]);
@@ -372,19 +376,24 @@ const segment = [point(-0.002, 0.000045), point(0.002, 0.000045)];
 const southSegment = [point(0.002, 0.0003), point(-0.002, 0.0003)];
 overlay.setBrowseTraffic([[620, -1, segment.slice().reverse(), [{ s: 0, e: 1, c: 2 }]],
   [620, 1, southSegment.slice().reverse(), [{ s: 0, e: 1, c: 2 }]]]);
-assert.equal(selectedVehicles().length, 0, 'rejects reverse one-way samples and nearby parallel roads');
+const afterRejected = selectedVehicles();
+assert.equal(afterRejected.length, unsampledFleet.length, 'rejects reverse one-way samples and nearby parallel roads');
+assert.ok(paints.flatMap(([action, x], i) => action === 'translate' && Math.abs(x - 200) < 0.001 ?
+  [paints[i + 1][1]] : []).every(angle => Math.sin(angle) > 0.99),
+  'vehicles on a one-way road never reverse');
 overlay.setBrowseTraffic([[622, 1, southSegment, [{ s: 0, e: 1, c: 0 }]]]);
 function streetProfile(code) {
   overlay.setBrowseTraffic([[620, 1, segment, [{ s: 0, e: 1, c: code }]]]);
   const measured = selectedVehicles();
-  assert.ok(paints.some(([action, color]) => action === 'stroke' && color === ['#4ADE80', '#FBBF24', '#EF4444'][code]),
-    'the verified road is drawn in the same grade used by its vehicles');
+  assert.ok(!paints.some(([action]) => action === 'stroke'),
+    'browse vehicles do not render any traffic strokes');
   const types = paints.filter(([action, , , w]) => action === 'rect' && w > 20);
-  const north = measured.filter(([, x]) => x < 210);
+  const north = measured.filter(([, x]) => x > 190 && x < 210);
   const south = measured.filter(([, x]) => x > 210);
-  assert.ok(north.every(([, x]) => Math.abs(x - 204.5) < 0.001),
-    'vehicles follow the Google sample centerline instead of drifting back to the OSM line');
-  const next = selectedVehicles().filter(([, x]) => x < 210);
+  assert.ok(north.every(([, x]) => Math.abs(x - 200) < 0.001),
+    'traffic readings do not move vehicles off the mapped road centerline');
+  assert.ok(measured.some(([, x]) => x < 150), 'the unsampled service road still carries vehicles');
+  const next = selectedVehicles().filter(([, x]) => x > 190 && x < 210);
   return { north, south, types, movement: Math.abs(next[0][2] - north[0][2]) };
 }
 const streetGreen = streetProfile(0);
@@ -399,9 +408,14 @@ assert.equal(streetRed.south.length, streetGreen.south.length, 'the other carria
 assert.ok(streetRed.types.some(([, , , w]) => w > 26), 'the red queue includes long vehicle bodies');
 const splitStreet = [point(-0.002, 0), point(0, 0), point(0.002, 0)];
 overlay.setBrowseTraffic([[620, 1, splitStreet, [{ s: 0, e: 1, c: 2 }, { s: 1, e: 2, c: 0 }]]]);
-const splitFleet = selectedVehicles().filter(([, x]) => x < 210);
+const splitFleet = selectedVehicles().filter(([, x]) => x > 190 && x < 210);
 assert.ok(splitFleet.filter(([, , y]) => y < 195).length > splitFleet.filter(([, , y]) => y > 205).length,
   'a red subsection queues vehicles only on that part of the road');
+clock += 181_000;
+const expiredFleet = selectedVehicles();
+assert.ok(expiredFleet.length >= 3 && expiredFleet.length <= 6,
+  'expired readings return known roads to the sparse baseline');
+assert.ok(!paints.some(([action]) => action === 'stroke'), 'expiry never adds a browse traffic line');
 overlay.setRouteProvider(() => ({ vehiclesOn: true }));
 const busyView = Array.from({ length: 40 }, (_, i) => [700 + i, 1, [-0.006, i / 20000, 0.006, i / 20000]]);
 overlay.setTrafficRoads(busyView);
