@@ -1,5 +1,6 @@
 package com.mayureshraval.accessnav.trips
 
+import com.mayureshraval.accessnav.nav.RouteNavigator
 import com.mayureshraval.accessnav.roadsense.Jerk
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -104,6 +105,87 @@ object RideReplay {
             events = allEvents.sortedBy { it.atMs },
             jerks = allJerks.sortedBy { it.at },
         )
+    }
+
+    /**
+     * Generates turn-by-turn [RouteNavigator.RouteStep] maneuvers directly from a
+     * recorded GPS path so Google Maps replay can drive the full route with live
+     * turn instructions and voice guidance without spending API quota.
+     */
+    fun buildTurnSteps(points: List<RoutePoint>): List<RouteNavigator.RouteStep> {
+        if (points.size < 2) return emptyList()
+        fun toNav(p: RoutePoint) = RouteNavigator.LatLngPoint(p.lat, p.lng)
+        fun normalizeDelta(deg: Double): Double {
+            var d = ((deg + 540.0) % 360.0) - 180.0
+            if (d < -180.0) d += 360.0
+            return d
+        }
+
+        val turnIndices = ArrayList<Pair<Int, Double>>() // index, signed turn angle (+ right, - left)
+        var lastTurnIdx = 0
+        for (i in 2 until points.size - 1) {
+            if (i - lastTurnIdx < 3) continue
+            val a = points[(i - 2).coerceAtLeast(0)]
+            val b = points[i]
+            val c = points[(i + 2).coerceAtMost(points.lastIndex)]
+            if (Route.distanceM(a.lat, a.lng, b.lat, b.lng) < 18.0) continue
+            if (Route.distanceM(b.lat, b.lng, c.lat, c.lng) < 18.0) continue
+            val b1 = bearingDeg(a, b).toDouble()
+            val b2 = bearingDeg(b, c).toDouble()
+            val delta = normalizeDelta(b2 - b1)
+            if (abs(delta) >= 32.0) {
+                turnIndices += i to delta
+                lastTurnIdx = i
+            }
+        }
+
+        val steps = ArrayList<RouteNavigator.RouteStep>()
+        var segStart = 0
+        var prevManeuver = "DEPART"
+        var prevInstr = "Start recorded route"
+        for ((turnIdx, delta) in turnIndices) {
+            val segPts = points.subList(segStart, (turnIdx + 1).coerceAtMost(points.size))
+            var dist = 0.0
+            for (k in 1 until segPts.size) dist += Route.distanceM(segPts[k - 1].lat, segPts[k - 1].lng, segPts[k].lat, segPts[k].lng)
+            val secs = ((points[turnIdx].at - points[segStart].at) / 1000L).toInt().coerceAtLeast(5)
+            steps += RouteNavigator.RouteStep(
+                maneuver = prevManeuver,
+                instruction = prevInstr,
+                distanceMeters = dist.toInt().coerceAtLeast(1),
+                durationSeconds = secs,
+                start = toNav(points[segStart]),
+                end = toNav(points[turnIdx]),
+                points = segPts.map(::toNav),
+            )
+            val absD = abs(delta)
+            prevManeuver = when {
+                absD >= 145.0 -> if (delta > 0) "UTURN_RIGHT" else "UTURN_LEFT"
+                absD >= 110.0 -> if (delta > 0) "TURN_SHARP_RIGHT" else "TURN_SHARP_LEFT"
+                absD >= 55.0 -> if (delta > 0) "TURN_RIGHT" else "TURN_LEFT"
+                else -> if (delta > 0) "TURN_SLIGHT_RIGHT" else "TURN_SLIGHT_LEFT"
+            }
+            prevInstr = when {
+                absD >= 145.0 -> "Make a U-turn"
+                absD >= 110.0 -> if (delta > 0) "Sharp right" else "Sharp left"
+                absD >= 55.0 -> if (delta > 0) "Turn right" else "Turn left"
+                else -> if (delta > 0) "Keep right" else "Keep left"
+            }
+            segStart = turnIdx
+        }
+        val lastPts = points.subList(segStart, points.size)
+        var lastDist = 0.0
+        for (k in 1 until lastPts.size) lastDist += Route.distanceM(lastPts[k - 1].lat, lastPts[k - 1].lng, lastPts[k].lat, lastPts[k].lng)
+        val lastSecs = ((points.last().at - points[segStart].at) / 1000L).toInt().coerceAtLeast(5)
+        steps += RouteNavigator.RouteStep(
+            maneuver = prevManeuver,
+            instruction = prevInstr,
+            distanceMeters = lastDist.toInt().coerceAtLeast(1),
+            durationSeconds = lastSecs,
+            start = toNav(points[segStart]),
+            end = toNav(points.last()),
+            points = lastPts.map(::toNav),
+        )
+        return steps
     }
 
     /** Finds the nearest recorded route point to [atMs]. */

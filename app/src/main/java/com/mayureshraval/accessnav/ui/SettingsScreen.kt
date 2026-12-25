@@ -796,8 +796,8 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         }
         fun editorDialog() {
             var nudgeStepPx = 20
-            lateinit var refreshChips: () -> Unit
-            lateinit var syncStyleButtons: () -> Unit
+            var refreshChips: (() -> Unit)? = null
+            var syncStyleButtons: (() -> Unit)? = null
             lateinit var canvas: LaunchCanvasEditor
 
             val chipsRow = LinearLayout(host).apply {
@@ -810,8 +810,8 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             }
 
             canvas = LaunchCanvasEditor(host, prefs) {
-                refreshChips()
-                syncStyleButtons()
+                refreshChips?.invoke()
+                syncStyleButtons?.invoke()
             }
 
             val boldBtn = android.widget.Button(host).apply { text = "B"; isAllCaps = false; textSize = 13f }

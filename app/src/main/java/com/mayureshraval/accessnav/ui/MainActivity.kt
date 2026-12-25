@@ -756,6 +756,17 @@ class MainActivity : Activity() {
         swapTo(screen("settings:$key") { settings.makePage(key) })
     }
 
+    /** Opens the Maps tab and plays a recorded ride or full-day timeline turn-by-turn on Google Maps. */
+    fun playTimelineOnMap(
+        label: String,
+        points: List<com.mayureshraval.accessnav.trips.RoutePoint>,
+        events: List<com.mayureshraval.accessnav.trips.ReplayEvent> = emptyList(),
+    ) {
+        showTab(Tab.MAPS)
+        val maps = screen("maps") { MapsScreen(this) } as MapsScreen
+        maps.startTimelineReplay(label, points, events)
+    }
+
     /** A titled explanation, for the ⓘ notes. */
     fun showInfo(title: String, body: String) {
         AlertDialog.Builder(this, dialogTheme).setTitle(title).setMessage(body).setPositiveButton("OK", null).show()

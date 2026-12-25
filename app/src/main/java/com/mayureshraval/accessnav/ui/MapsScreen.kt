@@ -191,6 +191,22 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         var clock = System.currentTimeMillis()
     }
     private var practiceRide: PracticeRide? = null
+    private var timelinePlaying = false
+    private var timelineSpeedFactor = 2.0
+    private var timelineCumDist: DoubleArray = DoubleArray(0)
+    private var timelinePoints: List<com.mayureshraval.accessnav.trips.RoutePoint> = emptyList()
+    private var timelineEvents: List<ReplayEvent> = emptyList()
+    private var timelineLastSpokenMs = Long.MIN_VALUE
+    private var pendingTimelineReplay: Triple<String, List<com.mayureshraval.accessnav.trips.RoutePoint>, List<ReplayEvent>>? = null
+    private var timelineSpeedLabel: TextView? = null
+    private var timelinePlayBtn: android.widget.Button? = null
+    private val timelineTicker = object : Runnable {
+        override fun run() {
+            if (!timelinePlaying || practiceRide == null) return
+            advanceTimelineTick()
+            if (timelinePlaying) uiHandler.postDelayed(this, 100L)
+        }
+    }
 
     // Bike-restricted roads (expressways, sea links, no-motorcycle flyovers) along the route.
     private val bikeSpanCache = HashMap<String, List<BikeRestrictions.Span>>()
@@ -993,15 +1009,42 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             visibility = View.GONE
         }
         practiceDistance = ui.text("", 12f, Palette.TEXT, Ui.Weight.BOLD)
+        val speedLbl = ui.text("Speed: 2.0×", 11f, Palette.MUTED, Ui.Weight.BOLD)
+        timelineSpeedLabel = speedLbl
+        val speedSeek = android.widget.SeekBar(ui.ctx).apply {
+            max = 39 // 0.25x .. 10.0x in 0.25x steps
+            progress = 7 // 2.0x default
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: android.widget.SeekBar?, p: Int, fromUser: Boolean) {
+                    timelineSpeedFactor = 0.25 + p * 0.25
+                    speedLbl.text = String.format(Locale.US, "Speed: %.2f×", timelineSpeedFactor)
+                }
+                override fun onStartTrackingTouch(sb: android.widget.SeekBar?) = Unit
+                override fun onStopTrackingTouch(sb: android.widget.SeekBar?) = Unit
+            })
+        }
+        val playPauseBtn = ui.button("Play", Ui.Btn.PRIMARY, 40) {
+            toggleTimelinePlay()
+        }
+        timelinePlayBtn = playPauseBtn
         practiceControls = ui.vstack(4,
             practiceDistance,
+            speedLbl,
+            speedSeek,
             ui.hstack(6,
-                ui.button("Reset", Ui.Btn.SECONDARY, 42) { practiceRide?.let { movePractice(it.route.at(0.0), reset = true) } },
-                ui.button("Exit test", Ui.Btn.SECONDARY, 42) { stopPractice(resumeNavigation = true) },
+                playPauseBtn,
+                ui.button("Reset", Ui.Btn.SECONDARY, 40) {
+                    timelinePlaying = false
+                    uiHandler.removeCallbacks(timelineTicker)
+                    timelinePlayBtn?.text = "Play"
+                    timelineLastSpokenMs = timelinePoints.firstOrNull()?.at?.minus(1L) ?: Long.MIN_VALUE
+                    practiceRide?.let { movePractice(it.route.at(0.0), reset = true) }
+                },
+                ui.button("Exit", Ui.Btn.SECONDARY, 40) { stopPractice(resumeNavigation = true) },
             ),
         ).apply {
             background = ui.floatingPanel(Palette.SHEET, 14, Palette.BORDER)
-            setPadding(ui.dp(8), ui.dp(6), ui.dp(8), ui.dp(6))
+            setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8))
             visibility = View.GONE
         }
         navTopWrap = LinearLayout(ui.ctx).apply {
@@ -2432,6 +2475,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     jsEval("setPracticeMode(true, false);")
                     updateScooterOnMap(animate = false)
                 }
+                pendingTimelineReplay?.let { (lbl, pts, evs) ->
+                    pendingTimelineReplay = null
+                    startTimelineReplay(lbl, pts, evs)
+                }
                 drawHelpPins(fit = fitHelpPinsWhenReady && practiceRide == null)
                 fitHelpPinsWhenReady = false
                 bundledPackPushedToJs = false
@@ -2698,6 +2745,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun stopPractice(resumeNavigation: Boolean = false) {
+        timelinePlaying = false
+        uiHandler.removeCallbacks(timelineTicker)
+        timelinePlayBtn?.text = "Play"
+        pendingTimelineReplay = null
         val practice = practiceRide ?: return
         practiceRide = null
         practice.voice.shutdown()
@@ -2710,6 +2761,134 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             if (navActive) updateInAppGuidance()
             updateControlPills()
             refresh3dHud()
+        }
+    }
+
+    /**
+     * Replays a recorded ride or an entire day's timeline directly on Google Maps
+     * with smooth bike motion, real recorded speed × slider factor, live turn-by-turn
+     * instructions, and spoken voice prompts.
+     */
+    fun startTimelineReplay(
+        label: String,
+        points: List<com.mayureshraval.accessnav.trips.RoutePoint>,
+        events: List<ReplayEvent> = emptyList(),
+    ) {
+        if (points.size < 2) {
+            host.toast("Not enough GPS points to replay on Google Maps")
+            return
+        }
+        if (!mapReady) {
+            pendingTimelineReplay = Triple(label, points, events)
+            host.toast("Loading Google Maps for timeline replay…")
+            return
+        }
+        pendingTimelineReplay = null
+        stopPractice()
+        val steps = com.mayureshraval.accessnav.trips.RideReplay.buildTurnSteps(points)
+        val geoPts = points.map { GeoPoint(it.lat, it.lng) }
+        val cum = DoubleArray(points.size)
+        for (i in 1 until points.size) {
+            cum[i] = cum[i - 1] + distanceMeters(geoPts[i - 1], geoPts[i])
+        }
+        timelinePoints = points
+        timelineEvents = events
+        timelineCumDist = cum
+        timelineLastSpokenMs = points.first().at - 1L
+
+        destPos = geoPts.last()
+        destLabel = label
+        activeRoutePoints = geoPts
+        routeSteps = steps
+        activeTrafficIntervals = emptyList()
+        routeOptions = emptyList()
+        selectedRouteIndex = 0
+        routeDistanceM = cum.last().toInt()
+        routeDurationSec = ((points.last().at - points.first().at) / 1000L).toInt().coerceAtLeast(60)
+        followScooter = true
+
+        layerPopupOpen = false
+        voicePopupOpen = false
+        hideSuggestions()
+        searchInput.clearFocus()
+        hideKeyboard()
+        exitPinDropMode()
+        arrivalDialog?.dismiss()
+        voice.pauseAudio()
+
+        pushRouteToJs(geoPts, geoPts.last(), label, fitCamera = false)
+        val route = RoutePractice(geoPts.map { it.toNav() }, steps)
+        val testVoice = VoiceGuidance(host).apply {
+            mode = prefs.voiceMode
+            speechVolume = prefs.navVoiceVolume
+            speechLocale = prefs.navVoiceLocale
+        }
+        practiceRide = PracticeRide(route, testVoice)
+        updateControlPills()
+        jsEval("setPracticeMode(true, true);")
+        movePractice(route.at(0.0), reset = true)
+        timelinePlaying = true
+        timelinePlayBtn?.text = "Pause"
+        uiHandler.removeCallbacks(timelineTicker)
+        uiHandler.postDelayed(timelineTicker, 120L)
+    }
+
+    private fun toggleTimelinePlay() {
+        val practice = practiceRide ?: return
+        timelinePlaying = !timelinePlaying
+        timelinePlayBtn?.text = if (timelinePlaying) "Pause" else "Play"
+        uiHandler.removeCallbacks(timelineTicker)
+        if (timelinePlaying) {
+            if (practice.position.metres >= practice.route.length - 1.0) {
+                timelineLastSpokenMs = timelinePoints.firstOrNull()?.at?.minus(1L) ?: Long.MIN_VALUE
+                movePractice(practice.route.at(0.0), reset = true)
+            }
+            uiHandler.postDelayed(timelineTicker, 100L)
+        }
+    }
+
+    private fun advanceTimelineTick() {
+        val practice = practiceRide ?: return
+        val curM = practice.position.metres
+        val totalM = practice.route.length
+        if (curM >= totalM) {
+            timelinePlaying = false
+            timelinePlayBtn?.text = "Play"
+            return
+        }
+        // Match the actual recorded speed at this distance along the timeline (fallback 30 km/h).
+        var speedMps = 8.33
+        if (timelineCumDist.size >= 2 && timelinePoints.size == timelineCumDist.size) {
+            var idx = 0
+            while (idx < timelineCumDist.lastIndex && timelineCumDist[idx + 1] < curM) idx++
+            val kmh = timelinePoints[idx].speedKmh
+            if (kmh > 3) speedMps = kmh / 3.6
+        }
+        val stepM = (speedMps * 0.1 * timelineSpeedFactor).coerceAtLeast(0.5)
+        val nextM = (curM + stepM).coerceAtMost(totalM)
+        val prevPos = practice.position
+        movePractice(practice.route.at(nextM))
+
+        // Also update currentPos/heading smoothly so the Google Maps camera follows turn-by-turn.
+        val nextPt = practice.position.point
+        currentPos = GeoPoint(nextPt.latitude, nextPt.longitude)
+        if (nextM > prevPos.metres) {
+            val prevRp = com.mayureshraval.accessnav.trips.RoutePoint(prevPos.point.latitude, prevPos.point.longitude, 0L, 0)
+            val currRp = com.mayureshraval.accessnav.trips.RoutePoint(nextPt.latitude, nextPt.longitude, 0L, 0)
+            currentGpsBearing = com.mayureshraval.accessnav.trips.RideReplay.bearingDeg(prevRp, currRp)
+        }
+        if (followScooter) centerOnScooter()
+        practiceDistance.text = String.format(
+            Locale.US,
+            "%s · %s / %s (%.2f×)",
+            if (timelinePlaying) "Playing" else "Paused",
+            formatDist(nextM),
+            formatDist(totalM),
+            timelineSpeedFactor,
+        )
+        if (nextM >= totalM) {
+            timelinePlaying = false
+            timelinePlayBtn?.text = "Play"
         }
     }
 

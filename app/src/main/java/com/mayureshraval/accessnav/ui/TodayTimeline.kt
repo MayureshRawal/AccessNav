@@ -96,6 +96,15 @@ internal object TodayTimeline {
                 } else {
                     body.addView(ui.text("No GPS paths were recorded for this day.", 13f, Palette.MUTED))
                 }
+                val allDayPts = ridePaths.flatten().sortedBy { it.at }
+                if (allDayPts.size >= 2) {
+                    body.addView(ui.button("▶ Play timeline on Google Maps", Ui.Btn.PRIMARY, 46) {
+                        val dayEvents = trips.flatMap { com.mayureshraval.accessnav.trips.RideEventLog.load(app, it.id) }
+                            .sortedBy { it.atMs }
+                        dialog.dismiss()
+                        host.playTimelineOnMap("$dayLabel · full timeline", allDayPts, dayEvents)
+                    })
+                }
                 body.addView(ui.button("Export day", Ui.Btn.SECONDARY, 44) {
                     TripMapExport.choose(host, "AccessNav rides · $day", "accessnav-$day",
                         getTrips = { trips }, getPoints = { routes.getValue(it.id) })

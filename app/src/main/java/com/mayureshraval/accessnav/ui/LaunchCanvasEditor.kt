@@ -23,14 +23,16 @@ class LaunchCanvasEditor(
     var items: MutableList<CanvasItem> = LaunchCanvasModel.load(prefs)
         private set
 
-    var selectedIndex: Int = 0
+    private var _selectedIndex: Int = if (items.isEmpty()) -1 else 0
+    var selectedIndex: Int
+        get() = _selectedIndex
         set(value) {
-            field = if (items.isEmpty()) -1 else value.coerceIn(0, items.lastIndex)
+            _selectedIndex = if (items.isEmpty()) -1 else value.coerceIn(0, items.lastIndex)
             invalidate()
-            onSelectionChanged?.invoke(field)
+            onSelectionChanged?.invoke(_selectedIndex)
         }
 
-    fun selectedItem(): CanvasItem? = items.getOrNull(selectedIndex)
+    fun selectedItem(): CanvasItem? = items.getOrNull(_selectedIndex)
 
     private val density = resources.displayMetrics.density
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -57,7 +59,6 @@ class LaunchCanvasEditor(
         addView(preview)
         preview.pivotX = 0f
         preview.pivotY = 0f
-        selectedIndex = if (items.isEmpty()) -1 else 0
     }
 
     fun persistAndRefresh() {

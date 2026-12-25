@@ -71,4 +71,22 @@ class RideReplayTest {
         assertEquals(2, timeline.events.size)
         assertTrue(timeline.points.first().at < timeline.points.last().at)
     }
+
+    @Test
+    fun buildTurnStepsDetectsTurnsFromTrack() {
+        val t0 = 1_700_000_000_000L
+        // Go north, then make a 90° right turn heading east.
+        val track = listOf(
+            RoutePoint(19.2400, 72.9750, t0, 30),
+            RoutePoint(19.2403, 72.9750, t0 + 3_000L, 30),
+            RoutePoint(19.2406, 72.9750, t0 + 6_000L, 30),
+            RoutePoint(19.2409, 72.9750, t0 + 9_000L, 25),
+            RoutePoint(19.2409, 72.9754, t0 + 12_000L, 25),
+            RoutePoint(19.2409, 72.9758, t0 + 15_000L, 30),
+            RoutePoint(19.2409, 72.9762, t0 + 18_000L, 30),
+        )
+        val steps = RideReplay.buildTurnSteps(track)
+        assertTrue("Expected >= 2 turn steps, got ${steps.size}", steps.size >= 2)
+        assertTrue(steps.any { it.maneuver.contains("RIGHT") })
+    }
 }
