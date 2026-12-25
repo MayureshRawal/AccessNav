@@ -848,10 +848,13 @@
     }
 
     const TRAFFIC_FLOWS = [
-      { speed: 13, cars: [0, 3], bikes: 1, count: 3, spacing: 52, types: ['car', 'bike', 'car'] },
-      { speed: 5.5, cars: [0, 2, 3, 5], bikes: 1, count: 7, spacing: 24, types: ['car', 'bike', 'car', 'bus', 'car', 'bike', 'truck'] },
-      { speed: 0.85, cars: [0, 1, 2, 3, 4, 5], bikes: 2, count: 15, spacing: 9,
-        types: ['car', 'bus', 'bike', 'car', 'truck', 'bike', 'car', 'car', 'bike', 'truck', 'car', 'bus', 'bike', 'car', 'car'] },
+      // 0 = Green (clear): sparse, fast-moving
+      { speed: 13, cars: [0, 3], bikes: 1, count: 3, spacing: 58, types: ['car', 'bike', 'car'] },
+      // 1 = Yellow (moderate): medium speed, little crowded
+      { speed: 5.5, cars: [0, 1, 3, 5], bikes: 1, count: 8, spacing: 21, types: ['car', 'bike', 'car', 'bus', 'car', 'bike', 'truck', 'car'] },
+      // 2 = Red (heavy jam): dense, very slow crawl
+      { speed: 0.85, cars: [0, 1, 2, 3, 4, 5], bikes: 2, count: 18, spacing: 8.5,
+        types: ['car', 'bus', 'bike', 'car', 'truck', 'bike', 'car', 'car', 'bike', 'truck', 'car', 'bus', 'bike', 'car', 'car', 'bus', 'car', 'bike'] },
     ];
 
     function directionTraffic(pool, dir, state) {
@@ -1067,7 +1070,7 @@
             const offset = (flow.phase + slot * cycle / slots) % cycle;
             if (offset <= 0 || offset >= length) return;
             const dist = dir > 0 ? start + offset : end - offset;
-            const lane = bike ? (road.oneWay ? 1.35 : 2.3) : (road.oneWay ? 0.45 : 1.2);
+            const lane = bike ? (road.oneWay ? 1.2 : 1.75) : (road.oneWay ? 0 : 0.9);
             const p = projectCarOnRoad(road, dist, dir, projection, lane, state?.leftHandTraffic !== false);
             if (limit <= 0 || !p || p.x < -10 || p.y < -10 || p.x > vw + 10 || p.y > vh + 10) return;
             limit--;
@@ -1183,7 +1186,8 @@
           next.set(id, previous);
           continue;
         }
-        const flows = [1, -1].slice(0, road.oneWay ? 1 : 2).map((dir, i) => {
+        const allowTwoWay = !road.oneWay && !!road.twoWayConfirmed;
+        const flows = (allowTwoWay ? [1, -1] : [1]).map((dir, i) => {
           const prior = previous?.flows.find(flow => flow.dir === dir);
           const shift = dir > 0 ? (previous?.start ?? span.start) - span.start :
             span.end - (previous?.end ?? span.end);
@@ -1318,8 +1322,8 @@
       }
 
       // Reserve a slot on each eligible road, then give the spare slots
-      // to denser stretches. Keep the viewport sprite cap even in a jam.
-      let slots = 32;
+      // to denser stretches (red > yellow > green) so jams are unmistakably crowded.
+      let slots = 64;
       const reserved = new Set();
       for (const batch of batches) {
         if (!slots) break;
@@ -1345,7 +1349,7 @@
           const offset = (group.phase + (i + 0.5) * cycle / count) % cycle;
           if (offset >= length) continue;
           const kind = profile.types[i];
-          const lane = road.twoWayConfirmed ? 1.2 : 0;
+          const lane = (!road.oneWay && road.twoWayConfirmed) ? 0.9 : 0;
           const p = projectCarOnRoad(road, flow.dir > 0 ? start + offset : end - offset,
             flow.dir, projection, lane, state?.leftHandTraffic !== false);
           if (!p || p.x < -10 || p.y < -10 || p.x > vw + 10 || p.y > vh + 10) continue;

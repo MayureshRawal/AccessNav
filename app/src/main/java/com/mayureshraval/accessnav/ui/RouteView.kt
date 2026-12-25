@@ -52,11 +52,13 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
     internal var onObservationTap: ((List<RideHistoryAnalysis.Observation>) -> Unit)? = null
     private var replayCursorIndex: Int = -1
     private var replayAccuracyM: Float? = null
+    private var replayHeadingDeg: Float? = null
     private var problemSpotIndices: Set<Int> = emptySet()
 
-    fun setReplayCursor(index: Int, accuracyM: Float? = null) {
+    fun setReplayCursor(index: Int, accuracyM: Float? = null, headingDeg: Float? = null) {
         replayCursorIndex = index
         replayAccuracyM = accuracyM
+        replayHeadingDeg = headingDeg
         invalidate()
     }
 
@@ -296,7 +298,7 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
             }
         }
 
-        // Active Ride Replay cursor + GPS accuracy ring.
+        // Active Ride Replay bike puck + GPS accuracy ring.
         if (replayCursorIndex in points.indices) {
             val rx = pts[2 * replayCursorIndex]
             val ry = pts[2 * replayCursorIndex + 1]
@@ -306,10 +308,31 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
                 dot.color = Color.argb(46, 63, 182, 255)
                 canvas.drawCircle(rx, ry, radiusPx, dot)
             }
+            val heading = replayHeadingDeg ?: run {
+                val prev = (replayCursorIndex - 1).coerceAtLeast(0)
+                val next = (replayCursorIndex + 1).coerceAtMost(points.lastIndex)
+                if (next > prev) {
+                    val dx = pts[2 * next] - pts[2 * prev]
+                    val dy = pts[2 * next + 1] - pts[2 * prev + 1]
+                    if (dx != 0f || dy != 0f) (Math.toDegrees(kotlin.math.atan2(dx.toDouble(), -dy.toDouble()))).toFloat() else 0f
+                } else 0f
+            }
+            canvas.save()
+            canvas.translate(rx, ry)
+            canvas.rotate(heading)
+            val arrow = Path().apply {
+                moveTo(0f, -12 * d)
+                lineTo(8.5f * d, 8 * d)
+                lineTo(0f, 3.5f * d)
+                lineTo(-8.5f * d, 8 * d)
+                close()
+            }
+            dot.style = Paint.Style.FILL
             dot.color = Color.WHITE
-            canvas.drawCircle(rx, ry, 8 * d, dot)
-            dot.color = Color.rgb(59, 130, 246)
-            canvas.drawCircle(rx, ry, 5.5f * d, dot)
+            canvas.drawCircle(0f, 0f, 12.5f * d, dot)
+            dot.color = Color.rgb(37, 99, 235)
+            canvas.drawPath(arrow, dot)
+            canvas.restore()
         }
     }
 

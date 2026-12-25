@@ -859,4 +859,24 @@ class Prefs(context: Context) {
     var ridingView: Boolean
         get() = sp.getBoolean(K_RIDING_VIEW, false)
         set(v) = sp.edit().putBoolean(K_RIDING_VIEW, v).apply()
+
+    var ridingRememberChoice: Boolean
+        get() = sp.getBoolean("maps_riding_remember", false)
+        set(v) = sp.edit().putBoolean("maps_riding_remember", v).apply()
+
+    var ridingHideSheet: Boolean
+        get() = sp.getBoolean("maps_riding_hide_sheet", true)
+        set(v) = sp.edit().putBoolean("maps_riding_hide_sheet", v).apply()
+
+    var ridingHideSideControls: Boolean
+        get() = sp.getBoolean("maps_riding_hide_side", true)
+        set(v) = sp.edit().putBoolean("maps_riding_hide_side", v).apply()
+
+    var ridingHideMusic: Boolean
+        get() = sp.getBoolean("maps_riding_hide_music", true)
+        set(v) = sp.edit().putBoolean("maps_riding_hide_music", v).apply()
+
+    var ridingHideBanners: Boolean
+        get() = sp.getBoolean("maps_riding_hide_banners", true)
+        set(v) = sp.edit().putBoolean("maps_riding_hide_banners", v).apply()
 }

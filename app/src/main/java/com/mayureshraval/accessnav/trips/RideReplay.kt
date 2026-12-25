@@ -6,6 +6,9 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
 
 enum class ReplayEventKind(val label: String) {
     GPS_FIX("GPS fix"),
@@ -39,10 +42,69 @@ data class ProblemSpot(
     val reason: String,
 )
 
-/** Pure Kotlin engine for Ride Replay: problem-spot detection, timeline lookup, and section export. */
+data class DayTimeline(
+    val dayKey: String,
+    val tripCount: Int,
+    val paths: List<List<RoutePoint>>,
+    val points: List<RoutePoint>,
+    val events: List<ReplayEvent>,
+    val jerks: List<com.mayureshraval.accessnav.roadsense.Jerk>,
+)
+
+/** Pure Kotlin engine for Ride Replay: problem-spot detection, timeline lookup, full-day replay, and section export. */
 object RideReplay {
     const val DEFAULT_POOR_ACCURACY_M = 25f
     const val DEFAULT_EXPORT_WINDOW_MS = 60_000L
+
+    /** Compass bearing (0..360 deg, 0 = north) from [a] to [b]. */
+    fun bearingDeg(a: RoutePoint, b: RoutePoint): Float {
+        val lat1 = Math.toRadians(a.lat)
+        val lat2 = Math.toRadians(b.lat)
+        val dLng = Math.toRadians(b.lng - a.lng)
+        val y = sin(dLng) * cos(lat2)
+        val x = cos(lat1) * sin(lat2) - sin(lat1) * cos(lat2) * cos(dLng)
+        return ((Math.toDegrees(atan2(y, x)) + 360.0) % 360.0).toFloat()
+    }
+
+    /** Stable local calendar day key (yyyy-MM-dd) for grouping a full day's rides. */
+    fun dayKeyOf(epochMs: Long): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(epochMs))
+
+    /**
+     * Stitches every ride from the same calendar day chronologically into one
+     * continuous replay timeline (preserving separate path segments so stops
+     * between rides never draw phantom straight lines).
+     */
+    fun buildDayTimeline(
+        dayKey: String,
+        allTrips: List<Trip>,
+        routeLookup: (Trip) -> List<RoutePoint>,
+        eventsLookup: (Trip) -> List<ReplayEvent>,
+        jerksLookup: (Trip) -> List<Jerk> = { it.jerks },
+    ): DayTimeline {
+        val dayTrips = allTrips
+            .filter { dayKeyOf(it.start) == dayKey }
+            .sortedBy { it.start }
+        val paths = ArrayList<List<RoutePoint>>()
+        val allPts = ArrayList<RoutePoint>()
+        val allEvents = ArrayList<ReplayEvent>()
+        val allJerks = ArrayList<Jerk>()
+        for (trip in dayTrips) {
+            val pts = routeLookup(trip)
+            if (pts.size >= 2) paths += pts
+            allPts += pts
+            allEvents += eventsLookup(trip)
+            allJerks += jerksLookup(trip)
+        }
+        return DayTimeline(
+            dayKey = dayKey,
+            tripCount = dayTrips.size,
+            paths = paths,
+            points = allPts.sortedBy { it.at },
+            events = allEvents.sortedBy { it.atMs },
+            jerks = allJerks.sortedBy { it.at },
+        )
+    }
 
     /** Finds the nearest recorded route point to [atMs]. */
     fun pointAt(points: List<RoutePoint>, atMs: Long): RoutePoint? {

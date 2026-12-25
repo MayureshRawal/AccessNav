@@ -1604,10 +1604,23 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             isClickable = true
             isFocusable = true
             setOnClickListener {
-                prefs.ridingView = !prefs.ridingView
-                host.toast(if (prefs.ridingView) "Riding view on · extra controls tucked away" else "Full map view")
-                refresh3dHud()
-                syncBottomChrome()
+                if (prefs.ridingView) {
+                    prefs.ridingView = false
+                    host.toast("Full map view restored")
+                    refresh3dHud()
+                    syncBottomChrome()
+                } else if (prefs.ridingRememberChoice) {
+                    prefs.ridingView = true
+                    host.toast("Riding view on · long-press Exit Ride to customize")
+                    refresh3dHud()
+                    syncBottomChrome()
+                } else {
+                    showRidingViewOptionsDialog()
+                }
+            }
+            setOnLongClickListener {
+                showRidingViewOptionsDialog()
+                true
             }
         }
         trafficFreshnessPill = ui.text("", 11f, Palette.MUTED, Ui.Weight.BOLD).apply {
@@ -5613,7 +5626,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (!viewsReady) return
         val hideForEditing = practiceRide != null || searchEditingWhileLocked || searchInput.hasFocus() || suggestionsCard.visibility == View.VISIBLE
         val isRiding = prefs.ridingView && !hideForEditing && (navActive || externalNavSnap != null)
-        ridingViewPill.text = if (prefs.ridingView) "Exit Ride" else "Ride"
+        ridingViewPill.text = if (prefs.ridingView) "✕ Exit Ride" else "Ride"
+        ridingViewPill.setTextColor(if (prefs.ridingView) 0xFFFFFFFF.toInt() else Palette.TEXT)
+        ridingViewPill.background = if (prefs.ridingView) {
+            ui.pressable(Palette.ACCENT, 20, Palette.ACCENT)
+        } else {
+            ui.pressable(withAlpha(Palette.SHEET, 0xD8), 20, Palette.BORDER)
+        }
         ridingViewPill.visibility = if (!hideForEditing && (navActive || externalNavSnap != null)) View.VISIBLE else View.GONE
         saveEntrancePill.visibility = if (hideForEditing || isRiding) View.GONE else View.VISIBLE
         markParkedPill.visibility = if (hideForEditing || isRiding) View.GONE else View.VISIBLE
@@ -5628,9 +5647,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             recenterPill.setPadding(ui.dp(16), 0, ui.dp(16), 0)
             recenterPill.text = "⌖ Re-centre"
         }
-        bottomStack.visibility = if (hideForEditing || isRiding) View.GONE else View.VISIBLE
-        rightControlsCol.visibility = if (hideForEditing || isRiding) View.GONE else View.VISIBLE
-        if (hideForEditing || isRiding) {
+        // IMPORTANT: Keep bottomStack VISIBLE in Ride mode so Exit Ride & RE-CENTRE are never hidden!
+        bottomStack.visibility = if (hideForEditing) View.GONE else View.VISIBLE
+        bottomSheet.visibility = if (hideForEditing || (isRiding && prefs.ridingHideSheet)) View.GONE else View.VISIBLE
+        rightControlsCol.visibility = if (hideForEditing || (isRiding && prefs.ridingHideSideControls)) View.GONE else View.VISIBLE
+        if (hideForEditing) {
             layerPopupOpen = false
             layerPopupCard.visibility = View.GONE
             fasterAltBanner.visibility = View.GONE
@@ -5639,11 +5660,20 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             permissionBanner.visibility = View.GONE
             listenerBanner.visibility = View.GONE
         } else {
-            musicStrip.view.visibility = if (prefs.showMusicBar) View.VISIBLE else View.GONE
-            sheetDrawerContent.visibility = if (sheetExpanded) View.VISIBLE else View.GONE
-            permissionBanner.visibility = if (hasLocationPermission()) View.GONE else View.VISIBLE
-            listenerBanner.visibility = if (host.hasListenerAccess()) View.GONE else View.VISIBLE
-            fuelRiskBanner.visibility = if (visibleFuelRisk() == null) View.GONE else View.VISIBLE
+            val hideBanners = isRiding && prefs.ridingHideBanners
+            if (isRiding && prefs.ridingHideSideControls) {
+                layerPopupOpen = false
+                layerPopupCard.visibility = View.GONE
+            }
+            musicStrip.view.visibility = if (prefs.showMusicBar && !(isRiding && prefs.ridingHideMusic)) View.VISIBLE else View.GONE
+            sheetDrawerContent.visibility = if (sheetExpanded && !isRiding) View.VISIBLE else View.GONE
+            permissionBanner.visibility = if (hideBanners || hasLocationPermission()) View.GONE else View.VISIBLE
+            listenerBanner.visibility = if (hideBanners || host.hasListenerAccess()) View.GONE else View.VISIBLE
+            fuelRiskBanner.visibility = if (hideBanners || visibleFuelRisk() == null) View.GONE else View.VISIBLE
+            if (hideBanners) {
+                fasterAltBanner.visibility = View.GONE
+                bikeBanner.visibility = View.GONE
+            }
         }
         updateTrafficFreshnessPill()
     }
@@ -10192,6 +10222,49 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             }
             return super.onTouchEvent(event)
         }
+    }
+
+    private fun showRidingViewOptionsDialog() {
+        val items = arrayOf(
+            "Bottom sheet & trip details",
+            "Side map controls (Layers / 3D / Voice)",
+            "Music bar",
+            "Traffic & route alerts / banners",
+            "Remember my choice for quicker next time",
+        )
+        val checked = booleanArrayOf(
+            prefs.ridingHideSheet,
+            prefs.ridingHideSideControls,
+            prefs.ridingHideMusic,
+            prefs.ridingHideBanners,
+            prefs.ridingRememberChoice,
+        )
+        android.app.AlertDialog.Builder(host, host.dialogTheme)
+            .setTitle("Riding View · What to hide?")
+            .setMultiChoiceItems(items, checked) { _, which, isChecked ->
+                checked[which] = isChecked
+            }
+            .setPositiveButton("Start Ride Mode") { _, _ ->
+                prefs.ridingHideSheet = checked[0]
+                prefs.ridingHideSideControls = checked[1]
+                prefs.ridingHideMusic = checked[2]
+                prefs.ridingHideBanners = checked[3]
+                prefs.ridingRememberChoice = checked[4]
+                prefs.ridingView = true
+                host.toast(if (checked[4]) "Riding view on · choices remembered" else "Riding view on")
+                refresh3dHud()
+                syncBottomChrome()
+            }
+            .setNeutralButton("Reset Choices") { _, _ ->
+                prefs.ridingHideSheet = true
+                prefs.ridingHideSideControls = true
+                prefs.ridingHideMusic = true
+                prefs.ridingHideBanners = true
+                prefs.ridingRememberChoice = false
+                host.toast("Riding view choices reset")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun updateTrafficFreshnessPill() {

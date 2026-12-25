@@ -40,4 +40,35 @@ class RideReplayTest {
         assertTrue(csv.contains("ROADSENSE"))
         assertTrue(csv.contains("In 200 m, turn left"))
     }
+
+    @Test
+    fun dayTimelineAndBearingWorkChronologically() {
+        val t0 = 1_700_000_000_000L
+        val a = RoutePoint(19.2400, 72.9750, t0, 30)
+        val b = RoutePoint(19.2410, 72.9750, t0 + 10_000L, 30)
+        val north = RideReplay.bearingDeg(a, b)
+        assertTrue("Expected due north (~0°), got $north", north < 1f || north > 359f)
+
+        val trip1 = Trip(start = t0, end = t0 + 60_000L, distanceKm = 1.0, movingSeconds = 60L, topSpeedKmh = 35, startOdo = 100, endOdo = 101)
+        val trip2 = Trip(start = t0 + 300_000L, end = t0 + 360_000L, distanceKm = 1.2, movingSeconds = 60L, topSpeedKmh = 40, startOdo = 101, endOdo = 102)
+        val dayKey = RideReplay.dayKeyOf(t0)
+        val timeline = RideReplay.buildDayTimeline(
+            dayKey = dayKey,
+            allTrips = listOf(trip2, trip1),
+            routeLookup = { tr ->
+                listOf(
+                    RoutePoint(19.2400, 72.9750, tr.start, 25),
+                    RoutePoint(19.2410, 72.9760, tr.end, 30),
+                )
+            },
+            eventsLookup = { tr ->
+                listOf(ReplayEvent(tr.start + 5_000L, kind = ReplayEventKind.PROMPT, detail = "Turn right"))
+            },
+        )
+        assertEquals(2, timeline.tripCount)
+        assertEquals(2, timeline.paths.size)
+        assertEquals(4, timeline.points.size)
+        assertEquals(2, timeline.events.size)
+        assertTrue(timeline.points.first().at < timeline.points.last().at)
+    }
 }
