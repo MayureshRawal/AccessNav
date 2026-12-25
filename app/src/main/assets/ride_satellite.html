@@ -27,7 +27,6 @@ function show(at, value) {
 }
 function colour(point) {
     if (mode === 0) return speedColors[point[4]];
-    if (mode === 1) return point[5];
     return mode === 3 ? point[7] : '#71ccff';
 }
 function showSample(ride, location) {
@@ -40,7 +39,6 @@ function showSample(ride, location) {
     if (nearest) {
         const stamp = new Date((mode === 3 && nearest[9]) || nearest[2]).toLocaleString();
         const value = mode === 0 ? (nearest[3] > 0 ? nearest[3] + ' km/h' : 'No moving speed reading') :
-            mode === 1 ? (nearest[6] === null ? 'Engine temperature unavailable' : nearest[6] + ' °C') :
             mode === 3 ? (nearest[8] || 'Unclassified road') : 'Recorded route point';
         show(coords(nearest), value + '\n' + stamp);
     }

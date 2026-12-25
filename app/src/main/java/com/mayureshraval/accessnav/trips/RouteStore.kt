@@ -248,7 +248,6 @@ object RouteRecorder {
             // A stale or zero dash reading must not hide clear GPS movement.
             speedKmh = bike?.speedKmh?.takeIf { it > 0 }
                 ?: gpsSpeedKmh.takeIf { it >= 3.5f }?.toInt() ?: 0,
-            engineC = bike?.engineTempC,
         )
         if (!Route.worthKeeping(last, p, stationaryReading = stationary)) return
         last = p

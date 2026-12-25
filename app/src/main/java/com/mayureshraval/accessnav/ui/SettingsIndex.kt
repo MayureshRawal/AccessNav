@@ -25,8 +25,7 @@ object SettingsIndex {
     )
 
     private const val BIKE_FUEL = 0
-    private const val BIKE_THERMALS = 1
-    private const val BIKE_SERVICE = 2
+    private const val BIKE_SERVICE = 1
 
     private fun page(key: String) = Target.Page(key)
 
@@ -35,7 +34,6 @@ object SettingsIndex {
         Entry("Rider Name", "Shown on the dash when it connects", "Settings › Rider", page(SettingsKeys.RIDER), "name profile me avatar photo picture"),
         Entry("Change Bike", "Pick a different bike or pair again", "Settings › Rider", page(SettingsKeys.RIDER), "model pair scan suzuki access"),
         // Dash & Maps
-        Entry("RoadSense", "Local road-surface recording and roughness test", "Settings › RoadSense", page("roadsense"), "road surface rough road condition vibration pothole bump test"),
         Entry("Speed Alert", "The dash warns above a speed", "Settings › Dash", page(SettingsKeys.DASH), "overspeed limit fast warning kmh"),
         Entry("Startup Animation", "Spins the arrow after Welcome", "Settings › Dash", page(SettingsKeys.DASH), "welcome spin intro boot"),
         Entry("Startup Greeting", "Your text on the dash at switch-on", "Settings › Dash", page(SettingsKeys.DASH), "welcome hello name caller message"),
@@ -51,10 +49,9 @@ object SettingsIndex {
         Entry("Allow Repeat Callers", "A second call within 5 min rings through", "Settings › Calls", page(SettingsKeys.CALLS), "urgent emergency again twice"),
         Entry("Show Rejected On Dash", "REJECTED on the dash's message screen", "Settings › Calls", page(SettingsKeys.CALLS), "rejected declined"),
         // Messages
-        Entry("Unread While Parked", "Unread messages from while the bike was off", "Settings › Messages", page(SettingsKeys.MESSAGES), "parked off away later next ride old expire whatsapp sms"),
-        Entry("Message Alerts", "New WhatsApp and SMS on the dash", "Settings › Messages", page(SettingsKeys.MESSAGES), "sms text whatsapp chat notification envelope"),
+        Entry("Unread While Parked", "Unread messages from while the bike was off", "Settings › Messages", page(SettingsKeys.MESSAGES), "parked off away later next ride old expire whatsapp"),
+        Entry("Message Alerts", "New WhatsApp alerts on the dash", "Settings › Messages", page(SettingsKeys.MESSAGES), "sms text whatsapp chat notification envelope"),
         Entry("Unread From Saved Contacts Only", "Messages from unsaved numbers pop up, but don't stay as unread", "Settings › Messages", page(SettingsKeys.MESSAGES), "unknown unsaved number stranger contacts only filter"),
-        Entry("Skip Business SMS", "Keep bank, OTP and promo SMS off the dash", "Settings › Messages", page(SettingsKeys.MESSAGES), "otp bank spam promo ads offers government"),
         Entry("Auto-Reply While Riding", "Answers WhatsApp chats for you", "Settings › Messages", page(SettingsKeys.MESSAGES), "autoreply reply busy riding respond away"),
         // Appearance
         Entry("Theme", "System, Light, Midnight, AMOLED, Neumorphism, Glassmorphism, Skeuomorphism, Polymorphism", "Settings › Appearance", page(SettingsKeys.APPEARANCE), "dark mode light amoled black night midnight neumorphism glassmorphism skeuomorphism polymorphism"),
@@ -77,11 +74,8 @@ object SettingsIndex {
         Entry("In-App Music Controls", "Show track and playback controls on Maps and Ride", "Settings › Dash", page(SettingsKeys.DASH), "music player media spotify play pause skip"),
         Entry("Ask Destination On Google Maps Nav", "Offer to draw the route when Google Maps navigation starts", "Settings › Dash", page(SettingsKeys.DASH), "google maps route destination import"),
         Entry("Backup Folder", "Choose where backups are saved", "Settings › Backup & Restore", page(SettingsKeys.BACKUP), "directory location drive storage"),
-        Entry("Show Rejected On Dash", "Show rejected calls on the dash message screen", "Settings › Calls", page(SettingsKeys.CALLS), "declined rejected call display"),
-        Entry("Allow Repeat Callers", "Let a second call through within five minutes", "Settings › Calls", page(SettingsKeys.CALLS), "urgent emergency second call"),
         Entry("Auto-Reply Contacts Only", "Limit riding auto-replies to saved contacts", "Settings › Messages", page(SettingsKeys.MESSAGES), "whatsapp reply saved numbers filter"),
         Entry("Reply Message", "Edit the message sent by riding auto-reply", "Settings › Messages", page(SettingsKeys.MESSAGES), "automatic response text custom message"),
-        Entry("Contacts Only", "Skip unsaved numbers and group chats for auto-reply", "Settings › Messages", page(SettingsKeys.MESSAGES), "reply whatsapp saved contacts"),
         Entry("Reply Again After", "Choose how often an auto-reply can repeat", "Settings › Messages", page(SettingsKeys.MESSAGES), "once per chat minutes frequency repeat interval"),
         // Connection
         Entry("Connect Automatically", "On ignition and after the phone restarts", "Settings", page(SettingsKeys.MENU), "auto connect bluetooth boot start"),
@@ -98,10 +92,6 @@ object SettingsIndex {
         Entry("Traffic Side", "Left or right: roundabout and U-turn icons", "Settings › Troubleshooting", page(SettingsKeys.TROUBLESHOOTING), "left right hand drive roundabout uturn"),
         Entry("Log", "View or share what the app did", "Settings › Troubleshooting", page(SettingsKeys.TROUBLESHOOTING), "logs debug bug report problem"),
         // Bike tab
-        Entry("Engine Warm-Up Temp", "°C the engine counts as warmed up", "Bike › Thermals", Target.Bike(BIKE_THERMALS), "warm warmed cold temperature temp engine"),
-        Entry("Engine Heat Warning", "°C the engine counts as hot", "Bike › Thermals", Target.Bike(BIKE_THERMALS), "hot heat overheat temperature temp engine limit"),
-        Entry("Warmed Up Alert On Dash", "WARMED UP on the dash once per ride", "Bike › Thermals", Target.Bike(BIKE_THERMALS), "warm temperature temp engine alert"),
-        Entry("Overheat Alert On Dash", "ENGINE HOT on the dash", "Bike › Thermals", Target.Bike(BIKE_THERMALS), "hot heat overheat temperature temp engine alert"),
         Entry("Tank Size", "Litres your tank holds", "Bike › Fuel", Target.Bike(BIKE_FUEL), "fuel petrol tank litres capacity"),
         Entry("Reserve", "Litres left when the last bar blinks", "Bike › Fuel", Target.Bike(BIKE_FUEL), "fuel petrol reserve low last bar"),
         Entry("Ask At Refill", "Litres and amount after a refill", "Bike › Fuel", Target.Bike(BIKE_FUEL), "fuel petrol refill pump price cost amount"),

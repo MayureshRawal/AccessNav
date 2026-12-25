@@ -36,10 +36,7 @@ import com.mayureshraval.accessnav.protocol.ClusterIcon
 import com.mayureshraval.accessnav.protocol.ClusterModel
 import com.mayureshraval.accessnav.protocol.ClusterModels
 import com.mayureshraval.accessnav.protocol.DashDistance
-import com.mayureshraval.accessnav.protocol.EngineState
 import com.mayureshraval.accessnav.protocol.SuzukiFrames
-import com.mayureshraval.accessnav.thermal.ThermalSession
-import com.mayureshraval.accessnav.thermal.Thermals
 import com.mayureshraval.accessnav.trips.DropJudge
 import com.mayureshraval.accessnav.trips.DropWatch
 import com.mayureshraval.accessnav.trips.TripLog
@@ -359,8 +356,6 @@ class DashService : Service(), ClusterLink.Listener {
                         DropWatch.start(this, last.speedKmh.takeIf { fresh }) { onDropJudged(it) }
                     }
                     bike = null
-                    thermalPayload = null
-                    lastFrame7Hex = null
                     main.removeCallbacks(loop)
                     main.removeCallbacks(connectTimeout)
                     if (bluetoothOff) {
@@ -525,37 +520,20 @@ class DashService : Service(), ClusterLink.Listener {
             SimHooks.onSimFrame?.invoke(value)
             return
         }
-        val data = BikeData.parse(value) ?: return
-        val thermal = BikeData.thermalPayload(value)
-        val hex = SuzukiFrames.hex(value)
+        val data = BikeData.parse(value, readTemperature = false) ?: return
         main.post {
             if (link.state != ClusterLink.State.READY) return@post
-            val thermalChanged = thermal != thermalPayload
-            thermalPayload = thermal
-            lastFrame7Hex = hex
-            onBikeData(data, thermalChanged)
+            onBikeData(data)
         }
     }
 
-    private var thermalPayload: com.mayureshraval.accessnav.protocol.ThermalPayload? = null
 
-    private fun onBikeData(data: BikeData, thermalChanged: Boolean) {
+    private fun onBikeData(data: BikeData) {
         // Link health runs on real time, not ride time (which Mayuresh Sim can skip ahead).
         lastReadingAt = SystemClock.elapsedRealtime()
         TripLog.onReading(this, data)
         FuelStore.onReading(this, data.odoKm, data.fuelBars, data.tripAKm)?.let { askAboutRefill(it) }
         if (data.odoKm > 0) MaintNotifier.show(this, MaintStore.onOdo(this, data.odoKm))
-        data.engineTempC?.let { c ->
-            val events = Thermals.onReading(c, Clock.now(), prefs.engineWarmC, prefs.engineHotC)
-            if (ThermalSession.Event.OVERHEAT in events && prefs.overheatDashAlert) {
-                AppLog.d("Thermals", "Engine $c°C: overheat alert")
-                showDashMessage(OVERHEAT_TEXT)
-            }
-            if (ThermalSession.Event.WARMED_UP in events && prefs.warmedUpDashAlert) {
-                AppLog.d("Thermals", "Engine $c°C: warmed up alert")
-                showDashMessage(WARMED_UP_TEXT)
-            }
-        }
         val changed = data.copy(speedKmh = 0) != bike?.copy(speedKmh = 0)
         val speedChanged = data.speedKmh != bike?.speedKmh
         bike = data
@@ -564,12 +542,11 @@ class DashService : Service(), ClusterLink.Listener {
         if (changed) {
             prefs.lastBike = data
             val maxBars = FuelStore.maxBars(this)
-            AppLog.d("Bike", "ODO ${data.odoKm} km, Trip A ${data.tripAKm}, Trip B ${data.tripBKm}, " +
-                (data.fuelBars?.let { "fuel $it/$maxBars" } ?: "battery ${data.batteryPercent}%") +
-                (data.engineTempC?.let { ", engine $it" + if (prefs.engineBarMode) " (${EngineState.chBars(it)}/6 C-H)" else "°C" } ?: ""))
+            AppLog.d("Bike", "ODO ${data.odoKm} km, Trip A ${data.tripAKm}, Trip B ${data.tripBKm}" +
+                (data.fuelBars?.let { ", fuel $it/$maxBars" } ?: ""))
             notifyState()
             RangeWidget.refresh(this)
-        } else if (speedChanged || thermalChanged) {
+        } else if (speedChanged) {
             // The Ride tab's speedometer follows the bike.
             notifyState()
         }
@@ -824,10 +801,6 @@ class DashService : Service(), ClusterLink.Listener {
         main.post { showDashMessage(REJECTED_TEXT) }
     }
 
-    /** From Dash Test: shows one of the engine alerts now. False if the dash isn't connected. */
-    fun testThermalAlert(overheat: Boolean): Boolean =
-        showDashMessage(if (overheat) OVERHEAT_TEXT else WARMED_UP_TEXT)
-
     /** Nav screen with dots in the number spots: the dash has no blank character. */
     private fun dotsFrame(icon: Int, mode: SuzukiFrames.Checksum): ByteArray =
         SuzukiFrames.navigationText(icon, "....", "......", "....", mode)
@@ -984,22 +957,6 @@ class DashService : Service(), ClusterLink.Listener {
         }
     }
 
-    /** Engine temperature as last shown: refreshed at most every 30 s, at once when it turns hot. */
-    private var shownEngineC: Int? = null
-    private var shownEngineAt = 0L
-
-    private fun engineForNotification(now: Long): Int? {
-        val live = bike?.engineTempC?.takeIf { link.state == ClusterLink.State.READY } ?: return null.also { shownEngineC = null }
-        val hot = prefs.engineHotC
-        val shown = shownEngineC
-        val hotFlipped = hot > 0 && (live >= hot) != (shown != null && shown >= hot)
-        if (shown == null || now - shownEngineAt >= ENGINE_REFRESH_MS || hotFlipped) {
-            shownEngineC = live
-            shownEngineAt = now
-        }
-        return shownEngineC
-    }
-
     private fun buildNotification(): Notification {
         val open = PendingIntent.getActivity(
             this, 0,
@@ -1021,33 +978,22 @@ class DashService : Service(), ClusterLink.Listener {
         val shown = NotifText.compose(
             NotifText.Input(
                 link = linkNow,
-                engineC = engineForNotification(now),
-                hotC = prefs.engineHotC,
                 routeKmLeft = nav?.remainingMeters?.let { it / 1000.0 },
                 eta = nav?.eta,
                 rangeKm = range,
-                tempAsBars = prefs.engineBarMode,
             ),
         )
-        val title: CharSequence = if (shown.hot) {
-            android.text.SpannableString(shown.title).apply {
-                setSpan(android.text.style.ForegroundColorSpan(HOT_COLOR), 0, length, 0)
-            }
-        } else {
-            shown.title
-        }
         // The ride timer, while riding.
         val rideStart = if (linkNow == NotifText.Link.CONNECTED) TripLog.active(this)?.start else null
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_nav)
-            .setContentTitle(title)
+            .setContentTitle(shown.title)
             .setContentText(shown.text)
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .apply {
-                if (shown.hot) setColor(HOT_COLOR)
                 if (rideStart != null) {
                     setWhen(rideStart)
                     setShowWhen(true)
@@ -1063,9 +1009,6 @@ class DashService : Service(), ClusterLink.Listener {
         private const val CHANNEL = "dash_link"
         private const val NOTIF_ID = 17
 
-        /** How often the engine temperature in the notification may change. */
-        private const val ENGINE_REFRESH_MS = 30_000L
-        private val HOT_COLOR = 0xFFFF5A6E.toInt()
         private const val REFILL_CHANNEL = "refills"
         const val REFILL_NOTIF_ID = 18
         private const val CONNECT_TIMEOUT_MS = 20_000L
@@ -1099,9 +1042,7 @@ class DashService : Service(), ClusterLink.Listener {
         private const val FLEETING_MISSED_MS = 4_000L
         /** After reconnecting, wait for the welcome, startup animation and greeting first. */
         private const val OWED_DELAY_MS = 12_000L
-        const val OVERHEAT_TEXT = "ENGINE HOT"
         const val REJECTED_TEXT = "REJECTED"
-        const val WARMED_UP_TEXT = "WARMED UP"
         const val ACTION_STOP = "com.mayureshraval.accessnav.STOP"
 
         @Volatile var instance: DashService? = null
@@ -1122,13 +1063,6 @@ class DashService : Service(), ClusterLink.Listener {
         /** Live readings from the dash, or null when not connected or none yet. */
         val liveBike: BikeData?
             get() = instance?.bike
-
-        val liveThermalPayload: com.mayureshraval.accessnav.protocol.ThermalPayload?
-            get() = instance?.thermalPayload?.takeIf { linkState == ClusterLink.State.READY }
-
-        /** Latest raw 30-byte "'7'" telemetry frame hex from the dash, for diagnostics. */
-        @Volatile var lastFrame7Hex: String? = null
-            private set
 
         /** Sends a status-frame weather code (byte 21) for 15 s (Family B clusters only). */
         fun testWeather(w: SuzukiFrames.Weather): Boolean {

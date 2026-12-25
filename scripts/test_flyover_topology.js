@@ -313,6 +313,31 @@ overlay.setBridges([flyover], [shortLink]);
 assert.equal(trafficFrame(), null, 'short crossing fragments cannot loop cars through the bridge');
 overlay.setBridges([flyover], []);
 assert.equal(trafficFrame(), null, 'nothing animates when a crossing lacks verified road geometry');
+// A planned route can animate on its own even before bridge data is available.
+overlay.setBridges([], []);
+const selectedPath = [point(-0.00055, 0.0005), point(0.00055, 0.0005)];
+const vehicleState = { route: selectedPath, routeVehicles: true, spans: [], levels: [] };
+overlay.setRouteProvider(() => vehicleState);
+function selectedVehicles() {
+  paints.length = 0;
+  clock += 80;
+  frames.shift()();
+  return paints.filter(([action]) => action === 'translate');
+}
+const clearVehicles = selectedVehicles();
+assert.equal(clearVehicles.length, 3, 'light traffic shows three cars on the chosen route');
+const afterGreen = selectedVehicles();
+vehicleState.spans = [{ s: 0, e: 1, c: 1 }];
+const yellowVehicles = selectedVehicles();
+vehicleState.spans = [{ s: 0, e: 1, c: 2 }];
+const redVehicles = selectedVehicles();
+const afterRed = selectedVehicles();
+assert.ok(clearVehicles.length < yellowVehicles.length && yellowVehicles.length < redVehicles.length);
+assert.ok(Math.hypot(afterRed[0][1] - redVehicles[0][1], afterRed[0][2] - redVehicles[0][2]) <
+  Math.hypot(afterGreen[0][1] - clearVehicles[0][1], afterGreen[0][2] - clearVehicles[0][2]),
+  'cars on the red section crawl');
+vehicleState.levels = [{ s: 0, e: 0, k: 'tunnel', l: -1 }];
+assert.equal(selectedVehicles().length, 0, 'no route vehicles are rendered above tunnels');
 overlay.setEnabled(false);
 zoom = 13;
 frames.shift()();

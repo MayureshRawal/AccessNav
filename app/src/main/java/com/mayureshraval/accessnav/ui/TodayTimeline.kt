@@ -72,13 +72,12 @@ internal object TodayTimeline {
                     val roadLegend = roadMapLegend(ui)
                     val modeStatus = ui.caption("")
                     fun showMode(mode: Int) {
-                        map.setPaths(paths, mode, host.prefs.engineWarmC, host.prefs.engineHotC)
+                        map.setPaths(paths, mode)
                         val showRoad = mode == Prefs.ROUTE_ROADSENSE
                         roadLegend.visibility = if (showRoad && map.roadObservations.isNotEmpty())
                             android.view.View.VISIBLE else android.view.View.GONE
                         val status = when {
                             showRoad && map.roadObservations.isEmpty() -> "No GPS-tagged RoadSense observations for this day."
-                            mode == Prefs.ROUTE_ENGINE && !map.hasEngine() -> "No engine temperature samples for this day."
                             else -> ""
                         }
                         modeStatus.text = status
@@ -87,9 +86,9 @@ internal object TodayTimeline {
                     body.addView(ExpandedRideMap.preview(ui, map) { satellite ->
                         ExpandedRideMap.show(host, "$dayLabel · full route", ridePaths, dayObservations, satellite)
                     })
-                    body.addView(ui.segmented(RouteView.COLOUR_MODES, host.prefs.routeColours, padDp = 3, fill = true) {
-                        host.prefs.routeColours = it
-                        showMode(it)
+                    body.addView(ui.segmented(RouteView.COLOUR_MODES, RouteView.modeIndex(host.prefs.routeColours), padDp = 3, fill = true) {
+                        host.prefs.routeColours = RouteView.MODE_VALUES[it]
+                        showMode(host.prefs.routeColours)
                     })
                     body.addView(roadLegend)
                     body.addView(modeStatus)

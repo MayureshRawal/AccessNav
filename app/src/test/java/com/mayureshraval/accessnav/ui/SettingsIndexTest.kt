@@ -14,17 +14,23 @@ class SettingsIndexTest {
     }
 
     @Test fun findsByMeaning() {
-        assertTrue("Skip Business SMS" in titles("otp"))
-        assertTrue("Engine Heat Warning" in titles("overheat"))
+        assertTrue("Ask Destination On Google Maps Nav" in titles("route import"))
         assertTrue("Papers" in titles("insurance"))
         assertTrue("Battery" !in titles("battery") && "Setup Checklist" in titles("battery"))
         assertTrue("Theme" in titles("dark mode"))
     }
 
     @Test fun titleMatchesComeFirst() {
-        val r = titles("temp")
-        assertEquals("Engine Warm-Up Temp", r[0])
-        assertTrue(r.size >= 3)
+        val results = titles("battery")
+        assertTrue("Setup Checklist" in results)
+        val routeResults = titles("route")
+        assertEquals("Record Route", routeResults.first())
+    }
+
+    @Test fun removedSettingsAreNotIndexed() {
+        for (query in listOf("overheat", "temperature", "otp", "road sense recorder")) {
+            assertTrue(titles(query).isEmpty())
+        }
     }
 
     @Test fun everyWordMustMatch() {

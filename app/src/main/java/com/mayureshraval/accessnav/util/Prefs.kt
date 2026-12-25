@@ -34,7 +34,7 @@ class Prefs(context: Context) {
         get() = sp.getString(K_RIDER, "") ?: ""
         set(v) = sp.edit().putString(K_RIDER, v).apply()
 
-    /** Ask for the destination here when Google Maps navigation starts without one we can read. */
+    /** Offer to choose the route when Google Maps navigation starts. */
     var askDestinationOnGmapsNav: Boolean
         get() = sp.getBoolean("ask_dest_gmaps_nav", true)
         set(v) = sp.edit().putBoolean("ask_dest_gmaps_nav", v).apply()
@@ -68,10 +68,6 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(K_BOOT, true)
         set(v) = sp.edit().putBoolean(K_BOOT, v).apply()
 
-    /** Don't show SMS from bank, OTP, government and promo senders on the dash. */
-    var skipBusinessSms: Boolean
-        get() = sp.getBoolean(K_SKIP_BIZ_SMS, false)
-        set(v) = sp.edit().putBoolean(K_SKIP_BIZ_SMS, v).apply()
 
     /** Missed calls from numbers you haven't saved aren't kept on the dash. */
     var missedSavedOnly: Boolean
@@ -114,15 +110,7 @@ class Prefs(context: Context) {
         get() = sp.getInt(K_THEME, THEME_SYSTEM)
         set(v) = sp.edit().putInt(K_THEME, v).apply()
 
-    /** Show engine temperature as 6 C-to-H bars (matching Access LCD) instead of raw °C. */
-    var engineBarMode: Boolean
-        get() = sp.getBoolean(K_ENGINE_BAR_MODE, true)
-        set(v) = sp.edit().putBoolean(K_ENGINE_BAR_MODE, v).apply()
 
-    /** Saved scooter 12V battery voltage (entered from dash V screen), or 0f if unset. */
-    var scooterBatteryVolts: Float
-        get() = sp.getFloat(K_SCOOTER_VOLTS, 0f)
-        set(v) = sp.edit().putFloat(K_SCOOTER_VOLTS, v).apply()
 
     /**
      * Active Google Maps API key saved only on this device (never baked into APKs or backups).
@@ -318,25 +306,9 @@ class Prefs(context: Context) {
         return next
     }
 
-    /** Below this engine temperature (°C) the Ride tab says Warming Up; 0 for never. */
-    var engineWarmC: Int
-        get() = sp.getInt(K_ENGINE_WARM, 0)
-        set(v) = sp.edit().putInt(K_ENGINE_WARM, v).apply()
 
-    /** At or above this engine temperature (°C) the Ride tab warns Hot; 0 for never. */
-    var engineHotC: Int
-        get() = sp.getInt(K_ENGINE_HOT, 0)
-        set(v) = sp.edit().putInt(K_ENGINE_HOT, v).apply()
 
-    /** Show WARMED UP on the dash once per ride when the engine reaches [engineWarmC]. */
-    var warmedUpDashAlert: Boolean
-        get() = sp.getBoolean(K_ALERT_WARM, false)
-        set(v) = sp.edit().putBoolean(K_ALERT_WARM, v).apply()
 
-    /** Show ENGINE OVERHEAT on the dash when the engine reaches [engineHotC]. */
-    var overheatDashAlert: Boolean
-        get() = sp.getBoolean(K_ALERT_HOT, false)
-        set(v) = sp.edit().putBoolean(K_ALERT_HOT, v).apply()
 
     /** Maintenance reminders notify this many km before they are due. */
     var maintEarlyKm: Int
@@ -348,15 +320,7 @@ class Prefs(context: Context) {
         get() = seconds(K_GREETING_SECS)
         set(v) = sp.edit().putInt(K_GREETING_SECS, v).apply()
 
-    /** Seconds WARMED UP stays on the dash, one of [MESSAGE_SECONDS]. */
-    var warmedUpAlertSeconds: Int
-        get() = seconds(K_ALERT_WARM_SECS)
-        set(v) = sp.edit().putInt(K_ALERT_WARM_SECS, v).apply()
 
-    /** Seconds ENGINE OVERHEAT stays on the dash, one of [MESSAGE_SECONDS]. */
-    var overheatAlertSeconds: Int
-        get() = seconds(K_ALERT_HOT_SECS)
-        set(v) = sp.edit().putInt(K_ALERT_HOT_SECS, v).apply()
 
     private fun seconds(key: String): Int =
         sp.getInt(key, MESSAGE_SECONDS[0]).takeIf { it in MESSAGE_SECONDS } ?: MESSAGE_SECONDS[0]
@@ -419,12 +383,6 @@ class Prefs(context: Context) {
     var launchButtonText: String
         get() = sp.getString("launch_button_text", "LET'S RIDE   ›") ?: "LET'S RIDE   ›"
         set(v) = sp.edit().putString("launch_button_text", v.take(32)).apply()
-    var launchTitlePosition: String
-        get() = sp.getString("launch_title_position", "top") ?: "top"
-        set(v) = sp.edit().putString("launch_title_position", v).apply()
-    var launchSubtitlePosition: String
-        get() = sp.getString("launch_subtitle_position", "top") ?: "top"
-        set(v) = sp.edit().putString("launch_subtitle_position", v).apply()
     var launchFont: String
         get() = sp.getString("launch_font", "global") ?: "global"
         set(v) = sp.edit().putString("launch_font", v).apply()
@@ -536,7 +494,7 @@ class Prefs(context: Context) {
 
     /** How the trip map colours the route: [ROUTE_SPEED], [ROUTE_ENGINE], [ROUTE_PLAIN] or [ROUTE_ROADSENSE]. */
     var routeColours: Int
-        get() = sp.getInt(K_ROUTE_COLOURS, ROUTE_SPEED)
+        get() = sp.getInt(K_ROUTE_COLOURS, ROUTE_SPEED).takeUnless { it == ROUTE_ENGINE } ?: ROUTE_SPEED
         set(v) = sp.edit().putInt(K_ROUTE_COLOURS, v).apply()
 
     /** The rider's own stop labels, newest first, at most 3. */

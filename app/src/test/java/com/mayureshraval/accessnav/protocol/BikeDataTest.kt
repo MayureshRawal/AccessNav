@@ -15,6 +15,11 @@ class BikeDataTest {
         assertEquals(BikeData(0, 3292, 74.8, 471.1, 5, null, 38), BikeData.parse(bytes(sf250)))
     }
 
+    @Test fun liveFrameOmitsTemperatureButKeepsTripAndFuel() {
+        val legacyReading = BikeData.parse(bytes(sf250))!!
+        assertEquals(legacyReading.copy(engineTempC = null), BikeData.parse(bytes(sf250), readTemperature = false))
+    }
+
     @Test fun badChecksumIgnored() {
         assertNull(BikeData.parse(bytes(sf250.replace("FE 7F", "FD 7F"))))
     }

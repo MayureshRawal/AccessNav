@@ -339,7 +339,7 @@ class TripsScreen(host: MainActivity) : Screen(host) {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 addView(RouteView(ui.ctx, thumbnail = true).apply {
-                    set(thumbPoints, com.mayureshraval.accessnav.util.Prefs.ROUTE_PLAIN, 0, 0, stationaryHint = isZeroStationary)
+                    set(thumbPoints, com.mayureshraval.accessnav.util.Prefs.ROUTE_PLAIN, stationaryHint = isZeroStationary)
                     clipToOutline = true
                     background = ui.rounded(Palette.INSET, 12)
                 }, LinearLayout.LayoutParams(ui.dp(72), ui.dp(72)).apply { marginEnd = ui.dp(12) })

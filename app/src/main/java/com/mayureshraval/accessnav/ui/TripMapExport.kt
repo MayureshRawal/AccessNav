@@ -68,9 +68,11 @@ internal object TripMapExport {
                         for (p in getPoints(trip)) {
                             if (p.lat !in -90.0..90.0 || p.lng !in -180.0..180.0) continue
                             points.put(JSONObject().put("at", p.at).put("lat", p.lat).put("lng", p.lng)
-                                .put("speedKmh", p.speedKmh).put("engineC", p.engineC ?: JSONObject.NULL))
+                                .put("speedKmh", p.speedKmh))
                         }
-                        out.write(TripStore.toJson(trip).put("gpsSamples", points).toString())
+                        val exported = TripStore.toJson(trip)
+                        for (field in listOf("engMax", "engAvg", "warm0", "warm1")) exported.remove(field)
+                        out.write(exported.put("gpsSamples", points).toString())
                     }
                     out.write("]}")
                     trips.isNotEmpty()

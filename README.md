@@ -27,7 +27,8 @@ The project is still actively being developed. Features are improved as they are
 - **Google Maps turn guidance on the Ride Connect console:** receives navigation guidance and forwards supported turn arrows, distance and trip information to the compatible Suzuki display.
 - **In-app route search and navigation:** search for destinations, inspect route choices and start navigation from AccessNav.
 - **Route alternatives:** compare distance, time, estimated fuel use, cost and predicted arrival bars in the route picker. Map markers identify where alternatives diverge.
-- **Route preview:** inspect a selected route and its path before riding; navigation focuses on the active route.
+- **Route preview:** inspect a selected route before riding. When Google Maps navigation starts, AccessNav can offer a route picker on return to the app while Google Maps continues turn guidance.
+- **Animated route traffic:** the 3D Vehicles layer shows light, slow or crawling traffic on the selected route using available route traffic intervals.
 - **Bike-restricted road awareness:** identifies mapped motorcycle restrictions such as selected expressways, sea links and restricted flyovers using OpenStreetMap data. Coverage may be incomplete; always follow actual road signs.
 - **Navigation guidance and rerouting:** designed to support turn guidance and route updates while riding. Map rendering and route behaviour continue to receive testing and improvements.
 

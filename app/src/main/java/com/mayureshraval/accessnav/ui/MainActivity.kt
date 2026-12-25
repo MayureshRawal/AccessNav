@@ -65,6 +65,21 @@ class MainActivity : Activity() {
     private val screens = HashMap<String, Screen>()
     private var current: Screen? = null
     private var currentTab: Tab? = null
+    private var openedExternalTrip = -1L
+    private val externalRouteListener: (com.mayureshraval.accessnav.nav.NavSnapshot?) -> Unit = { snapshot ->
+        if (snapshot?.fromExternalGoogleMaps == true) runOnUiThread { openMapsForNewGoogleRide() }
+    }
+
+    private fun openMapsForNewGoogleRide(): Boolean {
+        val nav = com.mayureshraval.accessnav.nav.NavRepository
+        if (!resumed || !setupComplete() || !prefs.askDestinationOnGmapsNav ||
+            nav.latestExternal?.fromExternalGoogleMaps != true || nav.externalTripSeq == openedExternalTrip
+        ) return false
+        openedExternalTrip = nav.externalTripSeq
+        if (currentTab == Tab.MAPS) return false
+        showTab(Tab.MAPS)
+        return true
+    }
     private val tabHistory = TabBackStack<Tab>()
     private var resumed = false
 
@@ -422,12 +437,14 @@ class MainActivity : Activity() {
             if (packageManager.canRequestPackageInstalls()) beginUpdate(it)
         }
         showLaunchUpdate()
-        current?.onShow()
+        com.mayureshraval.accessnav.nav.NavRepository.addExternalListener(externalRouteListener)
+        if (!openMapsForNewGoogleRide()) current?.onShow()
         checkBluetooth()
     }
 
     override fun onPause() {
         resumed = false
+        com.mayureshraval.accessnav.nav.NavRepository.removeExternalListener(externalRouteListener)
         current?.onHide()
         // Picks up a theme change, and anything the app changed while open.
         com.mayureshraval.accessnav.widget.RangeWidget.refresh(this)
@@ -678,7 +695,6 @@ class MainActivity : Activity() {
                 Tab.TRIPS -> screen("trips") { TripsScreen(this) }
                 Tab.MAPS -> screen("maps") { MapsScreen(this) }
                 Tab.BIKE -> when (bikeSection) {
-                    BIKE_THERMALS -> screen("thermals") { ThermalsScreen(this) }
                     BIKE_SERVICE -> screen("maintenance") { MaintenanceScreen(this) }
                     else -> screen("fuel") { FuelScreen(this) }
                 }
@@ -695,20 +711,20 @@ class MainActivity : Activity() {
 
     fun showDashTest() = swapTo(screen("dash") { DashTestScreen(this) })
 
-    /** Which part of the Bike tab is open: Fuel, Thermals or Service. */
+    /** Which part of the Bike tab is open: Fuel or Service. */
     private var bikeSection = BIKE_FUEL
     private var prevBikeSectionForHistory = BIKE_FUEL
 
-    /** Opens the Bike tab on Fuel, Thermals or Service. */
+    /** Opens the Bike tab on Fuel or Service. */
     fun showBikeSection(section: Int) {
         prevBikeSectionForHistory = bikeSection
         bikeSection = section
         showTab(Tab.BIKE, recordHistory = true)
     }
 
-    /** "Bike" and the Fuel / Thermals / Service switcher, at the top of each of the three. */
+    /** "Bike" and the Fuel / Service switcher, at the top of each of the three. */
     fun bikeHeader(section: Int): View {
-        val switcher = ui.segmented(listOf("Fuel", "Thermals", "Service"), section, fill = true, stay = false) { i ->
+        val switcher = ui.segmented(listOf("Fuel", "Service"), section, fill = true, stay = false) { i ->
             if (i != bikeSection) showBikeSection(i)
         }
         return ui.vstack(
@@ -1339,8 +1355,7 @@ class MainActivity : Activity() {
         private const val REQ_CONTACTS = 10
         const val RIDE_CONNECT_PKG = "suzuki.com.suzuki"
         const val BIKE_FUEL = 0
-        const val BIKE_THERMALS = 1
-        const val BIKE_SERVICE = 2
+        const val BIKE_SERVICE = 1
         private const val REQ_LOCATION = 2
         private const val REQ_LOCATION_BG = 3
         private const val STATE_TAB = "tab"

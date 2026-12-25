@@ -64,7 +64,7 @@ object AppLog {
             if (dir != null) return
             // What was logged before this run, so the log screen still shows it.
             val earlier = try {
-                todayFile(d).takeIf { it.exists() }?.readLines()?.takeLast(MAX).orEmpty()
+                todayFile(d).takeIf { it.exists() }?.readLines()?.filterNot(::legacyPrivateLine)?.takeLast(MAX).orEmpty()
             } catch (_: Exception) {
                 emptyList()
             }
@@ -114,9 +114,13 @@ object AppLog {
             ?.sortedBy { it.name }.orEmpty()
         if (files.isEmpty()) return snapshot().joinToString("\n")
         return files.joinToString("\n") { f ->
-            "===== " + f.name.removePrefix("log-").removeSuffix(".txt") + " =====\n" + f.readText().trimEnd()
+            "===== " + f.name.removePrefix("log-").removeSuffix(".txt") + " =====\n" + f.useLines { lines -> lines.filterNot(::legacyPrivateLine).joinToString("\n") }
         }
     }
+
+    private fun legacyPrivateLine(line: String): Boolean =
+        "[Calls] WhatsApp" in line || "[Maps] extras:" in line || "[Maps] title=" in line ||
+            "[Maps] progress points:" in line || ("[Alert]" in line && '(' in line)
 
     fun addListener(l: () -> Unit) { listeners.add(l) }
     fun removeListener(l: () -> Unit) { listeners.remove(l) }

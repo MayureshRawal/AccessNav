@@ -249,6 +249,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var lastAutoSyncedWasRoadOnly = false
     @Volatile private var syncedRouteRejectedHint: String? = null
     private var gmapsDestPromptShown = false
+    private var chooseGoogleRouteAfterSearch = false
     private var syncedExternalTripSeq = -1L
     private var gmapsDestPromptRunnable: Runnable? = null
     private var gmapsDestPromptDialog: AlertDialog? = null
@@ -2737,8 +2738,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         val escaped = JSONObject.quote(label)
         val fitFlag = if (fitCamera) "true" else "false"
+        val trafficKnown = trafficIntervals.isNotEmpty() || routeOptions.getOrNull(chosenIndex)?.trafficAware == true
         val fuelsArr = buildFuelMarkersJsonArray()
-        jsEval("setRoute(${arr}, ${spansArr}, ${altsArr}, ${fuelsArr}, ${dest.latitude}, ${dest.longitude}, $escaped, $fitFlag, $lastProgressSegIdx, ${lastProgressPoint?.latitude ?: "null"}, ${lastProgressPoint?.longitude ?: "null"}, ${activeLabelObj});")
+        jsEval("setRoute(${arr}, ${spansArr}, ${altsArr}, ${fuelsArr}, ${dest.latitude}, ${dest.longitude}, $escaped, $fitFlag, $lastProgressSegIdx, ${lastProgressPoint?.latitude ?: "null"}, ${lastProgressPoint?.longitude ?: "null"}, ${activeLabelObj}, ${routeSteps.isNotEmpty()}, $trafficKnown);")
         pushBikeRestrictions(points, alts)
         fetchRoadLevels(points)
     }
@@ -3613,6 +3615,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             val offRouteFix = routeSnap == null || lateralMeters > 12.0 || headingMismatch
             externalOffRouteFixes = if (offRouteFix) externalOffRouteFixes + 1 else 0
             if (externalOffRouteFixes >= 2) externalReroutePending = true
+            val target = destPos
+            if (!offRouteFix && target != null && hasApiKey && routeSteps.isNotEmpty() &&
+                !trafficRefreshInFlight && nowMs - lastAltCheckAtMs >= 60_000L &&
+                prefs.travelMode != Prefs.TRAVEL_WALK && !prefs.isMapsManualLimitReached()
+            ) {
+                lastAltCheckAtMs = nowMs
+                refreshTrafficDuringNav(rawPt, target, externalNavSnap?.remainingMeters?.toInt() ?: 0)
+            }
         }
         if (externalReroutePending && externalNavSnap != null && isGps && acc <= 25f) {
             maybeAutoRerouteSyncedRoute(externalNavSnap!!, distanceIncreased = false, freshGpsFix = true)
@@ -3979,6 +3989,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun dismissExternalNav(clearDrawnRoute: Boolean = false) {
         cancelGmapsDestPrompt()
         gmapsDestPromptShown = false
+        chooseGoogleRouteAfterSearch = false
         externalNavSnap = null
         lastAutoSyncedHint = null
         lastAutoSyncedWasRoadOnly = false
@@ -4172,6 +4183,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             externalRerouteGen++
             cancelGmapsDestPrompt()
             gmapsDestPromptShown = false
+            chooseGoogleRouteAfterSearch = false
             lastAutoSyncedHint = null
             lastAutoSyncedWasRoadOnly = false
             syncedRouteRejectedHint = null
@@ -4210,9 +4222,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             if (extRemM != null && extRemM > 0) routeDistanceM = extRemM
             if (extRemS != null && extRemS > 0) routeDurationSec = extRemS
             dropMismatchedSyncedRoute(external)
-            maybeAutoDrawSyncedRoute(external)
+            if (!prefs.askDestinationOnGmapsNav) maybeAutoDrawSyncedRoute(external)
             maybeAutoRerouteSyncedRoute(external, externalDistanceIncreased)
-            maybePromptForGmapsDestination(external)
+            maybePromptForGmapsDestination()
             if (routeChangedInGmaps) {
                 updateFuelPredictionAndPumpCheck(checkPumps = true)
             } else if (activeFuelPlan == null && extRemM != null && extRemM > 0) {
@@ -4227,6 +4239,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             externalRerouteGen++
             cancelGmapsDestPrompt()
             gmapsDestPromptShown = false
+            chooseGoogleRouteAfterSearch = false
             lastAutoSyncedHint = null
             lastAutoSyncedWasRoadOnly = false
             sheetExpanded = false
@@ -4260,7 +4273,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             // A straight line can never be longer than the road, so a place farther away than Google's
             // distance left is the wrong place.
             if (remM != null && distanceMeters(origin, resolved.first) > remM * 1.3 + 500) {
-                AppLog.d("Maps", "Synced destination '$hint' rejected: ${distanceMeters(origin, resolved.first).toInt()} m away, Google says $remM m left")
+                AppLog.d("Maps", "Synced destination rejected: ${distanceMeters(origin, resolved.first).toInt()} m away, Google says $remM m left")
                 syncedRouteRejectedHint = hint
                 return@Thread
             }
@@ -4275,7 +4288,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             if (route == null || route.points.size < 2 ||
                 (remM != null && abs(route.distanceMeters - remM) > maxOf(600.0, remM * 0.3))
             ) {
-                AppLog.d("Maps", "Synced route for '$hint' not drawn: no route matches Google's distance left ($remM m)")
+                AppLog.d("Maps", "Synced route unavailable: no route matches Google's distance left ($remM m)")
                 syncedRouteRejectedHint = hint
                 return@Thread
             }
@@ -4418,33 +4431,38 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }.start()
     }
 
-    /**
-     * Google Maps navigation started but its notification gives no destination name, so no route can be
-     * drawn. Ask once per trip: pick the same destination here and the route is drawn, matched to the
-     * distance Google says is left.
-     */
-    private fun maybePromptForGmapsDestination(ext: NavSnapshot) {
+    /** Offer to select a preview route once per Google Maps trip. */
+    private fun maybePromptForGmapsDestination() {
         if (!screenVisible || gmapsDestPromptShown || !prefs.askDestinationOnGmapsNav) return
         if (gmapsDestPromptDialog?.isShowing == true || gmapsDestPromptRunnable != null) return
-        if (destPos != null || navActive) return
-        if (!ext.destinationHint.isNullOrBlank()) return
+        if (navActive) return
         val tripSeq = NavRepository.externalTripSeq
         val r = Runnable {
             gmapsDestPromptRunnable = null
             if (!screenVisible || host.isFinishing || host.isDestroyed) return@Runnable
             if (gmapsDestPromptShown || !prefs.askDestinationOnGmapsNav) return@Runnable
-            if (externalNavSnap == null || destPos != null || navActive) return@Runnable
+            if (externalNavSnap == null || navActive) return@Runnable
             if (NavRepository.externalTripSeq != tripSeq) return@Runnable
             gmapsDestPromptShown = true
             val left = externalNavSnap?.remainingMeters?.takeIf { it > 0 }
                 ?.let { " (Google says ${formatDist(it)} left)" }.orEmpty()
+            val canChooseRoute = routeOptions.size >= 2 && destPos != null
             gmapsDestPromptDialog = AlertDialog.Builder(host, host.dialogTheme)
                 .setTitle("Google Maps navigation detected")
-                .setMessage("Google Maps doesn't share its destination, so the route line can't be drawn yet. Choose the same destination here and the app will draw the route that matches Google's$left.")
-                .setPositiveButton("Choose destination") { _, _ ->
+                .setMessage("Choose the matching route for the AccessNav map preview" + left + ". Google Maps continues to provide turn guidance.")
+                .setPositiveButton(if (canChooseRoute) "Choose route" else "Choose destination") { _, _ ->
                     gmapsDestPromptDialog = null
+                    if (canChooseRoute) {
+                        showRouteOptionsDialog()
+                        return@setPositiveButton
+                    }
+                    chooseGoogleRouteAfterSearch = true
                     val targetInput = if (mode == Mode.API_3D) searchInput else minSearchInput
                     beginEditingLockedSearch(targetInput, clearFirst = true)
+                    externalNavSnap?.destinationHint?.takeIf { it.isNotBlank() }?.let {
+                        targetInput.setText(it)
+                        targetInput.setSelection(targetInput.text.length)
+                    }
                 }
                 .setNegativeButton("Not now") { _, _ -> gmapsDestPromptDialog = null }
                 .setNeutralButton("Don't ask again") { _, _ ->
@@ -4466,7 +4484,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (lastAutoSyncedHint == null || activeRoutePoints.size < 2) return
         val pos = currentPos ?: return
         if (distanceMeters(pos, dest) <= remM * 1.3 + 500) return
-        AppLog.d("Maps", "Dropping synced route to '$destLabel': ${distanceMeters(pos, dest).toInt()} m away vs Google $remM m left")
+        AppLog.d("Maps", "Dropping mismatched synced route: ${distanceMeters(pos, dest).toInt()} m away vs Google $remM m left")
         searchGen++
         syncedRouteRejectedHint = lastAutoSyncedHint
         destPos = null
@@ -6009,6 +6027,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     }
                     updateFuelPredictionAndPumpCheck(checkPumps = true)
                     pushRouteToJs(route.points, target, label, fitCamera = !keepNavState)
+                    if (screenVisible && externalNavSnap != null && chooseGoogleRouteAfterSearch) {
+                        chooseGoogleRouteAfterSearch = false
+                        if (routes.size > 1) showRouteOptionsDialog()
+                    }
                 } else {
                     val direct = listOf(origin, target)
                     activeRoutePoints = direct
@@ -7056,6 +7078,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun refreshTrafficDuringNav(origin: GeoPoint, dest: GeoPoint, remainingMeters: Int) {
         val path = activeRoutePoints
+        val externalTrip = if (!navActive && externalNavSnap != null) NavRepository.externalTripSeq else null
         val oldTraffic = activeTrafficIntervals
         val current = routeOptions.getOrNull(selectedRouteIndex)
         val steps = routeSteps
@@ -7089,11 +7112,21 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     path, intervals, steps,
                 )) + comparable.second.map { it.first }.filter { it.trafficAware }
                 host.runOnUiThread {
-                    if (host.isDestroyed || gen != searchGen || reroute != rerouteGen || !navActive || destPos != dest ||
+                    if (host.isDestroyed || gen != searchGen || reroute != rerouteGen || destPos != dest ||
                         path !== activeRoutePoints || prefs.travelMode != mode || rerouteInFlight ||
-                        lastGuidance?.offRoute != false
+                        (if (externalTrip == null) !navActive || lastGuidance?.offRoute != false
+                         else navActive || externalNavSnap == null || NavRepository.externalTripSeq != externalTrip)
                     ) return@runOnUiThread
                     activeTrafficIntervals = intervals
+                    if (externalTrip != null) {
+                        routeOptions = routeOptions.mapIndexed { index, route ->
+                            if (index == selectedRouteIndex) route.copy(trafficIntervals = intervals) else route
+                        }
+                        pushRouteToJs(path, dest, destLabel ?: "Destination", fitCamera = false)
+                        updateFuelPredictionAndPumpCheck(checkPumps = false)
+                        refresh3dHud()
+                        return@runOnUiThread
+                    }
                     liveTraffic = LiveTraffic(path, requestedAt, remainingMeters, baseline.durationSeconds, choices)
                     routeOptions = choices
                     selectedRouteIndex = 0
@@ -7515,7 +7548,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun refreshRouteAlternativesUi(isNav: Boolean) {
         val dest = destPos
-        if (dest == null || externalNavSnap != null || routeOptions.size < 2) {
+        if (dest == null || routeOptions.size < 2) {
             fasterAltBanner.visibility = View.GONE
             routeForkBtn.visibility = View.GONE
             return
@@ -8252,6 +8285,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 let lastRelDeg = 0;
                 let lastRoute = null;
                 let lastSpans = [];
+                let lastRouteVehicles = false, lastRouteTrafficKnown = false;
                 let lastAlts = [];
                 let lastActiveLabel = null;
                 let progressSegIdx = -1;
@@ -8436,6 +8470,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                               navMode: !!(isNavCameraOn || practiceEnabled),
                               route: lastRoute || null,
                               spans: lastSpans || [],
+                              routeVehicles: lastRouteVehicles,
+                              routeTrafficKnown: lastRouteTrafficKnown,
                               baseTraffic: baseTrafficOn,
                               vehiclesOn,
                               leftHandTraffic: ${prefs.leftHandTraffic},
@@ -9005,7 +9041,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       path: aheadPts, geodesic: true, strokeColor: st.outerColor, strokeOpacity: 0.88, strokeWeight: 10, map: map, zIndex: 10
                     });
                     innerLine = new google.maps.Polyline({
-                      path: aheadPts, geodesic: true, strokeColor: st.innerColor, strokeOpacity: 1.0, strokeWeight: 6, map: map, zIndex: 11
+                      path: aheadPts, geodesic: true, strokeColor: baseTrafficOn && lastRouteTrafficKnown ? '#4ADE80' : st.innerColor, strokeOpacity: 1.0, strokeWeight: 6, map: map, zIndex: 11
                     });
                     if (spans && spans.length > 0) {
                       spans.forEach(sp => {
@@ -9387,6 +9423,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 window.setTraffic = function(on) {
                   baseTrafficOn = !!on;
                   if (map && trafficLayer) trafficLayer.setMap(on ? map : null);
+                  if (map && lastRoute) {
+                    clearActiveLinesOnly();
+                    drawActiveLinesOnly(lastRoute, lastSpans);
+                  }
                   if (flyoverDeck) flyoverDeck.refreshRider();
                 };
 
@@ -9482,7 +9522,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   drawPracticeTicks();
                 };
 
-                window.setRoute = function(points, spans, alts, fuels, dLat, dLng, label, fitCamera, progSeg, progLat, progLng, activeLabel) {
+                window.setRoute = function(points, spans, alts, fuels, dLat, dLng, label, fitCamera, progSeg, progLat, progLng, activeLabel, routeVehicles, routeTrafficKnown) {
                   if (!map) return;
                   clearRoute();
                   progressSegIdx = (typeof progSeg === 'number') ? progSeg : -1;
@@ -9491,6 +9531,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   destMarker = newMapPin({ position: dest, map: map, title: label });
                   lastRoute = points;
                   lastSpans = spans || [];
+                  lastRouteVehicles = !!routeVehicles;
+                  lastRouteTrafficKnown = !!routeTrafficKnown;
                   lastAlts = alts || [];
                   lastActiveLabel = activeLabel || null;
                   lastBikeSpans = [];

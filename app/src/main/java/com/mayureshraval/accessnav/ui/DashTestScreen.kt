@@ -49,7 +49,6 @@ class DashTestScreen(host: MainActivity) : Screen(host) {
     private val textEta = textInput("RIDER", 6)
     private val textLeft = textInput("ABC1", 4)
     private var weatherPick = 3 // RAIN
-    private val rawFrame7Text = ui.text("", 11f, Palette.MUTED).apply { typeface = android.graphics.Typeface.MONOSPACE }
 
     // Bottom 12-up + 12-below Stopwatch & ASCII Animations
     private var bottomChannel = 1 // 0 = Nav '1' (4+6+4), 1 = 12 Up + 12 Below ('6')
@@ -256,25 +255,6 @@ class DashTestScreen(host: MainActivity) : Screen(host) {
             radiusDp = 22,
         )
 
-        val alertCard = ui.card(
-            LinearLayout(ui.ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                addView(ui.text("Alert Test", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
-                    LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-                addView(ui.text("Shown for about 10 s", 12f, Palette.MUTED))
-            },
-            ui.text("Shows the engine alerts on the dash's message screen, the way they come up on a ride.", 12f, Palette.MUTED),
-            ui.hstack(
-                8,
-                ui.button("Warmed Up", Ui.Btn.SECONDARY, 48) { testAlert(overheat = false) },
-                ui.button("Engine Hot", Ui.Btn.SECONDARY, 48) { testAlert(overheat = true) },
-                weighted = true,
-            ),
-            gapDp = 12,
-            radiusDp = 22,
-        )
-
         val protocolCard = ui.card(
             LinearLayout(ui.ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -311,12 +291,6 @@ class DashTestScreen(host: MainActivity) : Screen(host) {
             radiusDp = 22,
         )
 
-        val telemetryCard = ui.card(
-            ui.text("Latest Raw Telemetry ('7' Frame)", 14f, Palette.TEXT, Ui.Weight.MEDIUM),
-            rawFrame7Text,
-            gapDp = 8,
-            radiusDp = 22,
-        )
 
         swStartBtn = ui.button("▶ Start", Ui.Btn.PRIMARY, 46) { toggleStopwatch() }
         val swLapBtn = ui.button("Lap", Ui.Btn.SECONDARY, 46) { lapStopwatch() }
@@ -471,9 +445,7 @@ class DashTestScreen(host: MainActivity) : Screen(host) {
             allCard,
             stopwatchAnimCard,
             textCard,
-            alertCard,
             protocolCard,
-            telemetryCard,
             secretProberCard,
             ui.text(ICON_WARNING, 12f, Palette.WARN),
             ui.hstack(8, cycleButton, ui.button("Share Results", Ui.Btn.SECONDARY) { share() }, weighted = true),
@@ -483,7 +455,6 @@ class DashTestScreen(host: MainActivity) : Screen(host) {
     override fun onShow() {
         select(current, send = false)
         renderCodes()
-        rawFrame7Text.text = DashService.lastFrame7Hex ?: "No '7' frame received yet. Connect to your scooter first."
     }
 
     private fun sendWeather() {
@@ -541,11 +512,6 @@ class DashTestScreen(host: MainActivity) : Screen(host) {
             false -> { codeMarkText.text = "$what · Marked: Shows Nothing"; codeMarkText.setTextColor(Palette.DANGER) }
             null -> { codeMarkText.text = "$what · Not Marked Yet"; codeMarkText.setTextColor(Palette.MUTED) }
         }
-    }
-
-    private fun testAlert(overheat: Boolean) {
-        val sent = com.mayureshraval.accessnav.service.DashService.instance?.testThermalAlert(overheat) ?: false
-        if (!sent) host.toast("Connect the bike first: turn the ignition on with the app connected")
     }
 
     override fun onHide() {
@@ -630,9 +596,7 @@ class DashTestScreen(host: MainActivity) : Screen(host) {
         val bike = DashService.liveBike
         val spd = bike?.speedKmh ?: 0
         val fuel = bike?.fuelBars?.let { "$it BARS" } ?: "-- BARS"
-        val temp = bike?.engineTempC?.let { "${it}C" } ?: "--C"
-        val volts = prefs.scooterBatteryVolts.takeIf { it > 0f }?.let { String.format(java.util.Locale.US, "%.1fV", it) } ?: ""
-        return listOf("ACCESS $spd KMH", fuel, temp, volts).filter { it.isNotEmpty() }.joinToString(" * ")
+        return listOf("ACCESS $spd KMH", fuel).filter { it.isNotEmpty() }.joinToString(" * ")
     }
 
     private fun updateAnimPreview() {

@@ -52,12 +52,11 @@ internal object ExpandedRideMap {
         val observationLegend = roadMapLegend(ui)
         val details = ui.caption("")
         fun syncMode() {
-            canvas.setPaths(recorded, mode, prefs.engineWarmC, prefs.engineHotC)
+            canvas.setPaths(recorded, mode)
             satellite?.evaluateJavascript("if (window.setRideMode) setRideMode($mode);", null)
             observationLegend.visibility = if (mode == Prefs.ROUTE_ROADSENSE && observations.isNotEmpty()) View.VISIBLE else View.GONE
             details.text = when (mode) {
                 Prefs.ROUTE_SPEED -> "Blue to red · slower to faster"
-                Prefs.ROUTE_ENGINE -> if (canvas.hasEngine()) "Blue to red · cooler to hotter" else "No engine temperature samples recorded"
                 Prefs.ROUTE_ROADSENSE -> if (observations.isEmpty()) "No GPS-tagged RoadSense observations"
                     else "Tap a coloured section for details. Grey shows unclassified road."
                 else -> "Recorded GPS path"
@@ -104,8 +103,8 @@ internal object ExpandedRideMap {
             ui.hstack(8, ui.text(title, 17f, Palette.TEXT, Ui.Weight.BOLD), ui.button("Close", Ui.Btn.SECONDARY, 42) {
                 dialog.dismiss()
             }, weighted = true),
-            sourcePicker, ui.segmented(RouteView.COLOUR_MODES, mode, padDp = 3, fill = true) {
-                mode = it
+            sourcePicker, ui.segmented(RouteView.COLOUR_MODES, RouteView.modeIndex(mode), padDp = 3, fill = true) {
+                mode = RouteView.MODE_VALUES[it]
                 syncMode()
             }, details, observationLegend, satelliteMessage,
         ).apply { setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8)) }
@@ -161,8 +160,7 @@ internal object ExpandedRideMap {
                 val event = observation?.event
                 samples.put(JSONArray().put(p.lat).put(p.lng).put(p.at).put(p.speedKmh)
                     .put((p.speedKmh.toLong() * 9 / top).toInt().coerceIn(0, 9))
-                    .put(color(RouteView.engineColor(p.engineC, prefs.engineWarmC, prefs.engineHotC)))
-                    .put(p.engineC ?: JSONObjectNull)
+                    .put(JSONObjectNull).put(JSONObjectNull)
                     .put(event?.let { color(roadConditionColor(it.condition, it.peak)) } ?: "#aab8ca")
                     .put(observation?.label ?: JSONObjectNull).put(event?.at ?: JSONObjectNull))
             }

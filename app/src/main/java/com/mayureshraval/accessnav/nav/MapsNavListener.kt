@@ -51,7 +51,6 @@ class MapsNavListener : NotificationListenerService() {
     private val main = Handler(Looper.getMainLooper())
     private val alerts = AlertTracker(
         defaultSmsPackage = { try { Telephony.Sms.getDefaultSmsPackage(this) } catch (_: Exception) { null } },
-        skipBusinessSms = { prefs.skipBusinessSms },
         missedSavedOnly = { prefs.missedSavedOnly },
         messagesSavedOnly = { prefs.messagesSavedOnly },
         phoneState = { phoneState() },
@@ -123,10 +122,10 @@ class MapsNavListener : NotificationListenerService() {
             AppLog.d(
                 "Calls",
                 "WhatsApp call notification: type ${n.callType}, group call $group, " +
-                    "ongoing ${n.ongoing}, summary ${n.groupSummary}, \"${n.text}\"",
+                    "ongoing " + n.ongoing + ", summary " + n.groupSummary,
             )
         } else if (AlertTracker.isWhatsApp(n.pkg) && n.category == AlertTracker.CATEGORY_MISSED_CALL) {
-            AppLog.d("Calls", "WhatsApp missed-call notification: summary ${n.groupSummary}, \"${n.title}\", \"${n.text}\"")
+            AppLog.d("Calls", "WhatsApp missed-call notification received")
         }
         if (declineIfUnknown(sbn, n)) return
         autoReply.onNotification(sbn, DashService.linkState == ClusterLink.State.READY)
@@ -142,7 +141,8 @@ class MapsNavListener : NotificationListenerService() {
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
-        if (isMapsGuidance(sbn)) {
+        if (activeGuidanceKey == sbn.key) {
+            activeGuidanceKey = null
             AppLog.d("Maps", "Guidance notification removed")
             val arrived = RouteWatch.wasArriving(this)
             RouteWatch.onRemoved(this)
@@ -412,7 +412,7 @@ class MapsNavListener : NotificationListenerService() {
                 is Alert.Message, Alert.ClearMessages -> prefs.messageAlerts
             }
             if (!wanted) continue
-            AppLog.d("Alert", a.toString())
+            AppLog.d("Alert", a.javaClass.simpleName)
             DashService.sendAlert(a, prefs.parkedFor(a))
         }
     }
@@ -420,7 +420,12 @@ class MapsNavListener : NotificationListenerService() {
     private fun isMapsGuidance(sbn: StatusBarNotification): Boolean =
         sbn.packageName == MapsIconTemplates.MAPS_PKG &&
             (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY) == 0 &&
-            (sbn.notification.category == Notification.CATEGORY_NAVIGATION || sbn.isOngoing)
+            (sbn.notification.category == Notification.CATEGORY_NAVIGATION || sbn.isOngoing ||
+                sbn.notification.channelId?.contains("navigation", ignoreCase = true) == true ||
+                sbn.notification.actions.orEmpty().any { action ->
+                    action.title?.toString()?.let { it.equals("Exit navigation", true) ||
+                        it.equals("Stop navigation", true) } == true
+                })
 
     private fun handle(sbn: StatusBarNotification) {
         val e = sbn.notification.extras
@@ -434,7 +439,6 @@ class MapsNavListener : NotificationListenerService() {
         val lht = prefs.leftHandTraffic
 
         val parsed = NavText.parse(title, text, sub, critical, LocalTime.now(), lht, extraLines)
-        logExtrasIfNew(e)
 
         // The text wins when it has a distance; otherwise use the progress bar.
         val (barToTurn, barRemaining) = NavText.fromProgress(
@@ -451,6 +455,7 @@ class MapsNavListener : NotificationListenerService() {
         ) {
             return
         }
+        activeGuidanceKey = sbn.key
         val voiceState = inspectMapsActions(sbn.notification)
         RouteWatch.onPosted(this, title)
 
@@ -494,7 +499,7 @@ class MapsNavListener : NotificationListenerService() {
         if (icon != null) lastIcon = icon
 
         // Maps reposts every second or so: log only what changed.
-        val logLine = "title=\"$title\" text=\"$text\" sub=\"$sub\" -> ${icon?.label} [$source]"
+        val logLine = "Guidance arrow " + icon?.label + " [" + source + "]"
         if (logLine != lastLogLine) {
             AppLog.d("Maps", logLine)
             lastLogLine = logLine
@@ -587,8 +592,7 @@ class MapsNavListener : NotificationListenerService() {
         return null
     }
 
-    private var lastExtrasKeys: Set<String> = emptySet()
-    private var pointsLogged = false
+    private var activeGuidanceKey: String? = null
 
     /**
      * Positions of the ProgressStyle points (one per maneuver). Stored by
@@ -604,38 +608,10 @@ class MapsNavListener : NotificationListenerService() {
             is Array<*> -> raw.filterIsInstance<android.os.Bundle>()
             else -> emptyList()
         }
-        if (!pointsLogged && bundles.isNotEmpty()) {
-            pointsLogged = true
-            val first = bundles.first()
-            AppLog.d("Maps", "progress points: ${bundles.size}, first: " +
-                first.keySet().joinToString(", ") { k -> "$k=${first.get(k)}" })
-        }
         bundles.mapNotNull { b -> b.get("position") as? Int }
     } catch (ex: Exception) {
         AppLog.d("Maps", "Could not read progress points: $ex")
         emptyList()
-    }
-
-    /**
-     * Logs every text field of the Maps notification whenever a key appears
-     * that was not there before. Maps keeps moving the remaining distance
-     * around, so this shows where it went.
-     */
-    @Suppress("DEPRECATION") // Bundle.get: we want every value, whatever its type.
-    private fun logExtrasIfNew(e: android.os.Bundle) {
-        val keys = e.keySet().toSet()
-        if (keys == lastExtrasKeys) return
-        lastExtrasKeys = keys
-        val dump = keys.sorted().joinToString("; ") { k ->
-            when (val v = e.get(k)) {
-                is CharSequence, is Number, is Boolean -> "$k=$v"
-                is List<*> -> "$k=[${v.size} x ${v.firstOrNull()?.javaClass?.simpleName}]"
-                is Array<*> -> "$k=[${v.size} x ${v.firstOrNull()?.javaClass?.simpleName}]"
-                null -> "$k=null"
-                else -> "$k=<${v.javaClass.simpleName}>"
-            }
-        }
-        AppLog.d("Maps", "extras: $dump")
     }
 
     private fun largeIconSignature(sbn: StatusBarNotification): IconSignature? {

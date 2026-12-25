@@ -76,14 +76,6 @@ class RideScreen(host: MainActivity) : Screen(host) {
     private val monthListener: () -> Unit = { reloadMonth() }
     private val parkedListener: () -> Unit = { refresh() }
 
-    private val engineHotTitle = ui.text("", 14f, Palette.DANGER, Ui.Weight.BOLD)
-    private val engineHotCard = ui.card(
-        engineHotTitle,
-        ui.text("At or above your Engine Heat Warning. Let it cool if you can.", 12f, Palette.TEXT_SOFT),
-        gapDp = 2,
-        padDp = 14,
-    ).apply { background = ui.rounded(Palette.DANGER_BG, 20, Palette.DANGER_BORDER) }
-
     private val lowRangeTitle = ui.text("", 14f, Palette.WARN, Ui.Weight.BOLD)
     private val lowRangeCard = ui.card(
         lowRangeTitle,
@@ -230,7 +222,7 @@ class RideScreen(host: MainActivity) : Screen(host) {
             addView(scooterImg, LinearLayout.LayoutParams(ui.dp(132), ui.dp(84)))
         }
 
-        view = host.page(header, bondedCard, engineHotCard, lowRangeCard, panel.view, panel.chips, roadSense.view, scooterHeroCard, linkButton, musicStrip.view, rideCard, monthCard.view)
+        view = host.page(header, bondedCard, lowRangeCard, panel.view, panel.chips, roadSense.view, scooterHeroCard, linkButton, musicStrip.view, rideCard, monthCard.view)
         // The month card only fills spare room: re-checked whenever the page is laid out.
         view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitMonthCard() }
     }
@@ -296,20 +288,7 @@ class RideScreen(host: MainActivity) : Screen(host) {
         val data = live ?: prefs.lastBike
         val range = data?.takeIf { it.fuelBars != null }?.let { FuelStore.range(host, it.odoKm, it.fuelBars) }
         scooterSubText.text = if (live != null) "Live telemetry · Matte Black ABS" else "Matte Black ABS · Ride Connect"
-        // Only from a live reading: an old one from a parked bike is no reason to warn.
-        val engine = live?.engineTempC
-        val hot = engine != null && if (prefs.engineBarMode) {
-            EngineState.chBars(engine) >= 5
-        } else {
-            EngineState.of(engine, prefs.engineWarmC, prefs.engineHotC) == EngineState.HOT
-        }
-        engineHotCard.visibility = if (hot) View.VISIBLE else View.GONE
         bondedCard.visibility = if (DashService.isBikeBonded(host)) View.VISIBLE else View.GONE
-        engineHotTitle.text = if (prefs.engineBarMode && engine != null) {
-            "Engine Hot · ${EngineState.chBars(engine)}/6 C–H"
-        } else {
-            "Engine Hot · ${engine ?: 0} °C"
-        }
         val low = prefs.lowRangeKm
         lowRangeCard.visibility = if (live != null && range != null && low > 0 && range.km < low) View.VISIBLE else View.GONE
         lowRangeTitle.text = "Low Range · ≈ ${range?.km ?: 0} km"

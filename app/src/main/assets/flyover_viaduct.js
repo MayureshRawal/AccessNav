@@ -768,17 +768,17 @@
       if (!cum || !path || path.length < 2) return null;
       if (distM <= 0) return path[0];
       if (distM >= cum[cum.length - 1]) return path[path.length - 1];
-      for (let i = 0; i < cum.length - 1; i++) {
-        if (distM >= cum[i] && distM <= cum[i + 1]) {
-          const span = cum[i + 1] - cum[i] || 1;
-          const t = (distM - cum[i]) / span;
-          return {
-            lat: path[i].lat + (path[i + 1].lat - path[i].lat) * t,
-            lng: path[i].lng + (path[i + 1].lng - path[i].lng) * t,
-          };
-        }
+      let lo = 0, hi = cum.length - 1;
+      while (hi - lo > 1) {
+        const mid = (lo + hi) >> 1;
+        if (cum[mid] <= distM) lo = mid;
+        else hi = mid;
       }
-      return path[path.length - 1];
+      const t = (distM - cum[lo]) / (cum[hi] - cum[lo] || 1);
+      return {
+        lat: path[lo].lat + (path[hi].lat - path[lo].lat) * t,
+        lng: path[lo].lng + (path[hi].lng - path[lo].lng) * t,
+      };
     }
 
     // Check whether a pillar at distAlongM would stand inside a real crossing road beneath.
@@ -921,7 +921,7 @@
       c.restore();
     }
 
-    function projectCarOnRoad(road, distance, direction, projection, offset, leftHandTraffic) {
+    function projectCarOnRoad(road, distance, direction, projection, offset, leftHandTraffic, elevation) {
       // Use the occupied segment for both position and heading. A look-ahead
       // into the next segment points across a corner instead of down the road.
       let start = 0, end = road.path.length - 1;
@@ -932,10 +932,12 @@
       }
       const length = road.cum[end] - road.cum[start];
       if (length <= 0) return null;
-      if (!road.laneEdges) road.laneEdges = deckGroundEdges(road.path, 3);
+      if (offset && !road.laneEdges) road.laneEdges = deckGroundEdges(road.path, 3);
       const side = (direction > 0) === leftHandTraffic ? 1 : 0;
       const lanePoint = i => {
-        const center = road.path[i], edge = road.laneEdges[i][side];
+        const center = road.path[i];
+        if (!offset) return center;
+        const edge = road.laneEdges[i][side];
         return {
           lat: center.lat + (edge.lat - center.lat) * offset / 3,
           lng: center.lng + (edge.lng - center.lng) * offset / 3,
@@ -943,9 +945,11 @@
       };
       const a = lanePoint(start), b = lanePoint(end);
       const t = (distance - road.cum[start]) / length;
-      const project = fraction => projection.fromLatLngToContainerPixel(new google.maps.LatLng(
-        a.lat + (b.lat - a.lat) * fraction, a.lng + (b.lng - a.lng) * fraction,
-      ));
+      const project = fraction => {
+        const point = { lat: a.lat + (b.lat - a.lat) * fraction, lng: a.lng + (b.lng - a.lng) * fraction };
+        const screen = projection.fromLatLngToContainerPixel(new google.maps.LatLng(point.lat, point.lng));
+        return screen && elevation ? { x: screen.x, y: screen.y - elevation(start, point) } : screen;
+      };
       const p = project(t);
       const before = project(Math.max(0, t - 3 / length));
       const after = project(Math.min(1, t + 3 / length));
@@ -954,6 +958,69 @@
       const dy = (after.y - before.y) * direction;
       if (Math.hypot(dx, dy) < 0.01) return null;
       return { x: p.x, y: p.y, angle: Math.atan2(dy, dx) };
+    }
+
+    let routeVehicleScene;
+    function drawRouteVehicles(c, projection, byWay, state, vw, vh, zoom, tilt, dtSec) {
+      if (!state?.routeVehicles || state.vehiclesOn === false || state.dotted || !(state.route?.length >= 2)) return false;
+      const path = state.route;
+      if (!routeVehicleScene || routeVehicleScene.path !== path || routeVehicleScene.spans !== state.spans ||
+          routeVehicleScene.levels !== state.levels) {
+        const cum = computeCumDist(path);
+        const codes = new Int8Array(path.length - 1);
+        for (const sp of state.spans || []) codes.fill(sp.c === 2 ? 2 : sp.c === 1 ? 1 : 0, sp.s, sp.e);
+        for (const sp of state.levels || []) {
+          if (sp.k === 'tunnel') codes.fill(-1, sp.s, sp.e + 1);
+        }
+        const sections = [];
+        for (let i = 0; i < codes.length;) {
+          const first = i++;
+          while (i < codes.length && codes[i] === codes[first]) i++;
+          if (codes[first] < 0) continue;
+          const start = cum[first], end = cum[i];
+          const windows = Math.ceil((end - start) / 140);
+          for (let w = 0; w < windows; w++) {
+            const a = start + (end - start) * w / windows;
+            const b = start + (end - start) * (w + 1) / windows;
+            if (b - a >= 12) sections.push({ start: a, end: b, code: codes[first] });
+          }
+        }
+        routeVehicleScene = { path, cum, spans: state.spans, levels: state.levels, sections,
+          phases: routeVehicleScene?.phases || [0, 0, 0] };
+      }
+      const scene = routeVehicleScene;
+      const best = new Array(3);
+      const remainingFrom = scene.cum[Math.max(0, state.progressSegIdx || 0)] || 0;
+      for (const section of scene.sections) {
+        if (section.end <= remainingFrom) continue;
+        const mid = interpolateLatLngAtDist(scene, (section.start + section.end) / 2);
+        const screen = projection.fromLatLngToContainerPixel(new google.maps.LatLng(mid.lat, mid.lng));
+        if (!screen || !Number.isFinite(screen.x) || !Number.isFinite(screen.y) ||
+            screen.x < -70 || screen.x > vw + 70 || screen.y < -70 || screen.y > vh + 70) continue;
+        const score = Math.hypot(screen.x - vw / 2, screen.y - vh / 2);
+        if (score < (best[section.code]?.score ?? Infinity)) best[section.code] = { ...section, score };
+      }
+      for (const section of best) {
+        if (!section) continue;
+        const { start, end, code } = section;
+        const length = end - start;
+        const count = Math.max(1, Math.min([3, 5, 7][code], Math.floor(length / 8)));
+        const cycle = length + 10;
+        scene.phases[code] += TRAFFIC_FLOWS[code].speed * dtSec;
+        for (let i = 0; i < count; i++) {
+          const offset = (scene.phases[code] + (i + 0.5) * cycle / count) % cycle;
+          if (offset >= length || start + offset < remainingFrom) continue;
+          const lift = (index, point) => byWay.size ? liftForPoint(byWay, state, index, point,
+            compassBearingDeg(path[index], path[index + 1]), zoom, tilt) : 0;
+          const p = projectCarOnRoad(scene, start + offset, 1, projection, 0, true, lift);
+          if (!p || p.x < -20 || p.x > vw + 20 || p.y < -20 || p.y > vh + 20) continue;
+          c.save();
+          c.globalAlpha *= Math.min(1, offset / 6, (length - offset) / 6);
+          drawMiniCar3D(c, p.x, p.y, p.angle, CAR_COLORS[i % CAR_COLORS.length], 0.85, false);
+          c.restore();
+        }
+      }
+      return best.some(Boolean);
     }
 
     function updateAndDrawCarsBeneath(c, projection, vw, vh, zoom, dtSec, state) {
@@ -1271,7 +1338,7 @@
           return;
         }
         const nextStyle = done ? { core: '#64748B', casing: '#1E293B', done: true }
-          : (getTrafficColorForSeg(index, state.spans) || { core: state.activeColor, casing: state.casingColor });
+          : (getTrafficColorForSeg(index, state.spans) || { core: state.baseTraffic && state.routeTrafficKnown ? '#4ADE80' : state.activeColor, casing: state.casingColor });
         const heading = compassBearingDeg(a, b);
         const mapped = (state.levels || []).some(span => span.k === 'bridge' && index >= span.s &&
           index <= span.e && byWay.has(span.w[index - span.s]));
@@ -1624,7 +1691,7 @@
         zoomAvailable = available;
         if (zoomListener) zoomListener(available);
       }
-      if (!enabled || !available || !bridges.length) {
+      if (!enabled || !available) {
         activeCarPools.clear();
         lastCarSelectionMs = -Infinity;
         lastCarTickMs = 0;
@@ -1710,7 +1777,8 @@
       const showRoute = rendered > 0 && routeState?.route?.length >= 2;
       if (showRoute) drawForegroundRoute(ctx, projection, byWay, zoom, tiltDeg, routeState, cull);
       setForegroundRoute(showRoute);
-      if (rendered > 0) {
+      const routeTrafficVisible = drawRouteVehicles(ctx, projection, byWay, routeState, vw, vh, zoom, tiltDeg, dtSec);
+      if (rendered > 0 || routeTrafficVisible) {
         drawForegroundRider(ctx, byWay, projection, zoom, tiltDeg, rider, routeState);
         drawForegroundPins(projection, vw, vh);
       } else {
@@ -1725,7 +1793,7 @@
       }
 
       // Only keep the animation running while visible flyovers have traffic.
-      if (enabled && activeCarPools.size > 0) {
+      if (enabled && (activeCarPools.size > 0 || routeTrafficVisible)) {
         scheduleRender();
       }
     }

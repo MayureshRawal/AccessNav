@@ -42,13 +42,12 @@ object ShareImage {
     /** White on dark and transparent backgrounds, black on the light one. */
     const val LINE_WHITE = 2
 
-    /** The stat switches, in the order they appear on the image. Max Engine Temp starts off. */
+    /** The stat switches, in the order they appear on the image. */
     val STATS = listOf(
         Stat("distance", "Distance", true),
         Stat("time", "Time", true),
         Stat("avg", "Avg Speed", true),
         Stat("top", "Top Speed", true),
-        Stat("engine", "Max Engine Temp", false),
     )
 
     data class Stat(val key: String, val label: String, val default: Boolean)
@@ -67,7 +66,6 @@ object ShareImage {
         "time" -> TripFormat.shortDuration(t.ridingSeconds)
         "avg" -> t.averageKmh?.let { "${it.toInt()} km/h" }
         "top" -> "${t.topSpeedKmh} km/h"
-        "engine" -> t.maxEngineC?.let { "$it °C" }
         else -> null
     }
 

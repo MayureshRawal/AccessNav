@@ -19,7 +19,7 @@ import com.mayureshraval.accessnav.util.Prefs
 
 /**
  * A ride's route on a plain dark background, Strava style: coloured by
- * speed, by engine temperature, or in the accent colour. [zoomable] lets
+ * speed, by RoadSense, or in the accent colour. [zoomable] lets
  * the full-screen view pinch, pan and double-tap to reset.
  */
 class RouteView(ctx: Context, private val thumbnail: Boolean = false, private val zoomable: Boolean = false) : View(ctx) {
@@ -28,8 +28,6 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
     private var points: List<RoutePoint> = emptyList()
     private var xy: List<Pair<Double, Double>> = emptyList()
     private var mode = Prefs.ROUTE_SPEED
-    private var warmC = 0
-    private var hotC = 0
     private var stationary = false
     private var segmentStarts = emptySet<Int>()
 
@@ -112,23 +110,21 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
         }
     })
 
-    fun set(points: List<RoutePoint>, mode: Int, warmC: Int, hotC: Int, stationaryHint: Boolean = false) {
+    fun set(points: List<RoutePoint>, mode: Int, stationaryHint: Boolean = false) {
         this.points = points
         roadSegments = null
         segmentStarts = emptySet()
         this.stationary = stationaryHint
         this.xy = Route.project(points)
         this.mode = mode
-        this.warmC = warmC
-        this.hotC = hotC
         contentDescription = if (points.size < 2 || stationaryHint) "No route recorded" else "Route of this ride"
         invalidate()
     }
 
     /** Draws each ride separately so a missing route or a stop never becomes a connecting line. */
-    fun setPaths(paths: List<List<RoutePoint>>, mode: Int = Prefs.ROUTE_PLAIN, warmC: Int = 0, hotC: Int = 0) {
+    fun setPaths(paths: List<List<RoutePoint>>, mode: Int = Prefs.ROUTE_PLAIN) {
         val recorded = paths.filter { it.size >= 2 }
-        set(recorded.flatten(), mode, warmC, hotC)
+        set(recorded.flatten(), mode)
         var start = 0
         segmentStarts = recorded.map { segment ->
             start.also { start += segment.size }
@@ -149,7 +145,6 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
 
     override fun performClick(): Boolean = super.performClick()
 
-    fun hasEngine(): Boolean = points.any { it.engineC != null }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -217,7 +212,7 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
             canvas.drawPath(path, shadow)
         }
         line.strokeWidth = w
-        if (thumbnail || mode == Prefs.ROUTE_PLAIN || (mode == Prefs.ROUTE_ENGINE && !hasEngine())) {
+        if (thumbnail || mode == Prefs.ROUTE_PLAIN) {
             line.color = Palette.ACCENT
             canvas.drawPath(path, line)
         } else if (mode == Prefs.ROUTE_ROADSENSE) {
@@ -235,8 +230,7 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
             for (i in 1 until xy.size) {
                 if (i in segmentStarts) continue
                 val p = points[i]
-                line.color = if (mode == Prefs.ROUTE_SPEED) speedColor(p.speedKmh, top)
-                    else engineColor(p.engineC, warmC, hotC)
+                line.color = speedColor(p.speedKmh, top)
                 canvas.drawLine(pts[2 * i - 2], pts[2 * i - 1], pts[2 * i], pts[2 * i + 1], line)
             }
         }
@@ -288,17 +282,11 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
     }
 
     companion object {
-        internal val COLOUR_MODES = listOf("Speed", "Engine temp", "Plain", "RoadSense")
+        internal val COLOUR_MODES = listOf("Speed", "Plain", "RoadSense")
+        internal val MODE_VALUES = listOf(Prefs.ROUTE_SPEED, Prefs.ROUTE_PLAIN, Prefs.ROUTE_ROADSENSE)
+        internal fun modeIndex(value: Int) = MODE_VALUES.indexOf(value).coerceAtLeast(0)
         /** Slow to fast: blue, green, amber, red. Also used for the legend. */
         val SPEED_COLORS = intArrayOf(Color.rgb(63, 182, 255), Color.rgb(95, 211, 141), Color.rgb(245, 184, 74), Color.rgb(255, 107, 107))
-
-        internal fun engineColor(c: Int?, warmC: Int, hotC: Int): Int = when {
-            c == null -> Palette.MUTED
-            hotC > 0 && c >= hotC -> SPEED_COLORS[3]
-            warmC > 0 && c < warmC -> SPEED_COLORS[0]
-            hotC > 0 && c >= hotC - 8 -> SPEED_COLORS[2]
-            else -> SPEED_COLORS[1]
-        }
 
         fun speedColor(kmh: Int, top: Int): Int {
             val f = (kmh.toFloat() / top).coerceIn(0f, 1f) * (SPEED_COLORS.size - 1)

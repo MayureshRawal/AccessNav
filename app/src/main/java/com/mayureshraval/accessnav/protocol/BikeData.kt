@@ -49,7 +49,7 @@ data class BikeData(
          *   [24]     fuel bars as '0'..'5'
          *   [25]     engine temperature byte; 0xFF = no reading
          */
-        fun parse(frame: ByteArray): BikeData? {
+        fun parse(frame: ByteArray, readTemperature: Boolean = true): BikeData? {
             if (frame.size != 30 || frame[0] != SuzukiFrames.START || frame[1] != '7'.code.toByte() ||
                 frame[29] != SuzukiFrames.END
             ) return null
@@ -63,7 +63,7 @@ data class BikeData(
             val tripB = digits(frame, 17, 6) ?: return null
             val f = frame[24].toInt() and 0xFF
             val bars = if (f in '0'.code..('0'.code + MAX_FUEL_BARS)) f - '0'.code else null
-            val engine = thermalPayload(frame).temperatureC
+            val engine = if (readTemperature) thermalPayload(frame).temperatureC else null
             return BikeData(speed, odo, tripA / 10.0, tripB / 10.0, bars, null, engine)
         }
 

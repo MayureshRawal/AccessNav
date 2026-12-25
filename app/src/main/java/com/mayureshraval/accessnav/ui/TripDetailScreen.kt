@@ -148,8 +148,8 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
             radiusDp = 16,
         )
         val mapFrame = ExpandedRideMap.preview(ui, routeMap, ::showFullMap)
-        modePicker = ui.segmented(RouteView.COLOUR_MODES, prefs.routeColours, padDp = 3, fill = true) {
-            prefs.routeColours = it
+        modePicker = ui.segmented(RouteView.COLOUR_MODES, RouteView.modeIndex(prefs.routeColours), padDp = 3, fill = true) {
+            prefs.routeColours = RouteView.MODE_VALUES[it]
             showRoute()
         }
         val shareImage = ui.button("Share Image", Ui.Btn.SECONDARY, 44) { trip()?.let { ShareSheet(host, it, route).show() } }
@@ -247,7 +247,7 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
         stopsCard.visibility = if (t.stops > 0 || t.warmUp) View.VISIBLE else View.GONE
         stopsDetail.text = listOfNotNull(
             TripFormat.stops(t),
-            if (t.warmUp) "Engine Warm Up ${TripFormat.shortDuration(t.warmUpSeconds)}" else null,
+            if (t.warmUp) "Before moving ${TripFormat.shortDuration(t.warmUpSeconds)}" else null,
             t.stopList.mapIndexed { i, s -> TripFormat.stopName(s, i) }.takeIf { it.isNotEmpty() }?.joinToString(", "),
         ).joinToString(" · ")
         val next = com.mayureshraval.accessnav.trips.TripMerge.next(t, TripStore.all(host))
@@ -297,12 +297,6 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
                 grid.addView(ui.text(String.format(java.util.Locale.US,
                     "Peak impact %.1f m/s²%s", peak, rate), 13f, Palette.MUTED))
             }
-        }
-        val maxC = t.maxEngineC
-        val avgC = t.avgEngineC
-        if (maxC != null && avgC != null) {
-            grid.addView(ui.hstack(8, cell("Max Engine Temp", "$maxC °C", engineColor(maxC)),
-                cell("Average Engine Temp", "$avgC °C", engineColor(avgC)), weighted = true))
         }
         odo.text = "${TripFormat.odo(t.startOdo)} → ${TripFormat.odo(t.endOdo)}"
 
@@ -357,17 +351,16 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
         val t = trip()
         val mode = prefs.routeColours
         val stationary = t != null && Route.isStationary(route, t.distanceKm, t.topSpeedKmh, t.movingSeconds)
-        if (!stationary && savedPaths.isNotEmpty()) routeMap.setPaths(savedPaths, mode, prefs.engineWarmC, prefs.engineHotC)
-        else routeMap.set(route, mode, prefs.engineWarmC, prefs.engineHotC, stationaryHint = stationary)
+        if (!stationary && savedPaths.isNotEmpty()) routeMap.setPaths(savedPaths, mode)
+        else routeMap.set(route, mode, stationaryHint = stationary)
         routeMap.roadObservations = analyzedRoad
         val roadMode = mode == Prefs.ROUTE_ROADSENSE
         val hasRoadData = routeMap.roadObservations.isNotEmpty() && !stationary
         roadLegend.visibility = if (roadMode && hasRoadData) View.VISIBLE else View.GONE
         roadStatus.visibility = if (roadMode && !hasRoadData) View.VISIBLE else View.GONE
-        val engine = mode == Prefs.ROUTE_ENGINE && routeMap.hasEngine()
-        legend.visibility = if (!stationary && (mode == Prefs.ROUTE_SPEED || engine)) View.VISIBLE else View.GONE
-        legendLow.text = if (engine) "Cold" else "Slow"
-        legendHigh.text = if (engine) "Hot" else "Fast"
+        legend.visibility = if (!stationary && mode == Prefs.ROUTE_SPEED) View.VISIBLE else View.GONE
+        legendLow.text = "Slow"
+        legendHigh.text = "Fast"
     }
 
     private fun showFullMap(satellite: Boolean) {
@@ -411,14 +404,6 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
     }
 
     private fun cap(s: String) = ui.caption(s)
-
-    /** Coloured by the rider's engine limits, if set. */
-    private fun engineColor(c: Int): Int = when (EngineState.of(c, prefs.engineWarmC, prefs.engineHotC)) {
-        EngineState.HOT -> Palette.DANGER
-        EngineState.NORMAL -> Palette.OK
-        EngineState.WARMING_UP -> EngineHeatView.COLD
-        null -> Palette.TEXT
-    }
 
     private fun cell(label: String, value: String, color: Int = Palette.TEXT): View =
         ui.vstack(4, cap(label).apply { gravity = Gravity.CENTER }, number(19f).apply { text = value; setTextColor(color) }).apply {

@@ -150,8 +150,7 @@ class StopsScreen(host: MainActivity, val tripId: Long) : Screen(host) {
     private fun addWarmUp(t: Trip, is24: Boolean) {
         val moved = t.movedAt ?: return
         val time = TripFormat.time(t.start, is24) + " – " + TripFormat.time(moved, is24)
-        val temps = if (t.warmFromC != null && t.warmToC != null) " · ${t.warmFromC} → ${t.warmToC} °C" else ""
-        val pill = ui.text(TripFormat.shortDuration(t.warmUpSeconds) + temps, 11f, Palette.ACCENT_SOFT, Ui.Weight.MEDIUM).apply {
+        val pill = ui.text(TripFormat.shortDuration(t.warmUpSeconds), 11f, Palette.ACCENT_SOFT, Ui.Weight.MEDIUM).apply {
             background = ui.rounded(Palette.INSET, 8)
             setPadding(ui.dp(8), ui.dp(2), ui.dp(8), ui.dp(2))
         }
@@ -159,7 +158,7 @@ class StopsScreen(host: MainActivity, val tripId: Long) : Screen(host) {
             4,
             LinearLayout(ui.ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
-                addView(ui.text("Engine Warm Up", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
+                addView(ui.text("Before moving", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
                     LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 addView(ui.text(time, 13f, Palette.TEXT_SOFT))
             },
