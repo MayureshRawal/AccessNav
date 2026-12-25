@@ -193,13 +193,19 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var practiceRide: PracticeRide? = null
     private var timelinePlaying = false
     private var timelineSpeedFactor = 2.0
+    private var timelineNorthUp = false
+    private var timelineVoiceOn = true
+    private var timelineLastHeading = 0f
     private var timelineCumDist: DoubleArray = DoubleArray(0)
     private var timelinePoints: List<com.mayureshraval.accessnav.trips.RoutePoint> = emptyList()
     private var timelineEvents: List<ReplayEvent> = emptyList()
     private var timelineLastSpokenMs = Long.MIN_VALUE
+    private val timelineSeenAnomalies = HashSet<String>()
     private var pendingTimelineReplay: Triple<String, List<com.mayureshraval.accessnav.trips.RoutePoint>, List<ReplayEvent>>? = null
     private var timelineSpeedLabel: TextView? = null
     private var timelinePlayBtn: android.widget.Button? = null
+    private var timelineCompassBtn: android.widget.Button? = null
+    private var timelineVoiceBtn: android.widget.Button? = null
     private val timelineTicker = object : Runnable {
         override fun run() {
             if (!timelinePlaying || practiceRide == null) return
@@ -1027,18 +1033,48 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             toggleTimelinePlay()
         }
         timelinePlayBtn = playPauseBtn
+        val compassToggleBtn = ui.button(if (timelineNorthUp) "🧭 North" else "🧭 Heading", Ui.Btn.SECONDARY, 38) {
+            timelineNorthUp = !timelineNorthUp
+            northUpLocked = timelineNorthUp
+            timelineCompassBtn?.text = if (timelineNorthUp) "🧭 North" else "🧭 Heading"
+            focusReplayCamera()
+        }
+        timelineCompassBtn = compassToggleBtn
+        val voiceToggleBtn = ui.button(if (timelineVoiceOn) "🔊 Voice" else "🔇 Muted", Ui.Btn.SECONDARY, 38) {
+            timelineVoiceOn = !timelineVoiceOn
+            timelineVoiceBtn?.text = if (timelineVoiceOn) "🔊 Voice" else "🔇 Muted"
+            practiceRide?.voice?.mode = if (timelineVoiceOn) {
+                if (prefs.voiceMode == Prefs.VOICE_MUTE) Prefs.VOICE_ALL else prefs.voiceMode
+            } else {
+                Prefs.VOICE_MUTE
+            }
+            if (!timelineVoiceOn) practiceRide?.voice?.pauseAudio()
+        }
+        timelineVoiceBtn = voiceToggleBtn
+        val recenterReplayBtn = ui.button("⌖ Re-centre", Ui.Btn.SECONDARY, 38) {
+            followScooter = true
+            focusReplayCamera()
+        }
         practiceControls = ui.vstack(4,
             practiceDistance,
             speedLbl,
             speedSeek,
+            ui.hstack(6,
+                compassToggleBtn,
+                voiceToggleBtn,
+                recenterReplayBtn,
+                weighted = true,
+            ),
             ui.hstack(6,
                 playPauseBtn,
                 ui.button("Reset", Ui.Btn.SECONDARY, 40) {
                     timelinePlaying = false
                     uiHandler.removeCallbacks(timelineTicker)
                     timelinePlayBtn?.text = "Play"
+                    timelineSeenAnomalies.clear()
                     timelineLastSpokenMs = timelinePoints.firstOrNull()?.at?.minus(1L) ?: Long.MIN_VALUE
                     practiceRide?.let { movePractice(it.route.at(0.0), reset = true) }
+                    focusReplayCamera()
                 },
                 ui.button("Exit", Ui.Btn.SECONDARY, 40) { stopPractice(resumeNavigation = true) },
             ),
@@ -2794,7 +2830,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         timelinePoints = points
         timelineEvents = events
         timelineCumDist = cum
+        timelineSeenAnomalies.clear()
         timelineLastSpokenMs = points.first().at - 1L
+        timelineLastHeading = com.mayureshraval.accessnav.trips.RideReplay.bearingDeg(points[0], points[1])
+        northUpLocked = timelineNorthUp
+        timelineCompassBtn?.text = if (timelineNorthUp) "🧭 North" else "🧭 Heading"
+        timelineVoiceBtn?.text = if (timelineVoiceOn) "🔊 Voice" else "🔇 Muted"
 
         destPos = geoPts.last()
         destLabel = label
@@ -2858,10 +2899,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         // Match the actual recorded speed at this distance along the timeline (fallback 30 km/h).
         var speedMps = 8.33
+        var segIdx = 0
         if (timelineCumDist.size >= 2 && timelinePoints.size == timelineCumDist.size) {
-            var idx = 0
-            while (idx < timelineCumDist.lastIndex && timelineCumDist[idx + 1] < curM) idx++
-            val kmh = timelinePoints[idx].speedKmh
+            while (segIdx < timelineCumDist.lastIndex && timelineCumDist[segIdx + 1] < curM) segIdx++
+            val kmh = timelinePoints[segIdx].speedKmh
             if (kmh > 3) speedMps = kmh / 3.6
         }
         val stepM = (speedMps * 0.1 * timelineSpeedFactor).coerceAtLeast(0.5)
@@ -2869,15 +2910,18 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val prevPos = practice.position
         movePractice(practice.route.at(nextM))
 
-        // Also update currentPos/heading smoothly so the Google Maps camera follows turn-by-turn.
+        // Update currentPos & bearing smoothly so Google Maps auto-rotates to match the route bearing.
         val nextPt = practice.position.point
         currentPos = GeoPoint(nextPt.latitude, nextPt.longitude)
         if (nextM > prevPos.metres) {
             val prevRp = com.mayureshraval.accessnav.trips.RoutePoint(prevPos.point.latitude, prevPos.point.longitude, 0L, 0)
             val currRp = com.mayureshraval.accessnav.trips.RoutePoint(nextPt.latitude, nextPt.longitude, 0L, 0)
-            currentGpsBearing = com.mayureshraval.accessnav.trips.RideReplay.bearingDeg(prevRp, currRp)
+            val brg = com.mayureshraval.accessnav.trips.RideReplay.bearingDeg(prevRp, currRp)
+            currentGpsBearing = brg
+            timelineLastHeading = brg
         }
-        if (followScooter) centerOnScooter()
+        if (followScooter) focusReplayCamera()
+        checkReplayAnomalies(segIdx)
         practiceDistance.text = String.format(
             Locale.US,
             "%s · %s / %s (%.2f×)",
@@ -2890,6 +2934,49 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             timelinePlaying = false
             timelinePlayBtn?.text = "Play"
         }
+    }
+
+    private fun focusReplayCamera() {
+        val pos = currentPos ?: practiceRide?.position?.point?.let { GeoPoint(it.latitude, it.longitude) } ?: return
+        val heading = if (timelineNorthUp) 0f else timelineLastHeading
+        val tilt = if (!is3dTilt) 0 else 56
+        compassBtn.setHeading(heading, timelineNorthUp)
+        jsEval("focusMyLocation(${pos.latitude}, ${pos.longitude}, $heading, $tilt, 18.2, ${if (timelineNorthUp) "true" else "false"});")
+    }
+
+    private fun checkReplayAnomalies(segIdx: Int) {
+        if (timelinePoints.isEmpty()) return
+        val curr = timelinePoints[segIdx.coerceIn(0, timelinePoints.lastIndex)]
+        // 1. Detect GPS lost / large time gap between consecutive recorded fixes.
+        if (segIdx > 0) {
+            val prev = timelinePoints[segIdx - 1]
+            val gapSec = ((curr.at - prev.at) / 1000L)
+            val key = "gap:${prev.at}"
+            if (gapSec >= 15L && timelineSeenAnomalies.add(key)) {
+                host.toast("Confidence low · GPS lost / gap (${gapSec}s)")
+                return
+            }
+        }
+        // 2. Detect logged poor GPS accuracy or phone network down near this timestamp.
+        val nearby = timelineEvents.firstOrNull { ev ->
+            abs(ev.atMs - curr.at) <= 6_000L && (
+                ev.kind == ReplayEventKind.LOW_ACCURACY ||
+                    (ev.accuracyM != null && ev.accuracyM >= 25f) ||
+                    ev.detail.contains("offline", ignoreCase = true) ||
+                    ev.detail.contains("network", ignoreCase = true)
+                )
+        } ?: return
+        val evKey = "ev:${nearby.atMs}:${nearby.kind.name}"
+        if (!timelineSeenAnomalies.add(evKey)) return
+        val msg = when {
+            nearby.detail.contains("offline", ignoreCase = true) || nearby.detail.contains("network", ignoreCase = true) ->
+                "Confidence low · Phone network down"
+            nearby.accuracyM != null ->
+                "Confidence low · Poor GPS accuracy (±${nearby.accuracyM.toInt()} m)"
+            else ->
+                "Confidence low · ${nearby.detail.ifBlank { "Signal anomaly" }}"
+        }
+        host.toast(msg)
     }
 
     private fun riderCameraOffset(): Float {
