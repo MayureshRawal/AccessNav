@@ -246,7 +246,15 @@ object NavText {
             }
         }
         if (t.contains("u-turn") || t.contains("u turn") || t.contains("uturn")) {
-            return if (leftHandTraffic) ClusterIcon.U_TURN else ClusterIcon.U_TURN_RHT
+            val turn = t.substringBefore(" at ")
+            val turnLeft = turn.hasWord("left")
+            val turnRight = turn.hasWord("right")
+            return when {
+                turnRight && !turnLeft -> ClusterIcon.U_TURN
+                turnLeft && !turnRight -> ClusterIcon.U_TURN_RHT
+                leftHandTraffic -> ClusterIcon.U_TURN
+                else -> ClusterIcon.U_TURN_RHT
+            }
         }
         if (t.hasWord("ferry")) return ClusterIcon.FERRY
         if ((t.hasWord("sharp") || t.hasWord("hard")) && (left xor right)) {

@@ -834,12 +834,72 @@
       return { dist: bestDist, distAlong: bestDistAlong, align: bestAlign };
     }
 
-    function drawMiniCar3D(c, x, y, angleRad, color, scale) {
-      const len = 11.5 * scale;
-      const wid = 5.4 * scale;
+    const TRAFFIC_FLOWS = [
+      { speed: 9, cars: [0, 3], bikes: 1 },
+      { speed: 4.5, cars: [0, 2, 3, 5], bikes: 1 },
+      { speed: 1.35, cars: [0, 1, 2, 3, 4, 5], bikes: 2 },
+    ];
+
+    function directionTraffic(pool, dir, state) {
+      if (!state?.spans?.length || !state.route?.length) return 0;
+      let congestion = 0;
+      const { road, crossingDistance } = pool;
+      for (const offset of [-35, 0, 35]) {
+        const distance = crossingDistance + offset;
+        if (distance < pool.start || distance > pool.end) continue;
+        const before = interpolateLatLngAtDist(road, distance - dir * 3);
+        const after = interpolateLatLngAtDist(road, distance + dir * 3);
+        const sample = interpolateLatLngAtDist(road, distance);
+        const scale = Math.cos(sample.lat * Math.PI / 180) * 111320;
+        const hx = (after.lng - before.lng) * scale, hy = (after.lat - before.lat) * 111320;
+        const headingLength = Math.hypot(hx, hy);
+        if (!headingLength) continue;
+        let best = 7, code = 0;
+        for (let i = 0; i < state.route.length - 1; i++) {
+          const a = state.route[i], b = state.route[i + 1];
+          const x = (a.lng - sample.lng) * scale, y = (a.lat - sample.lat) * 111320;
+          const dx = (b.lng - a.lng) * scale, dy = (b.lat - a.lat) * 111320;
+          const length = Math.hypot(dx, dy);
+          if (!length || (dx * hx + dy * hy) < 0.9 * length * headingLength) continue;
+          const t = Math.max(0, Math.min(1, -(x * dx + y * dy) / (length * length)));
+          const gap = Math.hypot(x + dx * t, y + dy * t);
+          if (gap >= best) continue;
+          best = gap;
+          const elevated = (state.levels || []).some(sp => i >= sp.s && i <= sp.e &&
+            (sp.k === 'tunnel' || (sp.k === 'bridge' && sp.l !== 0)));
+          code = elevated ? 0 : (state.spans.find(sp => i >= sp.s && i < sp.e)?.c || 0);
+        }
+        congestion = Math.max(congestion, code === 2 ? 2 : code === 1 ? 1 : 0);
+      }
+      return congestion;
+    }
+
+    function updateTrafficFlow(pool, state) {
+      if (pool.route === state?.route && pool.spans === state?.spans && pool.levels === state?.levels) return;
+      pool.route = state?.route;
+      pool.spans = state?.spans;
+      pool.levels = state?.levels;
+      for (const flow of pool.flows) {
+        flow.profile = TRAFFIC_FLOWS[directionTraffic(pool, flow.dir, state)];
+      }
+    }
+
+    function drawMiniCar3D(c, x, y, angleRad, color, scale, bike) {
+      const len = (bike ? 7.4 : 11.5) * scale;
+      const wid = (bike ? 2.7 : 5.4) * scale;
       c.save();
       c.translate(x, y);
       c.rotate(angleRad);
+      if (bike) {
+        c.fillStyle = '#0F172A';
+        c.fillRect(-len / 2, -wid * 0.26, len, wid * 0.52);
+        c.fillStyle = color;
+        c.fillRect(-len * 0.31, -wid / 2, len * 0.63, wid);
+        c.fillStyle = '#F8FAFC';
+        c.fillRect(len * 0.26, -wid * 0.28, len * 0.16, wid * 0.56);
+        c.restore();
+        return;
+      }
       // Ground shadow
       c.fillStyle = 'rgba(2, 6, 23, 0.45)';
       c.fillRect(-len * 0.52, -wid * 0.36 + 1.5, len * 1.04, wid * 1.02);
@@ -861,7 +921,7 @@
       c.restore();
     }
 
-    function projectCarOnRoad(road, distance, direction, projection) {
+    function projectCarOnRoad(road, distance, direction, projection, offset, leftHandTraffic) {
       // Use the occupied segment for both position and heading. A look-ahead
       // into the next segment points across a corner instead of down the road.
       let start = 0, end = road.path.length - 1;
@@ -872,7 +932,16 @@
       }
       const length = road.cum[end] - road.cum[start];
       if (length <= 0) return null;
-      const a = road.path[start], b = road.path[end];
+      if (!road.laneEdges) road.laneEdges = deckGroundEdges(road.path, 3);
+      const side = (direction > 0) === leftHandTraffic ? 1 : 0;
+      const lanePoint = i => {
+        const center = road.path[i], edge = road.laneEdges[i][side];
+        return {
+          lat: center.lat + (edge.lat - center.lat) * offset / 3,
+          lng: center.lng + (edge.lng - center.lng) * offset / 3,
+        };
+      };
+      const a = lanePoint(start), b = lanePoint(end);
       const t = (distance - road.cum[start]) / length;
       const project = fraction => projection.fromLatLngToContainerPixel(new google.maps.LatLng(
         a.lat + (b.lat - a.lat) * fraction, a.lng + (b.lng - a.lng) * fraction,
@@ -887,28 +956,36 @@
       return { x: p.x, y: p.y, angle: Math.atan2(dy, dx) };
     }
 
-    function updateAndDrawCarsBeneath(c, projection, vw, vh, zoom, dtSec) {
+    function updateAndDrawCarsBeneath(c, projection, vw, vh, zoom, dtSec, state) {
       const scale = Math.max(0.8, Math.min(1.8, 2 ** ((zoom - 17) * 0.35)));
-      for (const { road, start, end, cars } of activeCarPools.values()) {
+      for (const pool of activeCarPools.values()) {
+        updateTrafficFlow(pool, state);
+        const { road, start, end, flows } = pool;
         const length = end - start;
-        for (const car of cars) {
-          car.offset += car.speed * dtSec;
-          // Let the car leave the segment and keep a gap before the next
-          // arrival. Both ends fade out so there is no visible wrap-around.
-          if (car.offset >= length) car.offset = -car.speed * 2;
-          if (car.offset <= 0) continue;
-          const distance = car.dir > 0 ? start + car.offset : end - car.offset;
-          const p = projectCarOnRoad(road, distance, car.dir, projection);
-          if (!p || p.x < -30 || p.y < -30 || p.x > vw + 30 || p.y > vh + 30) continue;
-          c.save();
-          c.globalAlpha *= Math.min(1, car.offset / 14, (length - car.offset) / 14);
-          drawMiniCar3D(c, p.x, p.y, p.angle, car.color, scale);
-          c.restore();
+        const cycle = length + 20;
+        const slots = Math.min(6, Math.max(1, Math.floor(cycle / 14)));
+        for (const flow of flows) {
+          const { dir, profile, color } = flow;
+          flow.phase = (flow.phase + profile.speed * dtSec) % cycle;
+          const draw = (slot, bike) => {
+            const offset = (flow.phase + slot * cycle / slots) % cycle;
+            if (offset <= 0 || offset >= length) return;
+            const dist = dir > 0 ? start + offset : end - offset;
+            const lane = bike ? (road.oneWay ? 1.35 : 2.3) : (road.oneWay ? 0.45 : 1.2);
+            const p = projectCarOnRoad(road, dist, dir, projection, lane, state?.leftHandTraffic !== false);
+            if (!p || p.x < -30 || p.y < -30 || p.x > vw + 30 || p.y > vh + 30) return;
+            c.save();
+            c.globalAlpha *= Math.min(1, offset / 14, (length - offset) / 14);
+            drawMiniCar3D(c, p.x, p.y, p.angle, bike ? '#93C5FD' : color, scale, bike);
+            c.restore();
+          };
+          for (const slot of new Set(profile.cars.map(i => Math.floor(i * slots / 6)))) draw(slot, false);
+          for (let i = 0; i < profile.bikes; i++) draw(0.48 + i * slots / 2, true);
         }
       }
     }
 
-    function drawMaskedGroundCars(projection, vw, vh, dpr, zoom, dtSec, fade, occluders) {
+    function drawMaskedGroundCars(projection, vw, vh, dpr, zoom, dtSec, fade, occluders, state) {
       if (!activeCarPools.size) return;
       if (!carCanvas) {
         carCanvas = document.createElement('canvas');
@@ -922,7 +999,7 @@
       carContext.clearRect(0, 0, vw, vh);
       carContext.save();
       carContext.globalAlpha = fade;
-      updateAndDrawCarsBeneath(carContext, projection, vw, vh, zoom, dtSec);
+      updateAndDrawCarsBeneath(carContext, projection, vw, vh, zoom, dtSec, state);
       carContext.globalAlpha = 1;
       carContext.fillStyle = '#000';
       carContext.globalCompositeOperation = 'destination-out';
@@ -988,13 +1065,13 @@
         const end = Math.min(road.totalLength, position.distAlong + 150);
         if (end - start < 20) continue;
         const directions = road.oneWay ? [1] : [1, -1];
-        const cars = directions.map((dir, i) => ({
+        const flows = directions.map((dir, i) => ({
           dir,
-          offset: Math.max(0, (dir > 0 ? position.distAlong - start : end - position.distAlong) - 18),
-          speed: 8 + i * 2,
+          phase: Math.max(0, (dir > 0 ? position.distAlong - start : end - position.distAlong) - 18),
+          profile: TRAFFIC_FLOWS[0],
           color: CAR_COLORS[(roadId + i) % CAR_COLORS.length],
         }));
-        activeCarPools.set(roadId, { road, crossing, start, end, cars });
+        activeCarPools.set(roadId, { road, crossing, crossingDistance: position.distAlong, start, end, flows });
         keep.add(roadId);
       }
       for (const id of activeCarPools.keys()) if (!keep.has(id)) activeCarPools.delete(id);
@@ -1597,7 +1674,10 @@
         return la - lb;
       });
       const nowMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-      if (nowMs - lastCarSelectionMs >= 180) {
+      if (routeState?.vehiclesOn === false) {
+        activeCarPools.clear();
+        lastCarSelectionMs = -Infinity;
+      } else if (nowMs - lastCarSelectionMs >= 180) {
         syncVisibleCarPools(visible, projection, vw, vh);
         lastCarSelectionMs = nowMs;
       }
@@ -1625,7 +1705,7 @@
       }
       ctx.restore();
 
-      if (occluders) drawMaskedGroundCars(projection, vw, vh, dpr, zoom, dtSec, fadeAlpha, occluders);
+      if (occluders) drawMaskedGroundCars(projection, vw, vh, dpr, zoom, dtSec, fadeAlpha, occluders, routeState);
 
       const showRoute = rendered > 0 && routeState?.route?.length >= 2;
       if (showRoute) drawForegroundRoute(ctx, projection, byWay, zoom, tiltDeg, routeState, cull);

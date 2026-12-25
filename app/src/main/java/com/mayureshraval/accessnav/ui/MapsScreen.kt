@@ -560,6 +560,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val layerPopupCard: LinearLayout
     private val layerModeRows: List<Triple<Int, LinearLayout, TextView>>
     private val layerTrafficPill: TextView
+    private val layerVehiclesPill: TextView
     private val layerTiltPill: TextView
     private val musicCircleBtn: FrameLayout
     private val locateMeBtn: LocateMeButtonView
@@ -1466,6 +1467,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         layerModeRows = builtLayerRows
         layerTrafficPill = compactPill("Traffic") { toggleTraffic() }
+        layerVehiclesPill = compactPill("3D Vehicles") {
+            prefs.showMapVehicles = !prefs.showMapVehicles
+            jsEval("window.setMapVehicles(${prefs.showMapVehicles});")
+            updateControlPills()
+        }
         layerTiltPill = compactPill("3D Tilt") { toggle3d() }
         layerPopupCard = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -1480,6 +1486,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 bottomMargin = ui.dp(8)
             })
             addView(ui.hstack(6, layerTrafficPill, layerTiltPill, weighted = true))
+            addView(layerVehiclesPill)
             addView(ui.button("Test ride", Ui.Btn.SECONDARY, 44) { startPractice() })
         }
 
@@ -4069,6 +4076,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         voiceCircleBtn.text = voiceModeShortIcon(currentVoiceMode)
 
         styleCompact(layerTrafficPill, trafficOn)
+        styleCompact(layerVehiclesPill, prefs.showMapVehicles)
+        layerVehiclesPill.text = if (prefs.showMapVehicles) "3D Vehicles On" else "3D Vehicles Off"
         styleCompact(layerTiltPill, is3dTilt)
         layerTrafficPill.text = if (trafficOn) "Traffic On" else "Traffic"
         layerTiltPill.text = if (is3dTilt) "3D Tilt On" else "2D Flat"
@@ -8208,6 +8217,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 // flyover_viaduct.js uses a plain 2D <canvas> OverlayView with zero WebGL conflict.
                 let flyoverDeck = null;
                 let baseTrafficOn = false;
+                let vehiclesOn = ${prefs.showMapVehicles};
+                window.setMapVehicles = function(on) {
+                  vehiclesOn = !!on;
+                  if (flyoverDeck) flyoverDeck.refreshRider();
+                };
                 let foregroundRoute = false;
 
                 function newMapPin(options) {
@@ -8423,6 +8437,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                               route: lastRoute || null,
                               spans: lastSpans || [],
                               baseTraffic: baseTrafficOn,
+                              vehiclesOn,
+                              leftHandTraffic: ${prefs.leftHandTraffic},
                               dotted: st.dotted,
                               levels: lastRoadLevels,
                               progressSegIdx: progressSegIdx,

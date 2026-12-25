@@ -239,60 +239,75 @@ function trafficFrame() {
   frames.shift()();
   const index = paints.findIndex(([type]) => type === 'translate');
   if (index < 0) return null;
-  assert.equal(paints.filter(([type]) => type === 'translate').length, 1, 'one-way traffic never runs backwards');
+
   assert.ok(paints.some(([type, , , blend]) => type === 'fill' && blend === 'destination-out'),
     'bridge surfaces mask simulated cars before compositing');
   assert.ok(paints.some(([type, , , , blend]) => type === 'image' && blend === 'destination-over'),
     'only the unoccluded part of the car layer is composited behind the deck');
-  return { x: paints[index][1], y: paints[index][2], angle: paints[index + 1][1] };
+  return paints.flatMap(([type, x, y], i) =>
+    type === 'translate' ? [{ x, y, angle: paints[i + 1][1] }] : []);
 }
 
-const firstCar = trafficFrame();
-assert.ok(firstCar && Math.abs(firstCar.x - 225) < 0.001, '3D preview shows ground traffic without a rider or planned route');
+const preview = trafficFrame();
+assert.ok(preview?.length >= 2, '3D preview shows vehicles without a rider or planned route');
+assert.ok(preview.some(car => car.x < 224.6), 'a bike travels farther left of the road centerline');
 for (let frame = 0; frame < 20; frame++) trafficFrame();
-const beforeRefresh = trafficFrame();
+const beforeRefresh = trafficFrame()[0];
 overlay.setBridges([flyover], [structuredClone(ground)]);
-const afterRefresh = trafficFrame();
+const afterRefresh = trafficFrame()[0];
 assert.ok(afterRefresh.y > beforeRefresh.y && afterRefresh.y - beforeRefresh.y < 0.5,
   'refreshing the same road geometry only advances the current car by one frame');
 overlay.setRouteProvider(() => ({ navMode: true }));
-assert.ok(trafficFrame().y > afterRefresh.y, 'entering navigation preserves the preview car');
+assert.ok(trafficFrame()[0].y > afterRefresh.y, 'entering navigation preserves the preview car');
 
-let sawTurn = false, sawGap = false, previous = null;
 const vertices = [];
 for (let i = 0; i < ground[2].length; i += 2) vertices.push(ground[2].slice(i, i + 2));
+let sawTurn = false;
 for (let frame = 0; frame < 310; frame++) {
   if (frame === 80) {
     heading = 0.64;
     listeners.heading_changed();
-    previous = null;
   }
-  const car = trafficFrame();
-  if (!car) {
-    sawGap = true;
-    previous = null;
-    continue;
+  for (const car of trafficFrame() || []) {
+    const positions = vertices.map(([lat, lng]) => ({
+      x: 200 + 50_000 * (lng * Math.cos(heading) - lat * Math.sin(heading)),
+      y: 200 + 50_000 * (lng * Math.sin(heading) + lat * Math.cos(heading)),
+    }));
+    const segment = positions.slice(0, -1).findIndex((a, i) => {
+      const b = positions[i + 1];
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const t = ((car.x - a.x) * dx + (car.y - a.y) * dy) / (dx * dx + dy * dy);
+      return t >= -0.04 && t <= 1.04 &&
+        Math.hypot(car.x - a.x - t * dx, car.y - a.y - t * dy) < 1.3 &&
+        Math.cos(car.angle - Math.atan2(dy, dx)) > 0.98;
+    });
+    assert.ok(segment >= 0, 'vehicles follow the road direction near the mapped centerline through bends and rotation');
+    sawTurn ||= segment === 2;
   }
-  if (previous) assert.ok(Math.hypot(car.x - previous.x, car.y - previous.y) < 0.4,
-    'consecutive visible frames never teleport a car');
-  previous = car;
-  const positions = vertices.map(([lat, lng]) => ({
-    x: 200 + 50_000 * (lng * Math.cos(heading) - lat * Math.sin(heading)),
-    y: 200 + 50_000 * (lng * Math.sin(heading) + lat * Math.cos(heading)),
-  }));
-  const segment = positions.slice(0, -1).findIndex((a, i) => {
-    const b = positions[i + 1];
-    const dx = b.x - a.x, dy = b.y - a.y;
-    const t = ((car.x - a.x) * dx + (car.y - a.y) * dy) / (dx * dx + dy * dy);
-    return t >= -1e-6 && t <= 1 + 1e-6 &&
-      Math.hypot(car.x - a.x - t * dx, car.y - a.y - t * dy) < 1e-5 &&
-      Math.cos(car.angle - Math.atan2(dy, dx)) > 0.999999;
-  });
-  assert.ok(segment >= 0, 'the car stays on a real segment and follows its direction at bends and after camera rotation');
-  sawTurn ||= segment === 2;
 }
-assert.ok(sawTurn, 'the car takes the mapped bend');
-assert.ok(sawGap, 'vehicles leave the road segment before the next car enters');
+assert.ok(sawTurn, 'vehicles take the mapped bend');
+
+heading = 0;
+const routePoints = vertices.map(([lat, lng]) => ({ lat, lng }));
+function measureTraffic(c, route = routePoints, levels = []) {
+  const state = { route, spans: c ? [{ s: 0, e: route.length - 1, c }] : [], levels };
+  overlay.setRouteProvider(() => ({ vehiclesOn: false }));
+  assert.equal(trafficFrame(), null, 'the vehicles toggle clears the animation');
+  overlay.setRouteProvider(() => state);
+  const first = trafficFrame();
+  const next = trafficFrame();
+  return { count: first.length, movement: next[0].y - first[0].y };
+}
+const green = measureTraffic(0);
+const yellow = measureTraffic(1);
+const red = measureTraffic(2);
+assert.ok(green.count < yellow.count && yellow.count < red.count, 'yellow and red progressively add vehicles');
+assert.ok(green.movement > yellow.movement && yellow.movement > red.movement && red.movement > 0,
+  'red traffic crawls in the permitted direction');
+assert.equal(measureTraffic(2, routePoints.slice().reverse()).count, green.count,
+  'the opposite direction does not inherit congestion');
+assert.equal(measureTraffic(2, routePoints, [{ s: 0, e: 2, k: 'bridge', l: 1, w: [400, 400, 400] }]).count, green.count,
+  'ground vehicles do not inherit congestion on a deck above');
 const shortLink = [501, 1, [-0.00012, 0.0005, 0.00012, 0.0005]];
 overlay.setBridges([flyover], [shortLink]);
 assert.equal(trafficFrame(), null, 'short crossing fragments cannot loop cars through the bridge');

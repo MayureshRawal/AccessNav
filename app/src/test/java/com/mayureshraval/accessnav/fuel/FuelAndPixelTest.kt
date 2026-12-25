@@ -137,7 +137,7 @@ class FuelAndPixelTest {
         assertEquals("TURN_LEFT", OsrmRouter.mapOsrmManeuver("turn", "left"))
         assertEquals("ROUNDABOUT_RIGHT", OsrmRouter.mapOsrmManeuver("roundabout", "right"))
         assertEquals("FORK_LEFT", OsrmRouter.mapOsrmManeuver("fork", "slight left"))
-        assertEquals("UTURN_LEFT", OsrmRouter.mapOsrmManeuver("turn", "uturn"))
+        assertEquals("UTURN", OsrmRouter.mapOsrmManeuver("turn", "uturn"))
 
         val instr = OsrmRouter.buildInstruction("roundabout", "right", 2, "Eastern Express Hwy")
         assertTrue(instr.contains("exit 2"))

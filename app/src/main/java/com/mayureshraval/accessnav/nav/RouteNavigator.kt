@@ -373,8 +373,9 @@ object RouteNavigator {
             "TURN_RIGHT" -> ClusterIcon.TURN_RIGHT
             "TURN_SHARP_RIGHT" -> ClusterIcon.SHARP_RIGHT
             "TURN_SLIGHT_RIGHT" -> ClusterIcon.SLIGHT_RIGHT
-            "UTURN_LEFT" -> if (leftHandTraffic) ClusterIcon.U_TURN else ClusterIcon.U_TURN_RHT
-            "UTURN_RIGHT" -> if (leftHandTraffic) ClusterIcon.U_TURN_RHT else ClusterIcon.U_TURN
+            "UTURN_LEFT" -> ClusterIcon.U_TURN_RHT
+            "UTURN_RIGHT" -> ClusterIcon.U_TURN
+            "UTURN" -> if (leftHandTraffic) ClusterIcon.U_TURN else ClusterIcon.U_TURN_RHT
             "RAMP_LEFT" -> ClusterIcon.OFF_RAMP_LEFT
             "RAMP_RIGHT" -> ClusterIcon.OFF_RAMP_RIGHT
             "FORK_LEFT" -> ClusterIcon.KEEP_LEFT

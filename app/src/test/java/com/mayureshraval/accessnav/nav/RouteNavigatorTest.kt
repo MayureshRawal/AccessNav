@@ -15,7 +15,10 @@ class RouteNavigatorTest {
         assertEquals(ClusterIcon.TURN_LEFT, RouteNavigator.mapManeuverToIcon("TURN_LEFT", "Turn left onto Ghodbunder Rd"))
         assertEquals(ClusterIcon.SHARP_RIGHT, RouteNavigator.mapManeuverToIcon("TURN_SHARP_RIGHT", "Sharp right"))
         assertEquals(ClusterIcon.SLIGHT_LEFT, RouteNavigator.mapManeuverToIcon("TURN_SLIGHT_LEFT", "Slight left"))
-        assertEquals(ClusterIcon.U_TURN, RouteNavigator.mapManeuverToIcon("UTURN_LEFT", "Make a U-turn", leftHandTraffic = true))
+        for (leftHandTraffic in listOf(true, false)) {
+            assertEquals(ClusterIcon.U_TURN_RHT, RouteNavigator.mapManeuverToIcon("UTURN_LEFT", "Make a U-turn", leftHandTraffic))
+            assertEquals(ClusterIcon.U_TURN, RouteNavigator.mapManeuverToIcon("UTURN_RIGHT", "Make a U-turn", leftHandTraffic))
+        }
         assertEquals(ClusterIcon.OFF_RAMP_LEFT, RouteNavigator.mapManeuverToIcon("RAMP_LEFT", "Take exit left"))
         assertEquals(ClusterIcon.KEEP_RIGHT, RouteNavigator.mapManeuverToIcon("FORK_RIGHT", "Keep right"))
         // Without geometry, the exit number gives a typical four-way roundabout.

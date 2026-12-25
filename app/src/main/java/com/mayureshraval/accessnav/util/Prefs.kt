@@ -747,6 +747,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(K_SHOW_MUSIC_BAR, true)
         set(v) = sp.edit().putBoolean(K_SHOW_MUSIC_BAR, v).apply()
 
+    /** Show simulated cars and bikes on the 3D map. */
+    var showMapVehicles: Boolean
+        get() = sp.getBoolean("show_map_vehicles", true)
+        set(v) = sp.edit().putBoolean("show_map_vehicles", v).apply()
+
     /** Maps travel mode: [TRAVEL_BIKE] (0), [TRAVEL_CAR] (1), [TRAVEL_WALK] (2). */
     var travelMode: Int
         get() = sp.getInt(K_TRAVEL_MODE, TRAVEL_BIKE).coerceIn(TRAVEL_BIKE, TRAVEL_WALK)

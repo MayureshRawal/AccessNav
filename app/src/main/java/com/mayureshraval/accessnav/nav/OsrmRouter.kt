@@ -142,7 +142,7 @@ object OsrmRouter {
             "right" -> "TURN_RIGHT"
             "sharp right" -> "TURN_SHARP_RIGHT"
             "slight right" -> "TURN_SLIGHT_RIGHT"
-            "uturn" -> "UTURN_LEFT"
+            "uturn" -> "UTURN"
             else -> "STRAIGHT"
         }
     }
