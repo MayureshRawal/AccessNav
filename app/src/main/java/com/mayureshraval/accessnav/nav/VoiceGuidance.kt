@@ -160,7 +160,11 @@ class VoiceGuidance(context: Context) {
         speakNow(text)
     }
 
+    /** Optional listener invoked whenever a prompt is actually spoken (used by Ride Replay). */
+    var onPromptSpoken: ((String) -> Unit)? = null
+
     private fun speakNow(text: String) {
+        onPromptSpoken?.invoke(text)
         requestDuckFocus()
         val params = Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volumeMultiplier(speechVolume)) }
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "nav_${System.nanoTime()}")

@@ -849,8 +849,14 @@ class Prefs(context: Context) {
         private const val K_MAPS_VIEW_3D = "maps_view_3d"
         private const val K_ACTIVE_NAV_JSON = "maps_active_nav"
         private const val K_NAV_ALIVE_AT = "maps_nav_alive_at"
+        private const val K_RIDING_VIEW = "maps_riding_view"
         const val TRAVEL_BIKE = 0
         const val TRAVEL_CAR = 1
         const val TRAVEL_WALK = 2
     }
+
+    /** Simplified, high-contrast Riding view with tucked-away controls and a large re-centre button. */
+    var ridingView: Boolean
+        get() = sp.getBoolean(K_RIDING_VIEW, false)
+        set(v) = sp.edit().putBoolean(K_RIDING_VIEW, v).apply()
 }

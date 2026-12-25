@@ -77,13 +77,25 @@ import com.mayureshraval.accessnav.nav.OrientationMath
 import com.mayureshraval.accessnav.nav.OsrmRouter
 import com.mayureshraval.accessnav.nav.RoadLevelOverlay
 import com.mayureshraval.accessnav.nav.FlyoverApproach
+import com.mayureshraval.accessnav.nav.CachedRouteSnapshot
+import com.mayureshraval.accessnav.nav.CachedTurnStep
+import com.mayureshraval.accessnav.nav.OfflineNavFallback
+import com.mayureshraval.accessnav.nav.OfflineRouteCache
+import com.mayureshraval.accessnav.nav.ReliablePosition
 import com.mayureshraval.accessnav.nav.RouteNavigator
 import com.mayureshraval.accessnav.nav.RouteTrafficLogic
 import com.mayureshraval.accessnav.nav.VoiceGuidance
 import com.mayureshraval.accessnav.protocol.ClusterIcon
 import com.mayureshraval.accessnav.protocol.SuzukiFrames
 import com.mayureshraval.accessnav.service.DashService
+import com.mayureshraval.accessnav.trips.EntranceType
 import com.mayureshraval.accessnav.trips.Parking
+import com.mayureshraval.accessnav.trips.ReplayEvent
+import com.mayureshraval.accessnav.trips.ReplayEventKind
+import com.mayureshraval.accessnav.trips.RideEventLog
+import com.mayureshraval.accessnav.trips.RouteRecorder
+import com.mayureshraval.accessnav.trips.SavedEntranceStore
+import com.mayureshraval.accessnav.trips.SavedEntrances
 import com.mayureshraval.accessnav.util.ApiKeyPool
 import com.mayureshraval.accessnav.util.AppLog
 import com.mayureshraval.accessnav.util.Prefs
@@ -225,6 +237,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var lastAltCheckAtMs: Long = 0L
     private var trafficRefreshInFlight = false
     private var liveTraffic: LiveTraffic? = null
+    private var lastTrafficUpdatedMs: Long? = null
+    private var lastReliableFix: ReliablePosition? = OfflineRouteCache.loadReliableFix(host)
+    private var lastReplayGpsLogAtMs: Long = 0L
 
     private data class LiveTraffic(
         val path: List<GeoPoint>,
@@ -356,6 +371,24 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         mode = prefs.voiceMode
         speechVolume = prefs.navVoiceVolume
         speechLocale = prefs.navVoiceLocale
+        onPromptSpoken = { text ->
+            val tripId = RouteRecorder.recordingId
+            if (tripId != null) {
+                val p = rawGpsPos ?: currentPos
+                RideEventLog.append(
+                    host,
+                    tripId,
+                    ReplayEvent(
+                        atMs = System.currentTimeMillis(),
+                        lat = p?.latitude,
+                        lng = p?.longitude,
+                        speedKmh = currentSpeedKmh,
+                        kind = ReplayEventKind.PROMPT,
+                        detail = text,
+                    ),
+                )
+            }
+        }
     }
 
     /** Picks up voice and volume changed in Settings, so they apply to the next prompt without a restart. */
@@ -577,6 +610,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val navSpeedNum: TextView
     private val navSpeedBubble: LinearLayout
     private val recenterPill: TextView
+    private val ridingViewPill: TextView
+    private val trafficFreshnessPill: TextView
+    private val saveEntrancePill: TextView
+    private val markParkedPill: TextView
     private val compassCalPill: TextView
     private val externalMapsBtn: TextView
     private val modeTabBar: TravelModeTabBar
@@ -1555,6 +1592,52 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             visibility = View.GONE
             setOnClickListener { centerOnScooter() }
         }
+        ridingViewPill = ui.text(if (prefs.ridingView) "Exit Ride" else "Ride", 12f, Palette.TEXT, Ui.Weight.BOLD).apply {
+            gravity = Gravity.CENTER
+            isSingleLine = true
+            maxLines = 1
+            minimumHeight = ui.dp(40)
+            setPadding(ui.dp(13), 0, ui.dp(13), 0)
+            contentDescription = "Toggle simplified Riding view"
+            background = ui.pressable(withAlpha(Palette.SHEET, 0xD8), 20, Palette.BORDER)
+            elevation = ui.dp(4).toFloat()
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                prefs.ridingView = !prefs.ridingView
+                host.toast(if (prefs.ridingView) "Riding view on · extra controls tucked away" else "Full map view")
+                refresh3dHud()
+                syncBottomChrome()
+            }
+        }
+        trafficFreshnessPill = ui.text("", 11f, Palette.MUTED, Ui.Weight.BOLD).apply {
+            gravity = Gravity.CENTER
+            isSingleLine = true
+            maxLines = 1
+            setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6))
+            background = ui.rounded(withAlpha(Palette.SHEET, 0xCC), 16, Palette.BORDER)
+            visibility = View.GONE
+        }
+        saveEntrancePill = ui.text("⊕ Entrance", 11.5f, Palette.TEXT, Ui.Weight.BOLD).apply {
+            gravity = Gravity.CENTER
+            isSingleLine = true
+            maxLines = 1
+            setPadding(ui.dp(11), ui.dp(7), ui.dp(11), ui.dp(7))
+            background = ui.pressable(withAlpha(Palette.SHEET, 0xDC), 18, Palette.BORDER)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { showSaveEntranceDialog() }
+        }
+        markParkedPill = ui.text("🅿 Parked", 11.5f, Palette.TEXT, Ui.Weight.BOLD).apply {
+            gravity = Gravity.CENTER
+            isSingleLine = true
+            maxLines = 1
+            setPadding(ui.dp(11), ui.dp(7), ui.dp(11), ui.dp(7))
+            background = ui.pressable(withAlpha(Palette.SHEET, 0xDC), 18, Palette.BORDER)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { showMarkParkedDialog() }
+        }
         compassCalPill = ui.text("⚠ Compass ∞", 11.5f, Palette.WARN, Ui.Weight.BOLD).apply {
             gravity = Gravity.CENTER
             isSingleLine = true
@@ -1572,6 +1655,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             gravity = Gravity.CENTER_VERTICAL
             addView(navSpeedBubble, LinearLayout.LayoutParams(ui.dp(54), ui.dp(54)).apply { marginEnd = ui.dp(8) })
             addView(recenterPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = ui.dp(8) })
+            addView(ridingViewPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = ui.dp(6) })
+            addView(trafficFreshnessPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = ui.dp(6) })
+            addView(saveEntrancePill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = ui.dp(6) })
+            addView(markParkedPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = ui.dp(6) })
             addView(compassCalPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
 
@@ -3651,6 +3738,38 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (!isGps && (nowMs - lastGoodGpsAtMs < 10_000L || acc > 45f)) return
         if (acc > 65f && rawGpsPos != null) return
         if (isGps && acc <= 35f) lastGoodGpsAtMs = nowMs
+        if (OfflineNavFallback.shouldAcceptReliablePosition(acc)) {
+            val fix = ReliablePosition(
+                lat = loc.latitude,
+                lng = loc.longitude,
+                accuracyM = acc,
+                bearingDeg = loc.bearing.takeIf { loc.hasBearing() },
+                speedMps = loc.speed.takeIf { loc.hasSpeed() },
+                atMs = nowMs,
+            )
+            lastReliableFix = fix
+            if (nowMs - lastReplayGpsLogAtMs >= 10_000L) {
+                OfflineRouteCache.saveReliableFix(host, fix)
+            }
+        }
+        RouteRecorder.recordingId?.let { tripId ->
+            if (acc >= 25f || nowMs - lastReplayGpsLogAtMs >= 10_000L) {
+                lastReplayGpsLogAtMs = nowMs
+                RideEventLog.append(
+                    host,
+                    tripId,
+                    ReplayEvent(
+                        atMs = nowMs,
+                        lat = loc.latitude,
+                        lng = loc.longitude,
+                        speedKmh = if (loc.hasSpeed()) (loc.speed * 3.6f).toInt() else currentSpeedKmh,
+                        accuracyM = acc,
+                        kind = if (acc >= 25f) ReplayEventKind.LOW_ACCURACY else ReplayEventKind.GPS_FIX,
+                        detail = if (acc >= 25f) "Poor GPS accuracy (±${acc.toInt()} m)" else "GPS fix",
+                    ),
+                )
+            }
+        }
 
         rawGpsPos = rawPt
         val spd = if (loc.hasSpeed()) (loc.speed * 3.6f).toInt() else 0
@@ -5493,9 +5612,25 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun syncBottomChrome() {
         if (!viewsReady) return
         val hideForEditing = practiceRide != null || searchEditingWhileLocked || searchInput.hasFocus() || suggestionsCard.visibility == View.VISIBLE
-        bottomStack.visibility = if (hideForEditing) View.GONE else View.VISIBLE
-        rightControlsCol.visibility = if (hideForEditing) View.GONE else View.VISIBLE
-        if (hideForEditing) {
+        val isRiding = prefs.ridingView && !hideForEditing && (navActive || externalNavSnap != null)
+        ridingViewPill.text = if (prefs.ridingView) "Exit Ride" else "Ride"
+        ridingViewPill.visibility = if (!hideForEditing && (navActive || externalNavSnap != null)) View.VISIBLE else View.GONE
+        saveEntrancePill.visibility = if (hideForEditing || isRiding) View.GONE else View.VISIBLE
+        markParkedPill.visibility = if (hideForEditing || isRiding) View.GONE else View.VISIBLE
+        if (isRiding) {
+            recenterPill.minimumHeight = ui.dp(58)
+            recenterPill.textSize = 16f
+            recenterPill.setPadding(ui.dp(24), 0, ui.dp(24), 0)
+            recenterPill.text = "⌖ RE-CENTRE"
+        } else {
+            recenterPill.minimumHeight = ui.dp(48)
+            recenterPill.textSize = 14f
+            recenterPill.setPadding(ui.dp(16), 0, ui.dp(16), 0)
+            recenterPill.text = "⌖ Re-centre"
+        }
+        bottomStack.visibility = if (hideForEditing || isRiding) View.GONE else View.VISIBLE
+        rightControlsCol.visibility = if (hideForEditing || isRiding) View.GONE else View.VISIBLE
+        if (hideForEditing || isRiding) {
             layerPopupOpen = false
             layerPopupCard.visibility = View.GONE
             fasterAltBanner.visibility = View.GONE
@@ -5510,6 +5645,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             listenerBanner.visibility = if (host.hasListenerAccess()) View.GONE else View.VISIBLE
             fuelRiskBanner.visibility = if (visibleFuelRisk() == null) View.GONE else View.VISIBLE
         }
+        updateTrafficFreshnessPill()
     }
 
     private fun hideSuggestions() {
@@ -6138,6 +6274,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     selectedRouteIndex = routes.indexOf(route).coerceAtLeast(0)
                     activeRoutePoints = route.points
                     activeTrafficIntervals = route.trafficIntervals
+                    if (route.trafficIntervals.isNotEmpty()) lastTrafficUpdatedMs = System.currentTimeMillis()
                     routeSteps = route.steps
                     currentStepIdx = 0
                     routeDistanceM = route.distanceMeters
@@ -6145,6 +6282,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     routeStatusNote = null
                     lastAltCheckAtMs = System.currentTimeMillis()
                     liveTraffic = null
+                    cacheActiveRouteForOffline()
                     if (route.trafficIntervals.isNotEmpty() && !trafficOn) {
                         trafficOn = true
                         jsEval("setTraffic(true);")
@@ -6156,6 +6294,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                         chooseGoogleRouteAfterSearch = false
                         if (routes.size > 1) showRouteOptionsDialog()
                     }
+                    maybePromptSavedEntrance(target, label)
                 } else {
                     val direct = listOf(origin, target)
                     activeRoutePoints = direct
@@ -6524,11 +6663,27 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 dismissedFasterAltKey = null
                 activeRoutePoints = chosen.points
                 activeTrafficIntervals = chosen.trafficIntervals
+                if (chosen.trafficIntervals.isNotEmpty()) lastTrafficUpdatedMs = System.currentTimeMillis()
                 routeSteps = chosen.steps
                 currentStepIdx = 0
                 routeDistanceM = chosen.distanceMeters
                 routeDurationSec = chosen.durationSeconds
                 routeStatusNote = chosen.description.takeIf { it.isNotBlank() }?.let { "Rerouted via $it" }
+                RouteRecorder.recordingId?.let { tripId ->
+                    RideEventLog.append(
+                        host,
+                        tripId,
+                        ReplayEvent(
+                            atMs = System.currentTimeMillis(),
+                            lat = origin.latitude,
+                            lng = origin.longitude,
+                            speedKmh = currentSpeedKmh,
+                            kind = ReplayEventKind.REROUTE,
+                            detail = routeStatusNote ?: "Route recalculated",
+                        ),
+                    )
+                }
+                cacheActiveRouteForOffline()
                 updateFuelPredictionAndPumpCheck(checkPumps = true)
                 pushRouteToJs(chosen.points, target, label, fitCamera = false)
                 updateInAppGuidance()
@@ -7243,6 +7398,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                          else navActive || externalNavSnap == null || NavRepository.externalTripSeq != externalTrip)
                     ) return@runOnUiThread
                     activeTrafficIntervals = intervals
+                    lastTrafficUpdatedMs = requestedAt
                     if (externalTrip != null) {
                         routeOptions = routeOptions.mapIndexed { index, route ->
                             if (index == selectedRouteIndex) route.copy(trafficIntervals = intervals) else route
@@ -7253,6 +7409,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                         return@runOnUiThread
                     }
                     liveTraffic = LiveTraffic(path, requestedAt, remainingMeters, baseline.durationSeconds, choices)
+                    cacheActiveRouteForOffline()
                     routeOptions = choices
                     selectedRouteIndex = 0
                     previewRouteIndex = null
@@ -10035,6 +10192,137 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             }
             return super.onTouchEvent(event)
         }
+    }
+
+    private fun updateTrafficFreshnessPill() {
+        val show = (navActive || externalNavSnap != null) && practiceRide == null
+        if (!show) {
+            trafficFreshnessPill.visibility = View.GONE
+            return
+        }
+        val nowMs = System.currentTimeMillis()
+        val netOk = OfflineRouteCache.isNetworkAvailable(host)
+        val fix = lastReliableFix
+        val gpsAgeMs = if (fix != null) (nowMs - fix.atMs).coerceAtLeast(0L) else Long.MAX_VALUE
+        val signal = OfflineNavFallback.evaluateSignal(netOk, gpsAgeMs, fix?.accuracyM)
+        val freshness = OfflineNavFallback.computeTrafficFreshness(lastTrafficUpdatedMs, nowMs)
+        val fixAgeSec = fix?.let { ((nowMs - it.atMs).coerceAtLeast(0L) / 1000L) }
+        trafficFreshnessPill.text = OfflineNavFallback.buildStatusText(signal, freshness, fixAgeSec)
+        trafficFreshnessPill.setTextColor(
+            when (signal) {
+                com.mayureshraval.accessnav.nav.SignalQuality.OFFLINE -> Palette.WARN
+                com.mayureshraval.accessnav.nav.SignalQuality.WEAK -> 0xFFFFE08A.toInt()
+                com.mayureshraval.accessnav.nav.SignalQuality.ONLINE -> if (freshness.stale) Palette.MUTED else Palette.OK
+            },
+        )
+        trafficFreshnessPill.visibility = View.VISIBLE
+    }
+
+    private fun cacheActiveRouteForOffline() {
+        val dest = destPos ?: return
+        val pts = activeRoutePoints
+        if (pts.size < 2) return
+        val snapshot = CachedRouteSnapshot(
+            destinationName = destLabel ?: "Destination",
+            destLat = dest.latitude,
+            destLng = dest.longitude,
+            points = pts.map { it.latitude to it.longitude },
+            steps = routeSteps.map { s ->
+                CachedTurnStep(
+                    instruction = s.instruction,
+                    maneuver = s.maneuver,
+                    lat = s.start.latitude,
+                    lng = s.start.longitude,
+                    distanceMeters = s.distanceMeters,
+                )
+            },
+            savedAtMs = System.currentTimeMillis(),
+            trafficUpdatedAtMs = lastTrafficUpdatedMs,
+        )
+        OfflineRouteCache.saveRoute(host, snapshot)
+    }
+
+    private fun showSaveEntranceDialog() {
+        val pt = rawGpsPos ?: currentPos ?: destPos ?: lastReliableFix?.let { GeoPoint(it.lat, it.lng) }
+        if (pt == null) {
+            host.toast("No position available yet to save an entrance")
+            return
+        }
+        val types = EntranceType.entries
+        val labels = types.map { it.label }.toTypedArray()
+        android.app.AlertDialog.Builder(host, host.dialogTheme)
+            .setTitle("Save entrance here")
+            .setItems(labels) { _, idx ->
+                val type = types[idx]
+                val box = android.widget.EditText(host).apply {
+                    hint = "Destination name (e.g. Office, Mall)"
+                    setText(destLabel.orEmpty())
+                }
+                android.app.AlertDialog.Builder(host, host.dialogTheme)
+                    .setTitle("Save ${type.label}")
+                    .setView(box)
+                    .setPositiveButton("Save") { _, _ ->
+                        val destName = box.text?.toString()?.trim().takeIf { !it.isNullOrBlank() }
+                            ?: destLabel
+                            ?: "Saved place"
+                        val entry = SavedEntrances.newEntry(
+                            destinationName = destName,
+                            entranceLabel = type.label,
+                            type = type,
+                            lat = pt.latitude,
+                            lng = pt.longitude,
+                        )
+                        SavedEntranceStore.save(host, entry)
+                        host.toast("Saved ${entry.displayTitle} for $destName")
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showMarkParkedDialog() {
+        val box = android.widget.EditText(host).apply {
+            hint = "Spot note (e.g. Basement B2, Gate 3)"
+            setText(destLabel.orEmpty())
+        }
+        android.app.AlertDialog.Builder(host, host.dialogTheme)
+            .setTitle("Mark parked here")
+            .setMessage("Saves your last reliable location even if GPS drops out in a basement.")
+            .setView(box)
+            .setPositiveButton("Mark Parked") { _, _ ->
+                val fallback = rawGpsPos ?: currentPos ?: lastReliableFix?.let { GeoPoint(it.lat, it.lng) }
+                val note = box.text?.toString()?.trim().takeIf { !it.isNullOrBlank() }
+                val saved = Parking.markParkedNow(host, note, fallback?.latitude, fallback?.longitude)
+                if (saved != null) {
+                    host.toast("Parked saved${saved.place?.let { " · $it" }.orEmpty()}")
+                } else {
+                    host.toast("Could not save parked location yet")
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun maybePromptSavedEntrance(target: GeoPoint, label: String) {
+        if (navActive) return
+        val matches = SavedEntranceStore.findMatches(host, label, target.latitude, target.longitude)
+            .filter { distanceMeters(target, GeoPoint(it.lat, it.lng)) > 15.0 }
+        val first = matches.firstOrNull() ?: return
+        android.app.AlertDialog.Builder(host, host.dialogTheme)
+            .setTitle("Saved entrance found")
+            .setMessage("Route straight to ${first.displayTitle} for $label?")
+            .setPositiveButton("Use Entrance") { _, _ ->
+                setDestination(
+                    GeoPoint(first.lat, first.lng),
+                    "$label · ${first.displayTitle}",
+                    keepNavState = false,
+                    startNavOnReady = false,
+                )
+            }
+            .setNegativeButton("Keep Destination", null)
+            .show()
     }
 
     companion object {

@@ -50,6 +50,20 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
     private var roadSegments: List<RideHistoryAnalysis.Observation?>? = null
     private var drawnRoadPoints = FloatArray(0)
     internal var onObservationTap: ((List<RideHistoryAnalysis.Observation>) -> Unit)? = null
+    private var replayCursorIndex: Int = -1
+    private var replayAccuracyM: Float? = null
+    private var problemSpotIndices: Set<Int> = emptySet()
+
+    fun setReplayCursor(index: Int, accuracyM: Float? = null) {
+        replayCursorIndex = index
+        replayAccuracyM = accuracyM
+        invalidate()
+    }
+
+    fun setProblemSpots(indices: Set<Int>) {
+        problemSpotIndices = indices
+        invalidate()
+    }
 
 
     // Zoom and pan for the full-screen map.
@@ -267,6 +281,35 @@ class RouteView(ctx: Context, private val thumbnail: Boolean = false, private va
             canvas.drawText(text, fx, by + 1 * d, label)
             dot.color = Color.rgb(255, 138, 138)
             canvas.drawCircle(fx, fy, 3 * d, dot)
+        }
+
+        // Problem spot markers (reroutes, low GPS accuracy, RoadSense impacts).
+        if (problemSpotIndices.isNotEmpty()) {
+            for (idx in problemSpotIndices) {
+                if (idx !in points.indices) continue
+                val px = pts[2 * idx]
+                val py = pts[2 * idx + 1]
+                dot.color = Color.rgb(18, 19, 24)
+                canvas.drawCircle(px, py, 5.5f * d, dot)
+                dot.color = Color.rgb(245, 184, 74)
+                canvas.drawCircle(px, py, 4f * d, dot)
+            }
+        }
+
+        // Active Ride Replay cursor + GPS accuracy ring.
+        if (replayCursorIndex in points.indices) {
+            val rx = pts[2 * replayCursorIndex]
+            val ry = pts[2 * replayCursorIndex + 1]
+            val accM = replayAccuracyM
+            if (accM != null && accM > 0f) {
+                val radiusPx = (accM * s).toFloat().coerceIn(10 * d, 56 * d)
+                dot.color = Color.argb(46, 63, 182, 255)
+                canvas.drawCircle(rx, ry, radiusPx, dot)
+            }
+            dot.color = Color.WHITE
+            canvas.drawCircle(rx, ry, 8 * d, dot)
+            dot.color = Color.rgb(59, 130, 246)
+            canvas.drawCircle(rx, ry, 5.5f * d, dot)
         }
     }
 

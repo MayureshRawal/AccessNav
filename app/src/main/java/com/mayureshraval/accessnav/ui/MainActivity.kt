@@ -761,6 +761,11 @@ class MainActivity : Activity() {
         swapTo(StopsScreen(this, tripId))
     }
 
+    /** Opens Ride Replay for a recorded trip, with the Trips tab still selected. */
+    fun showReplay(tripId: Long) {
+        swapTo(RideReplayScreen(this, tripId))
+    }
+
     /** Dialog style that matches the app. */
     val dialogTheme: Int
         get() = when {

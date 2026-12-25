@@ -154,7 +154,13 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
         }
         val shareImage = ui.button("Share Image", Ui.Btn.SECONDARY, 44) { trip()?.let { ShareSheet(host, it, route).show() } }
         routeCard = ui.card(mapFrame, modePicker, legend, roadLegend, roadStatus, shareImage, gapDp = 10, padDp = 10)
-        mapsCard = ui.listCard(ui.row("Open In Google Maps", "Directions through sampled GPS points", ui.text("›", 20f, Palette.MUTED)).apply {
+        mapsCard = ui.listCard(
+            ui.row("Replay Ride", "Playback with GPS accuracy, prompts, reroutes & export", ui.text("›", 20f, Palette.MUTED)).apply {
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { host.showReplay(this@TripDetailScreen.id) }
+            },
+            ui.row("Open In Google Maps", "Directions through sampled GPS points", ui.text("›", 20f, Palette.MUTED)).apply {
             isClickable = true
             isFocusable = true
             setOnClickListener { openInMaps() }
@@ -278,18 +284,60 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
             grid.addView(ui.hstack(8, *pair.map { (k, v) -> cell(k, v) }.toTypedArray(), weighted = true))
         }
         if (t.jerks.isNotEmpty()) {
-            val counts = t.jerks.groupingBy { it.condition }.eachCount()
+            val labels = com.mayureshraval.accessnav.roadsense.RoadSenseCorrectionStore.labelsMap(host)
+            val corrected = com.mayureshraval.accessnav.roadsense.RoadSenseCorrections.applyCorrections(t.id, t.jerks, labels)
+            val spots = com.mayureshraval.accessnav.roadsense.RoadSenseCorrections.findRecurringSpots(TripStore.all(host), labels)
+            val counts = corrected.groupingBy { it.condition }.eachCount()
             val summary = counts.entries.joinToString(" · ") { "${it.value} ${it.key.label.lowercase(java.util.Locale.ROOT)}" }
-            grid.addView(ui.button("RoadSense · ${t.jerks.size} observations", Ui.Btn.SECONDARY) {
-                val rows = t.jerks.map {
-                    String.format(java.util.Locale.US, "%s · %.1f m/s² · %.0f km/h\n%.5f, %.5f",
-                        it.condition.label, it.peak, it.speedKmh, it.lat, it.lng)
+                .ifBlank { "All events marked as false alert" }
+            val recurringInRide = corrected.count {
+                com.mayureshraval.accessnav.roadsense.RoadSenseCorrections.matchingSpot(it, spots) != null
+            }
+            val btnLabel = if (recurringInRide > 0) {
+                "RoadSense · ${t.jerks.size} observations ($recurringInRide recurring)"
+            } else {
+                "RoadSense · ${t.jerks.size} observations"
+            }
+            grid.addView(ui.button(btnLabel, Ui.Btn.SECONDARY) {
+                val rows = t.jerks.map { event ->
+                    val key = com.mayureshraval.accessnav.roadsense.RoadSenseCorrections.eventKey(t.id, event)
+                    val correction = labels[key]
+                    val displayLabel = correction?.label ?: event.condition.label
+                    val tag = if (correction != null) " [Edited]" else ""
+                    val spot = if (correction == com.mayureshraval.accessnav.roadsense.RoadCorrectionLabel.FALSE_ALERT) null
+                    else com.mayureshraval.accessnav.roadsense.RoadSenseCorrections.matchingSpot(
+                        event.copy(condition = correction?.condition ?: event.condition),
+                        spots,
+                    )
+                    val spotTag = spot?.let { " · Seen on ${it.rideCount} rides" }.orEmpty()
+                    String.format(
+                        java.util.Locale.US,
+                        "%s%s%s · %.1f m/s² · %.0f km/h\n%.5f, %.5f (tap to relabel)",
+                        displayLabel, tag, spotTag, event.peak, event.speedKmh, event.lat, event.lng,
+                    )
                 }
-                android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle("RoadSense observations")
-                    .setItems(rows.toTypedArray(), null).setPositiveButton("Close", null).show()
+                android.app.AlertDialog.Builder(host, host.dialogTheme)
+                    .setTitle("RoadSense observations")
+                    .setItems(rows.toTypedArray()) { _, idx ->
+                        val chosen = t.jerks[idx]
+                        val options = com.mayureshraval.accessnav.roadsense.RoadCorrectionLabel.entries
+                        val labelsList = options.map { it.label } + "Clear correction (use auto-detected)"
+                        android.app.AlertDialog.Builder(host, host.dialogTheme)
+                            .setTitle("Relabel event")
+                            .setItems(labelsList.toTypedArray()) { _, optIdx ->
+                                val newLabel = options.getOrNull(optIdx)
+                                com.mayureshraval.accessnav.roadsense.RoadSenseCorrectionStore.setCorrection(host, t.id, chosen, newLabel)
+                                host.toast(if (newLabel != null) "Marked as ${newLabel.label}" else "Correction cleared")
+                                render()
+                            }
+                            .setNegativeButton("Cancel", null)
+                            .show()
+                    }
+                    .setPositiveButton("Close", null)
+                    .show()
             })
             grid.addView(ui.text(summary, 13f, Palette.MUTED))
-            val impacts = t.jerks.filter { it.condition.impact }
+            val impacts = corrected.filter { it.condition.impact }
             val peak = impacts.maxOfOrNull { it.peak }
             if (peak != null) {
                 val rate = if (t.distanceKm > 0) String.format(java.util.Locale.US,

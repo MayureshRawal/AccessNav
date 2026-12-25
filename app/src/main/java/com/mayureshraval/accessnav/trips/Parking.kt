@@ -52,6 +52,28 @@ object Parking {
         store(ctx.applicationContext, lat, lng, Clock.now(), label)
     }
 
+    /**
+     * Explicit rider confirmation when parking in a basement or covered lot
+     * where GPS may have dropped out. Falls back to the provided last-reliable
+     * coordinates, the latest recorded route point, or the previous parked spot.
+     */
+    fun markParkedNow(
+        ctx: Context,
+        label: String? = null,
+        fallbackLat: Double? = null,
+        fallbackLng: Double? = null,
+    ): Parked? {
+        val app = ctx.applicationContext
+        val now = Clock.now()
+        val lastRoute = RouteRecorder.lastPoint
+        val prev = get(app)
+        val lat = fallbackLat ?: lastRoute?.lat ?: prev?.lat ?: return null
+        val lng = fallbackLng ?: lastRoute?.lng ?: prev?.lng ?: return null
+        val cleanLabel = label?.trim()?.takeIf { it.isNotBlank() }
+        store(app, lat, lng, now, cleanLabel)
+        return get(app)
+    }
+
     private fun store(ctx: Context, lat: Double, lng: Double, at: Long, placeHint: String? = null) {
         val app = ctx.applicationContext
         // Persist and publish the coordinates immediately. Reverse geocoding must never
