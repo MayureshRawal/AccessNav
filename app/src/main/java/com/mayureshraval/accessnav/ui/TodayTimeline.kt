@@ -101,8 +101,9 @@ internal object TodayTimeline {
                     body.addView(ui.button("▶ Play timeline on Google Maps", Ui.Btn.PRIMARY, 46) {
                         val dayEvents = trips.flatMap { com.mayureshraval.accessnav.trips.RideEventLog.load(app, it.id) }
                             .sortedBy { it.atMs }
+                        val dayJerks = trips.flatMap { it.jerks }.sortedBy { it.at }
                         dialog.dismiss()
-                        host.playTimelineOnMap("$dayLabel · full timeline", allDayPts, dayEvents)
+                        host.playTimelineOnMap("$dayLabel · full timeline", allDayPts, dayEvents, dayJerks)
                     })
                 }
                 body.addView(ui.button("Export day", Ui.Btn.SECONDARY, 44) {
@@ -131,9 +132,17 @@ internal object TodayTimeline {
                     })
                     val recorded = routes[trip.id].orEmpty()
                     if (recorded.size >= 2) {
-                        card.addView(ui.button("Open in Google Maps", Ui.Btn.SECONDARY, 44) {
-                            TripMapExport.openDirections(host, recorded)
-                        })
+                        card.addView(ui.hstack(6,
+                            ui.button("▶ Play on Maps", Ui.Btn.PRIMARY, 42) {
+                                val rideEvents = com.mayureshraval.accessnav.trips.RideEventLog.load(app, trip.id)
+                                dialog.dismiss()
+                                host.playTimelineOnMap(TripFormat.title(trip), recorded, rideEvents, trip.jerks)
+                            },
+                            ui.button("Open in Google Maps", Ui.Btn.SECONDARY, 42) {
+                                TripMapExport.openDirections(host, recorded)
+                            },
+                            weighted = true,
+                        ))
                     }
                     body.addView(card)
                     previous = trip

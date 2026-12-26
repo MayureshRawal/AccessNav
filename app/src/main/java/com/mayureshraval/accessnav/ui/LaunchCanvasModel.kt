@@ -122,6 +122,15 @@ object LaunchCanvasModel {
         return list
     }
 
+    fun fontOptions(prefs: Prefs): List<Pair<String, String>> {
+        val list = ArrayList(FONT_OPTIONS)
+        val path = prefs.launchCustomFontPath
+        if (!path.isNullOrBlank() && File(path).exists()) {
+            list += "custom" to "Imported Custom"
+        }
+        return list
+    }
+
     fun resolveTypeface(prefs: Prefs, item: CanvasItem): Typeface? {
         val style = when {
             item.bold && item.italic -> Typeface.BOLD_ITALIC
@@ -129,10 +138,11 @@ object LaunchCanvasModel {
             item.italic -> Typeface.ITALIC
             else -> Typeface.NORMAL
         }
-        val imported = prefs.launchCustomFontPath?.takeIf { item.font == "custom" && File(it).exists() }
+        val importedPath = prefs.launchCustomFontPath?.takeIf { File(it).exists() }
+        val useImported = importedPath != null && (item.font == "custom" || (item.font == "global" && prefs.launchFont == "custom"))
         return when {
-            imported != null -> runCatching {
-                val base = Typeface.createFromFile(imported)
+            useImported -> runCatching {
+                val base = Typeface.createFromFile(importedPath!!)
                 Typeface.create(base, style)
             }.getOrNull()
             item.font == "system" -> Typeface.create("sans-serif", style)
@@ -140,6 +150,8 @@ object LaunchCanvasModel {
             item.font == "serif" -> Typeface.create("serif", style)
             item.font == "mono" -> Typeface.create("monospace", style)
             item.font == "condensed" -> Typeface.create("sans-serif-condensed", style)
+            item.font == "global" && prefs.launchFont != "global" && prefs.launchFont != "custom" ->
+                resolveTypeface(prefs, item.copy(font = prefs.launchFont))
             else -> Typeface.create(Typeface.DEFAULT, style)
         }
     }

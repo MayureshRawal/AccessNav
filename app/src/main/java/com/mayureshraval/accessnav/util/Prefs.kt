@@ -883,4 +883,9 @@ class Prefs(context: Context) {
     var launchCanvasItemsJson: String
         get() = sp.getString("launch_canvas_items_json", "") ?: ""
         set(v) = sp.edit().putString("launch_canvas_items_json", v).apply()
+
+    /** Wallpaper scale mode for the launch screen: "fit", "fill", or "stretch". */
+    var launchWallpaperScale: String
+        get() = sp.getString("launch_wallpaper_scale", "fit") ?: "fit"
+        set(v) = sp.edit().putString("launch_wallpaper_scale", v).apply()
 }

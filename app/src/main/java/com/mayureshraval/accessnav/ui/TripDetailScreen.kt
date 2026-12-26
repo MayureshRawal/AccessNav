@@ -155,6 +155,20 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
         val shareImage = ui.button("Share Image", Ui.Btn.SECONDARY, 44) { trip()?.let { ShareSheet(host, it, route).show() } }
         routeCard = ui.card(mapFrame, modePicker, legend, roadLegend, roadStatus, shareImage, gapDp = 10, padDp = 10)
         mapsCard = ui.listCard(
+            ui.row("Play on Google Maps", "Smooth turn-by-turn replay with speed slider, 3D & RoadSense", ui.text("›", 20f, Palette.MUTED)).apply {
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    val ride = trip() ?: return@setOnClickListener
+                    val pts = RouteStore.points(host, ride)
+                    if (pts.size < 2) {
+                        host.toast("Not enough GPS points for this ride")
+                        return@setOnClickListener
+                    }
+                    val events = com.mayureshraval.accessnav.trips.RideEventLog.load(host, ride.id)
+                    host.playTimelineOnMap(TripFormat.title(ride), pts, events, ride.jerks)
+                }
+            },
             ui.row("Replay Ride", "Playback with GPS accuracy, prompts, reroutes & export", ui.text("›", 20f, Palette.MUTED)).apply {
                 isClickable = true
                 isFocusable = true

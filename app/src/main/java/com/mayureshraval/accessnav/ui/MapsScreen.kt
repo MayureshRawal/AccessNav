@@ -206,6 +206,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var timelinePlayBtn: android.widget.Button? = null
     private var timelineCompassBtn: android.widget.Button? = null
     private var timelineVoiceBtn: android.widget.Button? = null
+    private var timeline3dBtn: android.widget.Button? = null
+    private var timelineMinimized = false
+    private var timelineHideAll = false
+    private var timelineBody: LinearLayout? = null
+    private var timelineMinRow: LinearLayout? = null
+    private var timelineMinStatus: TextView? = null
+    private var timelineMinPlayBtn: android.widget.Button? = null
+    private var timelineExitHideAllPill: TextView? = null
+    private var timelineJerks: List<com.mayureshraval.accessnav.roadsense.Jerk> = emptyList()
     private val timelineTicker = object : Runnable {
         override fun run() {
             if (!timelinePlaying || practiceRide == null) return
@@ -1051,35 +1060,98 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             if (!timelineVoiceOn) practiceRide?.voice?.pauseAudio()
         }
         timelineVoiceBtn = voiceToggleBtn
-        val recenterReplayBtn = ui.button("⌖ Re-centre", Ui.Btn.SECONDARY, 38) {
+        val recenterReplayBtn = ui.button("⌖", Ui.Btn.SECONDARY, 38) {
             followScooter = true
             focusReplayCamera()
         }
-        practiceControls = ui.vstack(4,
-            practiceDistance,
+        val mode3dReplayBtn = ui.button(if (is3dTilt || flyover3dOn) "3D On" else "3D", Ui.Btn.SECONDARY, 38) {
+            toggleFlyover3d()
+            timeline3dBtn?.text = if (is3dTilt || flyover3dOn) "3D On" else "3D"
+        }
+        timeline3dBtn = mode3dReplayBtn
+        val roadSenseReplayBtn = ui.button("RoadSense", Ui.Btn.SECONDARY, 38) {
+            showReplayRoadSenseDialog()
+        }
+        val hideAllRideBtn = ui.button("Ride", Ui.Btn.SECONDARY, 38) {
+            timelineHideAll = true
+            syncReplayBarVisibility()
+        }
+        val minStatus = ui.text("", 12f, Palette.TEXT, Ui.Weight.BOLD).apply {
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        timelineMinStatus = minStatus
+        val minPlayBtn = ui.button("Pause", Ui.Btn.PRIMARY, 36) { toggleTimelinePlay() }
+        timelineMinPlayBtn = minPlayBtn
+        val minRow = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(minPlayBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(36)).apply { marginEnd = ui.dp(6) })
+            addView(minStatus, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = ui.dp(6) })
+            addView(ui.button("⌃", Ui.Btn.SECONDARY, 36) {
+                timelineMinimized = false
+                syncReplayBarVisibility()
+            }, LinearLayout.LayoutParams(ui.dp(42), ui.dp(36)).apply { marginEnd = ui.dp(4) })
+            addView(ui.button("✕", Ui.Btn.SECONDARY, 36) { stopPractice(resumeNavigation = true) },
+                LinearLayout.LayoutParams(ui.dp(42), ui.dp(36)))
+            visibility = View.GONE
+        }
+        timelineMinRow = minRow
+        val body = ui.vstack(5,
+            LinearLayout(ui.ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(practiceDistance, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(ui.button("⌄", Ui.Btn.SECONDARY, 32) {
+                    timelineMinimized = true
+                    syncReplayBarVisibility()
+                }, LinearLayout.LayoutParams(ui.dp(42), ui.dp(32)))
+            },
             speedLbl,
             speedSeek,
-            ui.hstack(6,
+            ui.hstack(5,
                 compassToggleBtn,
                 voiceToggleBtn,
+                mode3dReplayBtn,
                 recenterReplayBtn,
                 weighted = true,
             ),
-            ui.hstack(6,
+            ui.hstack(5,
                 playPauseBtn,
-                ui.button("Reset", Ui.Btn.SECONDARY, 40) {
+                hideAllRideBtn,
+                roadSenseReplayBtn,
+                ui.button("Reset", Ui.Btn.SECONDARY, 38) {
                     timelinePlaying = false
                     uiHandler.removeCallbacks(timelineTicker)
                     timelinePlayBtn?.text = "Play"
+                    timelineMinPlayBtn?.text = "Play"
                     timelineSeenAnomalies.clear()
                     timelineLastSpokenMs = timelinePoints.firstOrNull()?.at?.minus(1L) ?: Long.MIN_VALUE
                     practiceRide?.let { movePractice(it.route.at(0.0), reset = true) }
                     focusReplayCamera()
                 },
-                ui.button("Exit", Ui.Btn.SECONDARY, 40) { stopPractice(resumeNavigation = true) },
+                ui.button("Exit", Ui.Btn.SECONDARY, 38) { stopPractice(resumeNavigation = true) },
+                weighted = true,
             ),
-        ).apply {
-            background = ui.floatingPanel(Palette.SHEET, 14, Palette.BORDER)
+        )
+        timelineBody = body
+        val exitHideAll = ui.text("✕ Show Controls", 12f, 0xFFFFFFFF.toInt(), Ui.Weight.BOLD).apply {
+            gravity = Gravity.CENTER
+            setPadding(ui.dp(14), ui.dp(9), ui.dp(14), ui.dp(9))
+            background = ui.pressable(Palette.ACCENT, 20, Palette.ACCENT)
+            elevation = ui.dp(10).toFloat()
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            setOnClickListener {
+                timelineHideAll = false
+                syncReplayBarVisibility()
+            }
+        }
+        timelineExitHideAllPill = exitHideAll
+        practiceControls = ui.vstack(0, minRow, body).apply {
+            background = ui.floatingPanel(Palette.SHEET, 16, Palette.BORDER)
+            elevation = ui.dp(12).toFloat()
             setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(8))
             visibility = View.GONE
         }
@@ -1092,9 +1164,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             })
             addView(navThenPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = ui.dp(4)
-            })
-            addView(practiceControls, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = ui.dp(6)
             })
             addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
                 if (visibility == View.VISIBLE && (navActive || externalNavSnap != null)) {
@@ -2043,6 +2112,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         api3dContainer.addView(bottomStack, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
             setMargins(ui.dp(8), 0, ui.dp(8), ui.dp(8))
         })
+        api3dContainer.addView(practiceControls, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
+            setMargins(ui.dp(10), 0, ui.dp(10), ui.dp(10))
+        })
+        timelineExitHideAllPill?.let { pill ->
+            api3dContainer.addView(pill, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+                bottomMargin = ui.dp(12)
+            })
+        }
 
         rootContainer.addView(minimalPage, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         rootContainer.addView(api3dContainer, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -2782,8 +2859,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun stopPractice(resumeNavigation: Boolean = false) {
         timelinePlaying = false
+        timelineMinimized = false
+        timelineHideAll = false
         uiHandler.removeCallbacks(timelineTicker)
         timelinePlayBtn?.text = "Play"
+        timelineMinPlayBtn?.text = "Play"
+        timelineExitHideAllPill?.visibility = View.GONE
         pendingTimelineReplay = null
         val practice = practiceRide ?: return
         practiceRide = null
@@ -2800,6 +2881,52 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
     }
 
+    private fun syncReplayBarVisibility() {
+        val active = practiceRide != null
+        if (!active) {
+            practiceControls.visibility = View.GONE
+            timelineExitHideAllPill?.visibility = View.GONE
+            return
+        }
+        if (timelineHideAll) {
+            practiceControls.visibility = View.GONE
+            navTopWrap.visibility = View.GONE
+            timelineExitHideAllPill?.visibility = View.VISIBLE
+        } else {
+            timelineExitHideAllPill?.visibility = View.GONE
+            navTopWrap.visibility = View.VISIBLE
+            practiceControls.visibility = View.VISIBLE
+            timelineMinRow?.visibility = if (timelineMinimized) View.VISIBLE else View.GONE
+            timelineBody?.visibility = if (timelineMinimized) View.GONE else View.VISIBLE
+        }
+        val playTxt = if (timelinePlaying) "Pause" else "Play"
+        timelinePlayBtn?.text = playTxt
+        timelineMinPlayBtn?.text = playTxt
+        timeline3dBtn?.text = if (is3dTilt || flyover3dOn) "3D On" else "3D"
+    }
+
+    private fun showReplayRoadSenseDialog() {
+        val pos = currentPos
+        val events = timelineJerks
+        if (events.isEmpty()) {
+            host.toast("No RoadSense events recorded for this ride")
+            return
+        }
+        val nearby = if (pos != null) {
+            events.filter { distanceMeters(pos, GeoPoint(it.lat, it.lng)) <= 250.0 }
+        } else emptyList()
+        val list = if (nearby.isNotEmpty()) nearby else events.take(20)
+        val header = if (nearby.isNotEmpty()) "Nearby RoadSense (${nearby.size} within 250 m)" else "RoadSense events (${events.size} total)"
+        val rows = list.map { e ->
+            String.format(Locale.US, "%s · %s · %.0f km/h (peak %.1f)", e.condition.label, e.severity, e.speedKmh, e.peak)
+        }.toTypedArray()
+        android.app.AlertDialog.Builder(host, host.dialogTheme)
+            .setTitle(header)
+            .setItems(rows, null)
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
     /**
      * Replays a recorded ride or an entire day's timeline directly on Google Maps
      * with smooth bike motion, real recorded speed × slider factor, live turn-by-turn
@@ -2809,6 +2936,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         label: String,
         points: List<com.mayureshraval.accessnav.trips.RoutePoint>,
         events: List<ReplayEvent> = emptyList(),
+        jerks: List<com.mayureshraval.accessnav.roadsense.Jerk> = emptyList(),
     ) {
         if (points.size < 2) {
             host.toast("Not enough GPS points to replay on Google Maps")
@@ -2816,6 +2944,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         if (!mapReady) {
             pendingTimelineReplay = Triple(label, points, events)
+            timelineJerks = jerks
             host.toast("Loading Google Maps for timeline replay…")
             return
         }
@@ -2829,8 +2958,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         timelinePoints = points
         timelineEvents = events
+        timelineJerks = jerks
         timelineCumDist = cum
         timelineSeenAnomalies.clear()
+        timelineMinimized = false
+        timelineHideAll = false
         timelineLastSpokenMs = points.first().at - 1L
         timelineLastHeading = com.mayureshraval.accessnav.trips.RideReplay.bearingDeg(points[0], points[1])
         northUpLocked = timelineNorthUp
@@ -2860,7 +2992,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         pushRouteToJs(geoPts, geoPts.last(), label, fitCamera = false)
         val route = RoutePractice(geoPts.map { it.toNav() }, steps)
         val testVoice = VoiceGuidance(host).apply {
-            mode = prefs.voiceMode
+            mode = if (timelineVoiceOn) prefs.voiceMode else Prefs.VOICE_MUTE
             speechVolume = prefs.navVoiceVolume
             speechLocale = prefs.navVoiceLocale
         }
@@ -2869,7 +3001,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         jsEval("setPracticeMode(true, true);")
         movePractice(route.at(0.0), reset = true)
         timelinePlaying = true
-        timelinePlayBtn?.text = "Pause"
+        syncReplayBarVisibility()
+        focusReplayCamera()
         uiHandler.removeCallbacks(timelineTicker)
         uiHandler.postDelayed(timelineTicker, 120L)
     }
@@ -2877,15 +3010,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun toggleTimelinePlay() {
         val practice = practiceRide ?: return
         timelinePlaying = !timelinePlaying
-        timelinePlayBtn?.text = if (timelinePlaying) "Pause" else "Play"
         uiHandler.removeCallbacks(timelineTicker)
         if (timelinePlaying) {
             if (practice.position.metres >= practice.route.length - 1.0) {
+                timelineSeenAnomalies.clear()
                 timelineLastSpokenMs = timelinePoints.firstOrNull()?.at?.minus(1L) ?: Long.MIN_VALUE
                 movePractice(practice.route.at(0.0), reset = true)
             }
             uiHandler.postDelayed(timelineTicker, 100L)
         }
+        syncReplayBarVisibility()
     }
 
     private fun advanceTimelineTick() {
@@ -2894,7 +3028,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val totalM = practice.route.length
         if (curM >= totalM) {
             timelinePlaying = false
-            timelinePlayBtn?.text = "Play"
+            syncReplayBarVisibility()
             return
         }
         // Match the actual recorded speed at this distance along the timeline (fallback 30 km/h).
@@ -2922,7 +3056,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         if (followScooter) focusReplayCamera()
         checkReplayAnomalies(segIdx)
-        practiceDistance.text = String.format(
+        val statusTxt = String.format(
             Locale.US,
             "%s · %s / %s (%.2f×)",
             if (timelinePlaying) "Playing" else "Paused",
@@ -2930,9 +3064,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             formatDist(totalM),
             timelineSpeedFactor,
         )
+        practiceDistance.text = statusTxt
+        timelineMinStatus?.text = statusTxt
+        timelinePlayBtn?.text = if (timelinePlaying) "Pause" else "Play"
+        timelineMinPlayBtn?.text = if (timelinePlaying) "Pause" else "Play"
         if (nextM >= totalM) {
             timelinePlaying = false
-            timelinePlayBtn?.text = "Play"
+            syncReplayBarVisibility()
         }
     }
 
@@ -7306,6 +7444,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun navigateToInspectedPlace(autoStartNav: Boolean) {
         val p = inspectedPlace ?: return
+        if (practiceRide != null) stopPractice(resumeNavigation = false)
         val label = p.name.takeUnless { it == "Loading place info…" } ?: "Selected Place"
         val query = if (p.info.isNotBlank()) "$label, ${p.info}" else label
         setDestination(
@@ -7883,7 +8022,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             val guidance = ride.guidance ?: return
             searchBar.visibility = View.GONE
             pinBanner.visibility = View.GONE
-            navTopWrap.visibility = View.VISIBLE
+            inspectTopCard.visibility = if (inspectedPlace != null) View.VISIBLE else View.GONE
+            inspectedPlace?.let { p ->
+                inspectTopTitle.text = p.name
+                inspectTopInfo.text = p.info
+            }
+            navTopWrap.visibility = if (timelineHideAll) View.GONE else View.VISIBLE
             navStatusBadge.text = "TEST RIDE"
             navStatusBadge.setTextColor(0xFFFFE08A.toInt())
             navStatusBadge.visibility = View.VISIBLE
@@ -7893,7 +8037,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             navThenText.text = guidance.nextInstruction?.let { "Then · $it" }
             navThenPill.visibility = if (guidance.nextInstruction.isNullOrBlank()) View.GONE else View.VISIBLE
             renderFlyoverCue(ride.flyover, showHeight = false)
-            practiceControls.visibility = View.VISIBLE
+            syncReplayBarVisibility()
             hideBikeBanner()
             fasterAltBanner.visibility = View.GONE
             navSpeedBubble.visibility = View.GONE

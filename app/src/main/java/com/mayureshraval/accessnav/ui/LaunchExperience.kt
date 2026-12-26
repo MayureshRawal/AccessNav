@@ -84,17 +84,26 @@ internal class LaunchLayout(context: android.content.Context, private val prefs:
         private set
 
     private val backdrop = ImageView(context).apply {
-        scaleType = ImageView.ScaleType.FIT_CENTER
         setBackgroundColor(prefs.customThemeBackground.takeIf { it != 0 } ?: Color.BLACK)
         prefs.customThemeImage?.let { setImageURI(Uri.parse(it)) }
     }
 
+    private fun applyWallpaperScale() {
+        backdrop.scaleType = when (prefs.launchWallpaperScale) {
+            "fill" -> ImageView.ScaleType.CENTER_CROP
+            "stretch" -> ImageView.ScaleType.FIT_XY
+            else -> ImageView.ScaleType.FIT_CENTER
+        }
+    }
+
     init {
+        applyWallpaperScale()
         addView(backdrop, LayoutParams(-1, -1))
         refresh()
     }
 
     fun refresh(overrideItems: List<CanvasItem>? = null) {
+        applyWallpaperScale()
         if (overrideItems != null) items = overrideItems.toMutableList()
         else items = LaunchCanvasModel.load(prefs)
 

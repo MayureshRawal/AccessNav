@@ -222,7 +222,7 @@ class RideScreen(host: MainActivity) : Screen(host) {
             addView(scooterImg, LinearLayout.LayoutParams(ui.dp(132), ui.dp(84)))
         }
 
-        view = host.page(header, bondedCard, lowRangeCard, panel.view, panel.chips, roadSense.view, scooterHeroCard, linkButton, musicStrip.view, rideCard, monthCard.view)
+        view = host.page(header, scooterHeroCard, linkButton, bondedCard, lowRangeCard, panel.view, panel.chips, roadSense.view, musicStrip.view, rideCard, monthCard.view)
         // The month card only fills spare room: re-checked whenever the page is laid out.
         view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitMonthCard() }
     }

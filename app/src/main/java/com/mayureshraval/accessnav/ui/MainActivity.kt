@@ -254,6 +254,8 @@ class MainActivity : Activity() {
         }
     }
 
+    var onLaunchCustomFontImported: (() -> Unit)? = null
+
     private fun saveLaunchCustomFont(uri: Uri) {
         Thread {
             val saved = try {
@@ -277,6 +279,7 @@ class MainActivity : Activity() {
                     prefs.launchCustomFontPath = saved
                     prefs.launchFont = "custom"
                     toast("Launch screen font imported")
+                    onLaunchCustomFontImported?.invoke()
                     current?.onShow()
                 }
             }
@@ -761,10 +764,11 @@ class MainActivity : Activity() {
         label: String,
         points: List<com.mayureshraval.accessnav.trips.RoutePoint>,
         events: List<com.mayureshraval.accessnav.trips.ReplayEvent> = emptyList(),
+        jerks: List<com.mayureshraval.accessnav.roadsense.Jerk> = emptyList(),
     ) {
         showTab(Tab.MAPS)
         val maps = screen("maps") { MapsScreen(this) } as MapsScreen
-        maps.startTimelineReplay(label, points, events)
+        maps.startTimelineReplay(label, points, events, jerks)
     }
 
     /** A titled explanation, for the ⓘ notes. */
