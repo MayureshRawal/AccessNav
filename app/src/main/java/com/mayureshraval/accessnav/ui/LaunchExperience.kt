@@ -19,6 +19,7 @@ import com.mayureshraval.accessnav.util.Prefs
 object LaunchExperience {
     fun show(activity: Activity, prefs: Prefs) {
         val image = prefs.customThemeImage?.takeIf { it.isNotBlank() } ?: return
+        if (loadSafeDrawable(activity, image) == null) return
         val decor = activity.window.decorView as? ViewGroup ?: return
         val overlay = LaunchLayout(activity, prefs).apply {
             layoutParams = ViewGroup.LayoutParams(-1, -1)
@@ -65,6 +66,17 @@ object LaunchExperience {
             }
         })
     }
+
+    /** Eagerly opens and decodes an image URI so stale restored content:// URIs never throw in ImageView.onMeasure(). */
+    internal fun loadSafeDrawable(context: android.content.Context, uriStr: String): android.graphics.drawable.Drawable? {
+        return runCatching {
+            val uri = Uri.parse(uriStr)
+            if (uri.scheme == "file" && !java.io.File(uri.path ?: return null).isFile) return null
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                android.graphics.drawable.Drawable.createFromStream(stream, uriStr)
+            }
+        }.getOrNull()
+    }
 }
 
 /**
@@ -86,7 +98,7 @@ internal class LaunchLayout(context: android.content.Context, private val prefs:
     private val backdrop = ImageView(context).apply {
         setBackgroundColor(prefs.customThemeBackground.takeIf { it != 0 } ?: Color.BLACK)
         prefs.customThemeImage?.takeIf { it.isNotBlank() }?.let { uriStr ->
-            runCatching { setImageURI(Uri.parse(uriStr)) }
+            LaunchExperience.loadSafeDrawable(context, uriStr)?.let { setImageDrawable(it) }
         }
     }
 
@@ -137,7 +149,9 @@ internal class LaunchLayout(context: android.content.Context, private val prefs:
                 }
                 CanvasItemKind.IMAGE -> ImageView(context).apply {
                     scaleType = ImageView.ScaleType.FIT_CENTER
-                    item.imageUri?.let { runCatching { setImageURI(Uri.parse(it)) } }
+                    item.imageUri?.takeIf { it.isNotBlank() }?.let { uriStr ->
+                        LaunchExperience.loadSafeDrawable(context, uriStr)?.let { setImageDrawable(it) }
+                    }
                     if (item.shadow && item.shadowRadius > 0f) {
                         elevation = dp(item.shadowRadius.toInt().coerceAtMost(12)).toFloat()
                     }
