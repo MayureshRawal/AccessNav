@@ -90,10 +90,39 @@ object AppLog {
         Thread.setDefaultUncaughtExceptionHandler(CrashHandler(prev))
     }
 
+    private fun lastCrashFile(d: File) = File(d.parentFile ?: d, "last_crash.txt")
+
+    fun saveLastCrash(ctx: Context, e: Throwable) {
+        try {
+            val f = File(ctx.applicationContext.filesDir, "last_crash.txt")
+            f.writeText(
+                "Time: ${Date()}\n" +
+                    "Version: ${runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull()}\n\n" +
+                    Log.getStackTraceString(e),
+            )
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun readLastCrash(ctx: Context): String? = runCatching {
+        val f = File(ctx.applicationContext.filesDir, "last_crash.txt")
+        if (f.isFile) f.readText().take(8000) else null
+    }.getOrNull()
+
+    fun clearLastCrash(ctx: Context) {
+        runCatching { File(ctx.applicationContext.filesDir, "last_crash.txt").delete() }
+    }
+
     private class CrashHandler(private val prev: Thread.UncaughtExceptionHandler?) : Thread.UncaughtExceptionHandler {
         override fun uncaughtException(t: Thread, e: Throwable) {
             try {
-                d("CRASH", "Uncaught exception on thread ${t.name}: " + Log.getStackTraceString(e))
+                val trace = Log.getStackTraceString(e)
+                dir?.let { d ->
+                    runCatching {
+                        lastCrashFile(d).writeText("Thread: ${t.name}\nTime: ${Date()}\n\n$trace")
+                    }
+                }
+                d("CRASH", "Uncaught exception on thread ${t.name}: $trace")
                 flushNow()
             } catch (_: Throwable) {
             }

@@ -65,6 +65,9 @@ object Backup {
     /** Top-level folders inside filesDir excluded from backup (re-downloadable or recursive). */
     private val SKIP_DIRS = setOf("flyovers", "backups")
 
+    /** Local diagnostic files excluded from backup/restore. */
+    private val SKIP_FILES = setOf("last_crash.txt")
+
     private val lock = Any()
 
     /** Computes a quick summary of all app data included in the complete export. */
@@ -135,7 +138,7 @@ object Backup {
         val root = app.filesDir
         return root.walkTopDown()
             .onEnter { dir -> dir == root || dir.name !in SKIP_DIRS }
-            .filter { it.isFile && !it.name.endsWith(".tmp") }
+            .filter { it.isFile && !it.name.endsWith(".tmp") && it.name !in SKIP_FILES }
             .toList()
     }
 

@@ -97,36 +97,130 @@ class MainActivity : Activity() {
         AppLog.attach(this)
         AppLog.installCrashLogger()
         prefs = Prefs(this)
-        val mode = themeMode()
-        val light = mode == Palette.Mode.LIGHT || mode == Palette.Mode.PAPER
-        Palette.apply(this, mode, prefs.accent)
-        runCatching { AppIcon.apply(this, prefs.appIconColor, Palette.ACCENT) }
-        setTheme(if (light) R.style.Theme_MayureshNav_Light else R.style.Theme_MayureshNav)
-        super.onCreate(savedInstanceState)
-        pendingRideExport = savedInstanceState?.getBundle("rideExport")?.let { TripMapExport.SaveRequest.fromBundle(it) }
-        ui = Ui(this)
-        setContentView(buildRoot())
-        styleSystemBars(light)
-        // After a theme change the app reopens on the tab it was on.
-        val reopen = savedInstanceState?.getString(STATE_TAB)?.let { n -> Tab.entries.firstOrNull { it.name == n } }
-        showTab(reopen ?: Tab.RIDE)
-        val afterUpdate = com.mayureshraval.accessnav.update.PostUpdate.consumeFirstLaunch(this, intent)
-        if (savedInstanceState == null && !afterUpdate) {
-            runCatching { LaunchExperience.show(this, prefs) }
-                .onFailure { AppLog.d("Launch", "Skipped launch overlay after error: $it") }
+        if (savedInstanceState == null && !intent.getBooleanExtra("skip_crash_screen", false)) {
+            val prevCrash = AppLog.readLastCrash(this)
+            if (!prevCrash.isNullOrBlank()) {
+                super.onCreate(savedInstanceState)
+                showCrashRecovery(prevCrash)
+                return
+            }
         }
-        getSystemService(android.app.NotificationManager::class.java)
-            ?.cancel(com.mayureshraval.accessnav.update.PostUpdate.NOTIFICATION)
-        if (savedInstanceState == null) checkForUpdateOnLaunch()
-        openRefillFrom(intent)
-        openMaintenanceFrom(intent)
-        com.mayureshraval.accessnav.maint.MaintNotifier.schedule(this)
-        Thread { com.mayureshraval.accessnav.papers.PaperNotifier.check(applicationContext) }.start()
-        // Kept for the whole time the app is open, so the Bluetooth popup also
-        // closes when Bluetooth is turned on from Android's own prompt.
-        val filter = android.content.IntentFilter(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED)
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(bluetoothReceiver, filter, RECEIVER_NOT_EXPORTED)
-        else registerReceiver(bluetoothReceiver, filter)
+        try {
+            val mode = themeMode()
+            val light = mode == Palette.Mode.LIGHT || mode == Palette.Mode.PAPER
+            Palette.apply(this, mode, prefs.accent)
+            runCatching { AppIcon.apply(this, prefs.appIconColor, Palette.ACCENT) }
+            setTheme(if (light) R.style.Theme_MayureshNav_Light else R.style.Theme_MayureshNav)
+            super.onCreate(savedInstanceState)
+            pendingRideExport = savedInstanceState?.getBundle("rideExport")?.let { TripMapExport.SaveRequest.fromBundle(it) }
+            ui = Ui(this)
+            setContentView(buildRoot())
+            styleSystemBars(light)
+            // After a theme change the app reopens on the tab it was on.
+            val reopen = savedInstanceState?.getString(STATE_TAB)?.let { n -> Tab.entries.firstOrNull { it.name == n } }
+            showTab(reopen ?: Tab.RIDE)
+            val afterUpdate = com.mayureshraval.accessnav.update.PostUpdate.consumeFirstLaunch(this, intent)
+            if (savedInstanceState == null && !afterUpdate) {
+                runCatching { LaunchExperience.show(this, prefs) }
+                    .onFailure { AppLog.d("Launch", "Skipped launch overlay after error: $it") }
+            }
+            getSystemService(android.app.NotificationManager::class.java)
+                ?.cancel(com.mayureshraval.accessnav.update.PostUpdate.NOTIFICATION)
+            if (savedInstanceState == null) checkForUpdateOnLaunch()
+            openRefillFrom(intent)
+            openMaintenanceFrom(intent)
+            com.mayureshraval.accessnav.maint.MaintNotifier.schedule(this)
+            Thread { com.mayureshraval.accessnav.papers.PaperNotifier.check(applicationContext) }.start()
+            // Kept for the whole time the app is open, so the Bluetooth popup also
+            // closes when Bluetooth is turned on from Android's own prompt.
+            val filter = android.content.IntentFilter(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED)
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(bluetoothReceiver, filter, RECEIVER_NOT_EXPORTED)
+            else registerReceiver(bluetoothReceiver, filter)
+        } catch (t: Throwable) {
+            AppLog.saveLastCrash(this, t)
+            AppLog.d("CRASH", "onCreate failed: ${android.util.Log.getStackTraceString(t)}")
+            runCatching { super.onCreate(savedInstanceState) }
+            showCrashRecovery(android.util.Log.getStackTraceString(t))
+        }
+    }
+
+    private fun showCrashRecovery(trace: String) {
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xFF0A0F18.toInt())
+            setPadding(pad, pad * 2, pad, pad)
+        }
+        val title = android.widget.TextView(this).apply {
+            text = "SuperAccess hit a startup error"
+            textSize = 20f
+            setTextColor(0xFFF87171.toInt())
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }
+        val hint = android.widget.TextView(this).apply {
+            text = "Your rides, odometer, fuel, and RoadSense data are safe. Copy the error below to send to support, or reset only the theme/launch overlay."
+            textSize = 13f
+            setTextColor(0xFFCBD5E1.toInt())
+            setPadding(0, pad / 2, 0, pad)
+        }
+        val copyBtn = android.widget.Button(this).apply {
+            text = "Copy Error Log"
+            setOnClickListener {
+                val cm = getSystemService(android.content.ClipboardManager::class.java)
+                cm?.setPrimaryClip(android.content.ClipData.newPlainText("AccessNav Crash", trace))
+                toast("Copied error log")
+            }
+        }
+        val resetThemeBtn = android.widget.Button(this).apply {
+            text = "Reset Theme & Launch Overlay"
+            setOnClickListener {
+                prefs.customThemeImage = null
+                prefs.customThemeColors = null
+                prefs.customThemeBackground = 0
+                prefs.customThemeSecondary = 0
+                prefs.customThemeHighlight = 0
+                prefs.launchCanvasItemsJson = ""
+                prefs.launchCustomFontPath = null
+                prefs.theme = Prefs.THEME_DARK
+                prefs.accent = "blue"
+                AppLog.clearLastCrash(this@MainActivity)
+                startActivity(Intent(this@MainActivity, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                    putExtra("skip_crash_screen", true)
+                })
+                finish()
+            }
+        }
+        val retryBtn = android.widget.Button(this).apply {
+            text = "Continue Anyway"
+            setOnClickListener {
+                AppLog.clearLastCrash(this@MainActivity)
+                startActivity(Intent(this@MainActivity, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                    putExtra("skip_crash_screen", true)
+                })
+                finish()
+            }
+        }
+        val logText = android.widget.TextView(this).apply {
+            text = trace
+            textSize = 11f
+            typeface = android.graphics.Typeface.MONOSPACE
+            setTextColor(0xFFE2E8F0.toInt())
+            setTextIsSelectable(true)
+            setPadding(pad / 2, pad / 2, pad / 2, pad / 2)
+            setBackgroundColor(0xFF111827.toInt())
+        }
+        val scroll = android.widget.ScrollView(this).apply {
+            addView(logText)
+        }
+        root.addView(title)
+        root.addView(hint)
+        root.addView(copyBtn)
+        root.addView(resetThemeBtn)
+        root.addView(retryBtn)
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = pad / 2 })
+        setContentView(root)
     }
 
     override fun onNewIntent(intent: Intent) {
