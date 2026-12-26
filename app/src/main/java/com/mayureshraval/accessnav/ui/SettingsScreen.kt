@@ -1434,17 +1434,34 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
     private fun backupPage(): SettingsPage {
         val fileValue = ui.text("", 12f, Palette.MUTED)
         val lastValue = ui.text("", 12f, Palette.MUTED)
+        val invScooter = ui.text("Loading…", 12.5f, Palette.TEXT_SOFT)
+        val invRides = ui.text("Loading…", 12.5f, Palette.TEXT_SOFT)
+        val invRoadSense = ui.text("Loading…", 12.5f, Palette.TEXT_SOFT)
+        val invOther = ui.text("Loading…", 12.5f, Palette.TEXT_SOFT)
+        val invSize = ui.text("", 12f, Palette.ACCENT_SOFT, Ui.Weight.MEDIUM)
         val busy = arrayOf(false)
 
         fun refresh() {
             val folder = prefs.backupFolder?.let { android.net.Uri.parse(it) }
-            fileValue.text = if (folder == null) "Not chosen yet"
+            fileValue.text = if (folder == null) "Not chosen yet (auto-snapshot still runs locally)"
             else com.mayureshraval.accessnav.backup.Backup.displayName(host, folder, tree = true) ?: "Chosen folder"
             val last = prefs.backupUri?.let { com.mayureshraval.accessnav.backup.Backup.displayName(host, android.net.Uri.parse(it), tree = false) }
             lastValue.text = if (prefs.backupLastAt > 0) {
                 listOfNotNull(whenText(prefs.backupLastAt), sizeText(prefs.backupLastSize), last).joinToString(" · ")
             } else "Never"
             lastValue.setTextColor(if (prefs.backupLastAt > 0) Palette.OK else Palette.MUTED)
+            Thread {
+                val inv = com.mayureshraval.accessnav.backup.Backup.inspectInventory(host)
+                host.runOnUiThread {
+                    val odoStr = inv.odoKm?.let { "$it km odo" } ?: "Odo not recorded yet"
+                    val barsStr = inv.fuelBars?.let { "$it/5 fuel bars" } ?: "Fuel synced"
+                    invScooter.text = "Scooty & Odo: $odoStr · $barsStr · ${inv.fuelEntries} fill-ups · ${inv.maintItems} reminders"
+                    invRides.text = "Rides: ${inv.trips} trips (${String.format(java.util.Locale.US, "%.1f", inv.totalKm)} km) · ${inv.routes} route maps · ${inv.rideEvents} event logs"
+                    invRoadSense.text = "RoadSense: ${inv.rsEvents} events · ${inv.rsLabels} verified labels · ${inv.rsSamples} samples · ${inv.rsCorrections} corrections"
+                    invOther.text = "Also included: ${inv.papers} papers · ${inv.entrances} saved entrances · ${inv.recentSearches} searches · avatar, fonts & settings"
+                    invSize.text = "Estimated raw size: ${sizeText(inv.estimatedBytes)} (compressed smaller as .zip)"
+                }
+            }.start()
         }
 
         fun backUp() {
@@ -1453,13 +1470,44 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             host.toast("Backing up…")
             Thread {
                 val ok = com.mayureshraval.accessnav.backup.Backup.toSavedFolder(host)
+                com.mayureshraval.accessnav.backup.Backup.writeAutoSnapshot(host)
                 host.runOnUiThread {
                     busy[0] = false
                     refresh()
-                    if (ok) host.toast("Backed up") else {
-                        host.toast("Couldn't save the backup there. Pick the folder again.")
+                    if (ok) host.toast("Complete backup saved") else {
+                        host.toast("Couldn't save to the folder. Pick the folder again.")
                         prefs.backupFolder = null
                         refresh()
+                    }
+                }
+            }.start()
+        }
+
+        fun exportAndShare() {
+            if (busy[0]) return
+            busy[0] = true
+            host.toast("Preparing complete backup .zip…")
+            Thread {
+                runCatching {
+                    com.mayureshraval.accessnav.backup.Backup.exportShareZip(host)
+                }.onSuccess { file ->
+                    host.runOnUiThread {
+                        busy[0] = false
+                        val uri = android.net.Uri.parse("content://${ShareFileProvider.authority(host)}/${file.name}")
+                        val send = android.content.Intent(android.content.Intent.ACTION_SEND)
+                            .setType("application/zip")
+                            .putExtra(android.content.Intent.EXTRA_SUBJECT, "AccessNav Complete Backup (${file.name})")
+                            .putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                            .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        host.startActivity(
+                            android.content.Intent.createChooser(send, "Export Complete Backup")
+                                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                        )
+                    }
+                }.onFailure { err ->
+                    host.runOnUiThread {
+                        busy[0] = false
+                        host.toast("Export failed: ${err.message}")
                     }
                 }
             }.start()
@@ -1483,24 +1531,34 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             isFocusable = true
             setOnClickListener { choose(thenBackUp = false) }
         }
+        val inventoryCard = ui.card().apply {
+            addView(ui.text("What's Included In Complete Export", 14f, Palette.TEXT, Ui.Weight.BOLD))
+            addView(invScooter)
+            addView(invRides)
+            addView(invRoadSense)
+            addView(invOther)
+            addView(invSize)
+        }
         return SettingsPage(
             host, "Backup & Restore",
             listOf(
+                inventoryCard,
+                ui.button("Export & Share Complete Backup (.zip)", Ui.Btn.PRIMARY, 50) { exportAndShare() },
                 ui.listCard(
                     fileRow,
                     ui.row("Last Backup").apply { ((getChildAt(0) as? LinearLayout) ?: this).addView(lastValue) },
-                    ui.switchRow("Back Up After Every Trip", "Makes a fresh backup each time a ride is saved", prefs.backupAfterTrip) {
+                    ui.switchRow("Auto-Backup Rides & Engine Off", "Saves a fresh complete backup after each ride or key shutoff", prefs.backupAfterTrip) {
                         prefs.backupAfterTrip = it
                         if (it && prefs.backupFolder == null) choose(thenBackUp = true)
                     },
                 ),
-                ui.button("Back Up Now", Ui.Btn.PRIMARY, 50) { if (prefs.backupFolder == null) choose(thenBackUp = true) else backUp() },
-                ui.button("Restore From Backup", Ui.Btn.SECONDARY, 50) { restore() },
+                ui.button("Back Up To Folder Now", Ui.Btn.SECONDARY, 48) { if (prefs.backupFolder == null) choose(thenBackUp = true) else backUp() },
+                ui.button("Restore From Backup", Ui.Btn.SECONDARY, 48) { restore() },
                 ui.text(
-                    "Each backup is named with its date and time, like MayureshNav-2026-11-15_21-14.zip, and replaces the " +
-                        "previous one, so the folder only ever holds the latest. In a backup: trips and their route maps, " +
-                        "fuel, reminders, your avatar and settings, including your saved bike. Pick a Google Drive folder to keep it " +
-                        "safe if you lose the phone.",
+                    "Each backup contains your rides, route maps, scooter odometer & telemetry, fuel logs, maintenance reminders, " +
+                        "RoadSense database & corrections, papers, saved entrances, recent searches, custom fonts, avatar, and settings " +
+                        "(plus readable JSON summaries in summary/). Pick a Google Drive folder so it stays safe even if you uninstall or switch phones. " +
+                        "Maps API keys stay local on-device for security, and downloaded 3D flyover packs are skipped/preserved.",
                     12f, Palette.MUTED,
                 ).apply { setPadding(ui.dp(4), 0, ui.dp(4), 0) },
             ),
