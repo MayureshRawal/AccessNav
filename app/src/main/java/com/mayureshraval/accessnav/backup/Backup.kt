@@ -55,8 +55,7 @@ object Backup {
     /** Settings that belong to this install only, so a restore leaves them alone. */
     private val LOCAL_KEYS = setOf(
         Prefs.K_BACKUP_URI, Prefs.K_BACKUP_FOLDER, Prefs.K_BACKUP_LAST, Prefs.K_BACKUP_LAST_SIZE, Prefs.K_BACKUP_AFTER_TRIP,
-        "active_trip", Prefs.K_CONTACTS_DENIALS, Prefs.K_MAPS_API_KEY,
-        Prefs.K_MAPS_API_KEYS, Prefs.K_MAPS_API_KEY_INDEX, Prefs.K_MAPS_KEY_EXHAUSTED,
+        "active_trip", Prefs.K_CONTACTS_DENIALS,
     )
 
     /** Additional SharedPreferences files outside `mayuresh_nav`. */
@@ -241,6 +240,7 @@ object Backup {
         val trips = inv.trips
         val routes = inv.routes
         val created = System.currentTimeMillis()
+        var totalMediaBytes = 0L
         ZipOutputStream(out.buffered()).use { zip ->
             zip.putNextEntry(ZipEntry("manifest.json"))
             zip.write(
@@ -290,9 +290,75 @@ object Backup {
                 db.inputStream().use { it.copyTo(zip) }
                 zip.closeEntry()
             }
+            val mediaBytes = writeMediaEntries(app, zip)
+            totalMediaBytes = mediaBytes
         }
-        val totalBytes = all.sumOf { it.length() } + dbFiles.sumOf { it.length() }
+        val totalBytes = all.sumOf { it.length() } + dbFiles.sumOf { it.length() } + totalMediaBytes
         Info(created, appVersion, trips, routes, totalBytes)
+    }
+
+    private fun imageExtForUri(app: Context, uri: Uri): String {
+        val mime = runCatching { app.contentResolver.getType(uri) }.getOrNull().orEmpty().lowercase(java.util.Locale.US)
+        return when {
+            "png" in mime -> "png"
+            "webp" in mime -> "webp"
+            "gif" in mime -> "gif"
+            else -> "jpg"
+        }
+    }
+
+    private fun copyUriToZip(app: Context, zip: ZipOutputStream, entryName: String, uriStr: String): Long {
+        return runCatching {
+            val uri = Uri.parse(uriStr)
+            if (uri.scheme == "file" && !File(uri.path ?: return 0L).isFile) return 0L
+            val bytes = app.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return 0L
+            if (bytes.isEmpty()) return 0L
+            zip.putNextEntry(ZipEntry(entryName))
+            zip.write(bytes)
+            zip.closeEntry()
+            bytes.size.toLong()
+        }.getOrDefault(0L)
+    }
+
+    /** Copies the launch wallpaper and any Launch Canvas image overlays directly into `media/`. */
+    private fun writeMediaEntries(app: Context, zip: ZipOutputStream): Long {
+        val prefs = Prefs(app)
+        val manifest = JSONObject()
+        val itemsMap = JSONObject()
+        var total = 0L
+
+        prefs.customThemeImage?.takeIf { it.isNotBlank() }?.let { uriStr ->
+            val ext = imageExtForUri(app, Uri.parse(uriStr))
+            val entryName = "launch_wallpaper.$ext"
+            val written = copyUriToZip(app, zip, "media/$entryName", uriStr)
+            if (written > 0L) {
+                manifest.put("wallpaper", entryName)
+                total += written
+            }
+        }
+
+        val items = runCatching { com.mayureshraval.accessnav.ui.LaunchCanvasModel.load(prefs) }.getOrDefault(mutableListOf())
+        items.forEachIndexed { idx, item ->
+            val uriStr = item.imageUri?.takeIf { it.isNotBlank() } ?: return@forEachIndexed
+            val ext = imageExtForUri(app, Uri.parse(uriStr))
+            val safeId = item.id.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(32)
+            val entryName = "canvas_${idx}_$safeId.$ext"
+            val written = copyUriToZip(app, zip, "media/$entryName", uriStr)
+            if (written > 0L) {
+                itemsMap.put(item.id, entryName)
+                total += written
+            }
+        }
+
+        if (manifest.length() > 0 || itemsMap.length() > 0) {
+            if (itemsMap.length() > 0) manifest.put("items", itemsMap)
+            val data = manifest.toString(2).toByteArray()
+            zip.putNextEntry(ZipEntry("media/manifest.json"))
+            zip.write(data)
+            zip.closeEntry()
+            total += data.size.toLong()
+        }
+        return total
     }
 
     private fun collectDatabaseFiles(app: Context): List<File> {
@@ -340,6 +406,7 @@ object Backup {
         val app = ctx.applicationContext
         val staging = File(app.cacheDir, "restore").apply { deleteRecursively(); mkdirs() }
         val dbStaging = File(app.cacheDir, "restore_db").apply { deleteRecursively(); mkdirs() }
+        val mediaStaging = File(app.cacheDir, "restore_media").apply { deleteRecursively(); mkdirs() }
         val extraPrefs = LinkedHashMap<String, JSONObject>()
         var prefs: JSONObject? = null
         var sawManifest = false
@@ -372,6 +439,13 @@ object Backup {
                         val rel = e.name.removePrefix("databases/")
                         val target = File(dbStaging, rel)
                         require(target.canonicalPath.startsWith(dbStaging.canonicalPath + File.separator)) { "Bad db entry" }
+                        target.parentFile?.mkdirs()
+                        target.outputStream().use { zip.copyTo(it) }
+                    }
+                    e.name.startsWith("media/") && !e.isDirectory -> {
+                        val rel = e.name.removePrefix("media/")
+                        val target = File(mediaStaging, rel)
+                        require(target.canonicalPath.startsWith(mediaStaging.canonicalPath + File.separator)) { "Bad media entry" }
                         target.parentFile?.mkdirs()
                         target.outputStream().use { zip.copyTo(it) }
                     }
@@ -414,11 +488,42 @@ object Backup {
             }
         }
         dbStaging.deleteRecursively()
-        prefs?.let { Prefs(app).importAll(it, LOCAL_KEYS) }
+        val restoredPrefs = Prefs(app)
+        prefs?.let { restoredPrefs.importAll(it, LOCAL_KEYS) }
         for ((name, data) in extraPrefs) {
             importSharedPrefsJson(app, name, data)
         }
-        AppLog.d("Backup", "Restored complete backup (files, prefs, extra prefs, databases)")
+        // Restore bundled launch wallpaper and canvas overlay images to local file:// URIs.
+        val mediaManifestFile = File(mediaStaging, "manifest.json")
+        if (mediaManifestFile.isFile) {
+            runCatching {
+                val mediaDir = File(files, "restored_media").apply { deleteRecursively(); mkdirs() }
+                mediaStaging.walkTopDown().filter { it.isFile && it.name != "manifest.json" }.forEach { f ->
+                    f.copyTo(File(mediaDir, f.name), overwrite = true)
+                }
+                val mm = JSONObject(mediaManifestFile.readText(Charsets.UTF_8))
+                mm.optString("wallpaper").takeIf { it.isNotBlank() }?.let { entry ->
+                    val wf = File(mediaDir, entry)
+                    if (wf.isFile) restoredPrefs.customThemeImage = Uri.fromFile(wf).toString()
+                }
+                val itemsObj = mm.optJSONObject("items")
+                if (itemsObj != null && itemsObj.length() > 0) {
+                    val items = com.mayureshraval.accessnav.ui.LaunchCanvasModel.load(restoredPrefs)
+                    var changed = false
+                    val updated = items.map { item ->
+                        val entry = itemsObj.optString(item.id)
+                        val f = if (entry.isNotBlank()) File(mediaDir, entry) else null
+                        if (f != null && f.isFile) {
+                            changed = true
+                            item.copy(imageUri = Uri.fromFile(f).toString())
+                        } else item
+                    }
+                    if (changed) com.mayureshraval.accessnav.ui.LaunchCanvasModel.save(restoredPrefs, updated)
+                }
+            }
+        }
+        mediaStaging.deleteRecursively()
+        AppLog.d("Backup", "Restored complete backup (files, prefs, extra prefs, API keys, media, databases)")
     }
 
     /**

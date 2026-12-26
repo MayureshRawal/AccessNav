@@ -1593,8 +1593,8 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 ui.text(
                     "Use 'Save Backup To Files / Device' to save directly via Files by Google, Downloads, or any local file manager. " +
                         "Each backup contains your rides, route maps, scooter odometer & telemetry, fuel logs, maintenance reminders, " +
-                        "RoadSense database & corrections, papers, saved entrances, recent searches, custom fonts, avatar, and settings " +
-                        "(plus readable JSON summaries in summary/). Maps API keys stay local on-device for security, and downloaded 3D flyover packs are skipped/preserved.",
+                        "RoadSense database & corrections, papers, saved entrances, recent searches, custom fonts, avatar, Maps API keys, " +
+                        "launch wallpaper & canvas images, and settings (plus readable JSON summaries in summary/). Downloaded 3D flyover packs are skipped/preserved.",
                     12f, Palette.MUTED,
                 ).apply { setPadding(ui.dp(4), 0, ui.dp(4), 0) },
             ),
