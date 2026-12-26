@@ -293,6 +293,13 @@ object Backup {
     }
 
     private fun collectDatabaseFiles(app: Context): List<File> {
+        runCatching {
+            val dbFile = app.getDatabasePath(com.mayureshraval.accessnav.roadsense.RoadSenseDataRepository.DB_NAME)
+            if (dbFile.isFile) {
+                val repo = com.mayureshraval.accessnav.roadsense.RoadSenseDataRepository.get(app)
+                repo.writableDatabase.rawQuery("PRAGMA wal_checkpoint(FULL)", null).use { it.moveToFirst() }
+            }
+        }
         val out = ArrayList<File>()
         val seen = HashSet<String>()
         for (name in app.databaseList().orEmpty()) {
@@ -386,9 +393,21 @@ object Backup {
         val dbDir = app.getDatabasePath(com.mayureshraval.accessnav.roadsense.RoadSenseDataRepository.DB_NAME).parentFile
         if (dbDir != null) {
             dbDir.mkdirs()
-            dbStaging.walkTopDown().filter { it.isFile }.forEach { f ->
-                val target = File(dbDir, f.name)
-                f.copyTo(target, overwrite = true)
+            val stagedDbs = dbStaging.walkTopDown().filter { it.isFile }.toList()
+            if (stagedDbs.isNotEmpty()) {
+                // Clear stale WAL/SHM/journal files before copying restored DBs to prevent corruption.
+                val baseNames = stagedDbs.map {
+                    it.name.removeSuffix("-wal").removeSuffix("-shm").removeSuffix("-journal")
+                }.toSet()
+                for (base in baseNames) {
+                    for (suffix in listOf("-wal", "-shm", "-journal")) {
+                        runCatching { File(dbDir, base + suffix).delete() }
+                    }
+                }
+                stagedDbs.forEach { f ->
+                    val target = File(dbDir, f.name)
+                    f.copyTo(target, overwrite = true)
+                }
             }
         }
         dbStaging.deleteRecursively()

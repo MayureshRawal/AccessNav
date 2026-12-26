@@ -85,7 +85,9 @@ internal class LaunchLayout(context: android.content.Context, private val prefs:
 
     private val backdrop = ImageView(context).apply {
         setBackgroundColor(prefs.customThemeBackground.takeIf { it != 0 } ?: Color.BLACK)
-        prefs.customThemeImage?.let { setImageURI(Uri.parse(it)) }
+        prefs.customThemeImage?.takeIf { it.isNotBlank() }?.let { uriStr ->
+            runCatching { setImageURI(Uri.parse(uriStr)) }
+        }
     }
 
     private fun applyWallpaperScale() {

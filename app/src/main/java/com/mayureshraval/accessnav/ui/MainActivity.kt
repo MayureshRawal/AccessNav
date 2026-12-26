@@ -100,7 +100,7 @@ class MainActivity : Activity() {
         val mode = themeMode()
         val light = mode == Palette.Mode.LIGHT || mode == Palette.Mode.PAPER
         Palette.apply(this, mode, prefs.accent)
-        AppIcon.apply(this, prefs.appIconColor, Palette.ACCENT)
+        runCatching { AppIcon.apply(this, prefs.appIconColor, Palette.ACCENT) }
         setTheme(if (light) R.style.Theme_MayureshNav_Light else R.style.Theme_MayureshNav)
         super.onCreate(savedInstanceState)
         pendingRideExport = savedInstanceState?.getBundle("rideExport")?.let { TripMapExport.SaveRequest.fromBundle(it) }
@@ -111,7 +111,10 @@ class MainActivity : Activity() {
         val reopen = savedInstanceState?.getString(STATE_TAB)?.let { n -> Tab.entries.firstOrNull { it.name == n } }
         showTab(reopen ?: Tab.RIDE)
         val afterUpdate = com.mayureshraval.accessnav.update.PostUpdate.consumeFirstLaunch(this, intent)
-        if (savedInstanceState == null && !afterUpdate) LaunchExperience.show(this, prefs)
+        if (savedInstanceState == null && !afterUpdate) {
+            runCatching { LaunchExperience.show(this, prefs) }
+                .onFailure { AppLog.d("Launch", "Skipped launch overlay after error: $it") }
+        }
         getSystemService(android.app.NotificationManager::class.java)
             ?.cancel(com.mayureshraval.accessnav.update.PostUpdate.NOTIFICATION)
         if (savedInstanceState == null) checkForUpdateOnLaunch()
@@ -1458,9 +1461,9 @@ class MainActivity : Activity() {
 
     fun restartApp() {
         stopService(Intent(this, com.mayureshraval.accessnav.service.DashService::class.java))
-        val launch = packageManager.getLaunchIntentForPackage(packageName)
-            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-        if (launch != null) startActivity(launch)
+        val launch = Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        startActivity(launch)
         Runtime.getRuntime().exit(0)
     }
 

@@ -24,7 +24,11 @@ object AppIcon {
             val component = ComponentName(context, context.packageName + "." + className)
             val state = if (name == selected.first) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
                 else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-            runCatching { pm.setComponentEnabledSetting(component, state, PackageManager.DONT_KILL_APP) }
+            runCatching {
+                if (pm.getComponentEnabledSetting(component) != state) {
+                    pm.setComponentEnabledSetting(component, state, PackageManager.DONT_KILL_APP)
+                }
+            }
         }
     }
 
