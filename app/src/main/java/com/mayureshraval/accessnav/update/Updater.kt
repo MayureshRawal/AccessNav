@@ -171,16 +171,24 @@ object Updater {
         }.start()
     }
 
+    /** Clears a stuck Installing state if the user dismissed Android's prompt without a callback. */
+    fun reset() {
+        if (state is State.Installing) set(State.Idle)
+    }
+
     /** Called by [InstallReceiver] when Android reports how the install went. */
     internal fun finished(ok: Boolean, message: String?) {
         val release = (state as? State.Installing)?.release
         if (ok) {
             set(State.Idle) // The app restarts on the new version.
         } else {
-            set(
-                if (release != null) State.Available(release)
-                else State.Failed(message ?: "Install cancelled."),
-            )
+            val friendly = when {
+                message.isNullOrBlank() -> "Install cancelled or blocked by Android."
+                message.contains("VERSION_DOWNGRADE", ignoreCase = true) ->
+                    "Android blocked downgrading over a newer versionCode. Save a backup first, uninstall the current app, then install v${release?.version ?: "this release"}."
+                else -> message
+            }
+            set(State.Failed(friendly, release))
         }
     }
 
@@ -221,7 +229,7 @@ object Updater {
                             pageUrl = r.optString("html_url", RELEASES_PAGE),
                             apkUrl = apk.optString("browser_download_url"),
                             apkSize = apk.optLong("size", -1),
-                            publishedAt = r.optString("published_at").take(10),
+                            publishedAt = formatPublishedAt(r.optString("published_at")),
                         )
                     }
                     if (page == 1 && list.isNotEmpty()) {
@@ -261,8 +269,19 @@ object Updater {
             pageUrl = json.optString("html_url", RELEASES_PAGE),
             apkUrl = apk.getString("browser_download_url"),
             apkSize = apk.optLong("size", -1),
-            publishedAt = json.optString("published_at").take(10),
+            publishedAt = formatPublishedAt(json.optString("published_at")),
         )
+    }
+
+    private fun formatPublishedAt(iso: String): String {
+        if (iso.isBlank()) return ""
+        return try {
+            java.time.Instant.parse(iso)
+                .atZone(java.time.ZoneId.systemDefault())
+                .format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy, h:mm a", java.util.Locale.US))
+        } catch (_: Exception) {
+            iso.take(10)
+        }
     }
 
     /** Every recent release as (version, notes). */

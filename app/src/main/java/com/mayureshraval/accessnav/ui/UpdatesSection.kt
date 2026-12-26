@@ -125,17 +125,36 @@ class UpdatesSection(private val host: MainActivity) {
                     append("${mb(r.apkSize)} MB")
                 }
             }
-            val chevron = ui.text(if (expanded) "⌃" else "⌄", 18f, Palette.MUTED, Ui.Weight.BOLD)
+            val chevron = ui.text(if (expanded) "⌃" else "⌄", 18f, Palette.MUTED, Ui.Weight.BOLD).apply {
+                setPadding(ui.dp(6), ui.dp(2), ui.dp(2), ui.dp(2))
+            }
+            val inlineLabel = when {
+                isCurrent -> "Reinstall"
+                isNewer -> "Update"
+                else -> "Install"
+            }
+            val inlineInstallBtn = ui.text(inlineLabel, 11.5f, if (isNewer) Palette.ON_ACCENT else Palette.TEXT, Ui.Weight.BOLD).apply {
+                background = if (isNewer) ui.accentGradient(10) else ui.rounded(Palette.SURFACE, 10, Palette.BORDER)
+                setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    if (!isCurrent && !isNewer) {
+                        host.toast("Note: Android blocks downgrading over a newer build. Save a backup first if needed.")
+                    }
+                    install(r)
+                }
+            }
             val headerRow = LinearLayout(ui.ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = android.view.Gravity.CENTER_VERTICAL
                 isClickable = true
                 isFocusable = true
-                setPadding(ui.dp(10), ui.dp(10), ui.dp(10), ui.dp(10))
+                setPadding(ui.dp(10), ui.dp(10), ui.dp(8), ui.dp(10))
                 val titleCol = ui.vstack(
                     2,
                     ui.hstack(
-                        8,
+                        6,
                         ui.text("v${r.version}", 15f, Palette.TEXT, Ui.Weight.BOLD),
                         ui.text(badgeText, 9.5f, tagColor, Ui.Weight.BOLD).apply {
                             background = ui.rounded(
@@ -149,9 +168,16 @@ class UpdatesSection(private val host: MainActivity) {
                             setPadding(ui.dp(6), ui.dp(2), ui.dp(6), ui.dp(2))
                         },
                     ),
-                    if (meta.isNotBlank()) ui.text(meta, 11.5f, Palette.MUTED) else View(ui.ctx),
+                    if (meta.isNotBlank()) ui.text(meta, 11f, Palette.MUTED) else View(ui.ctx),
                 )
                 addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                addView(
+                    inlineInstallBtn,
+                    LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                    ).apply { marginEnd = ui.dp(4) },
+                )
                 addView(chevron)
                 setOnClickListener {
                     expandedVersion = if (expandedVersion == r.version) null else r.version
@@ -171,11 +197,11 @@ class UpdatesSection(private val host: MainActivity) {
                 val btnLabel = when {
                     isCurrent -> "Reinstall v${r.version}"
                     isNewer -> "Update to v${r.version}"
-                    else -> "Downgrade to v${r.version}"
+                    else -> "Download & Install v${r.version}"
                 }
                 val actionBtn = ui.button(btnLabel, if (isNewer) Ui.Btn.PRIMARY else Ui.Btn.SECONDARY, 42) {
                     if (!isCurrent && !isNewer) {
-                        host.toast("Starting downgrade to v${r.version}. If Android blocks it, uninstall the current version first.")
+                        host.toast("Note: Android blocks downgrading over a newer build. Save a backup first if needed.")
                     }
                     install(r)
                 }
@@ -186,7 +212,7 @@ class UpdatesSection(private val host: MainActivity) {
                         notesBody,
                         if (!isCurrent && !isNewer) {
                             ui.text(
-                                "Note: Android may require uninstalling the newer version before installing an older versionCode.",
+                                "Note: Android requires uninstalling the newer app before installing an older versionCode. Save a backup in Settings → Backup first.",
                                 11f,
                                 Palette.MUTED,
                             )
@@ -236,13 +262,17 @@ class UpdatesSection(private val host: MainActivity) {
             is State.Available -> available(s.release)
             is State.Installing -> {
                 card.addView(ui.text("Installing v${s.release.version}", 16f, Palette.TEXT, Ui.Weight.MEDIUM))
-                card.addView(ui.text("Confirm the update in Android's prompt. The app restarts on the new version.", 13f, Palette.MUTED))
+                card.addView(ui.text("Confirm in Android's prompt. If you dismissed the prompt or Android blocked it, tap Cancel below.", 13f, Palette.MUTED))
+                card.addView(ui.button("Cancel / Reset", Ui.Btn.SECONDARY, 42) { Updater.reset() })
             }
             is State.Failed -> {
-                card.addView(ui.text(s.message, 14f, Palette.DANGER))
+                card.addView(ui.text(s.message, 13.5f, Palette.DANGER))
                 card.addView(ui.button("Try Again", Ui.Btn.SECONDARY, 44) {
                     if (s.release != null) install(s.release) else Updater.check(installed)
                 })
+                if (s.release != null) {
+                    card.addView(ui.button("Open v${s.release.version} On GitHub", Ui.Btn.SECONDARY, 42) { host.openUrl(s.release.pageUrl) })
+                }
             }
             else -> Unit
         }
@@ -253,7 +283,8 @@ class UpdatesSection(private val host: MainActivity) {
     private fun available(r: Release) {
         card.addView(ui.text("SuperAccess v${r.version}", 17f, Palette.TEXT, Ui.Weight.BOLD))
         val size = if (r.apkSize > 0) " · ${mb(r.apkSize)} MB" else ""
-        card.addView(ui.text("You have v$installed$size", 13f, Palette.MUTED))
+        val date = if (r.publishedAt.isNotBlank()) " · ${r.publishedAt}" else ""
+        card.addView(ui.text("You have v$installed$size$date", 13f, Palette.MUTED))
         if (r.notes.isNotBlank()) {
             card.addView(ui.text("What's New", 14f, Palette.TEXT, Ui.Weight.MEDIUM))
             card.addView(ui.text(r.notes, 13f, Palette.TEXT_SOFT))
