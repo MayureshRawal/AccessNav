@@ -48,7 +48,7 @@ class RoadSenseDataRepository private constructor(context: Context) :
             )
             """.trimIndent(),
         )
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_samples_at ON sensor_samples(at_ms)")
+        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_samples_at_stage ON sensor_samples(at_ms, stage)")
         db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS events (
@@ -107,6 +107,17 @@ class RoadSenseDataRepository private constructor(context: Context) :
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         onCreate(db)
+        if (oldVersion < 2) {
+            runCatching {
+                db.execSQL(
+                    """
+                    DELETE FROM sensor_samples
+                    WHERE id NOT IN (SELECT MIN(id) FROM sensor_samples GROUP BY at_ms, stage)
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_samples_at_stage ON sensor_samples(at_ms, stage)")
+            }
+        }
     }
 
     fun recordSample(sample: LabSample) {
@@ -126,7 +137,7 @@ class RoadSenseDataRepository private constructor(context: Context) :
                     if (sample.lng != null) put("lng", sample.lng) else putNull("lng")
                     put("stage", sample.stage.name)
                 }
-                writableDatabase.insert("sensor_samples", null, cv)
+                writableDatabase.insertWithOnConflict("sensor_samples", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
             }.onFailure { AppLog.d("RoadSenseLab", "recordSample failed: $it") }
         }
     }
@@ -159,7 +170,7 @@ class RoadSenseDataRepository private constructor(context: Context) :
                         put("event_id", event.id)
                         put("predicted_label", event.predicted)
                         put("confidence", 0.5)
-                        put("model_version", "heuristic-v1")
+                        put("model_version", "heuristic-v2-lpf")
                         put("at_ms", event.peakAtMs)
                     }
                     db.insert("model_predictions", null, pred)
@@ -179,7 +190,7 @@ class RoadSenseDataRepository private constructor(context: Context) :
                             if (s.lng != null) put("lng", s.lng) else putNull("lng")
                             put("stage", s.stage.name)
                         }
-                        db.insert("sensor_samples", null, scv)
+                        db.insertWithOnConflict("sensor_samples", null, scv, SQLiteDatabase.CONFLICT_IGNORE)
                     }
                     db.setTransactionSuccessful()
                 } finally {
@@ -523,7 +534,7 @@ class RoadSenseDataRepository private constructor(context: Context) :
 
     companion object {
         const val DB_NAME = "roadsense_master.db"
-        const val DB_VERSION = 1
+        const val DB_VERSION = 2
         const val EXPORT_ZIP_NAME = "RoadSense_Training_Export.zip"
 
         @Volatile private var instance: RoadSenseDataRepository? = null

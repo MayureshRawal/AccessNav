@@ -275,4 +275,62 @@ object CalibrationAnalyzer {
     }
 
     private fun round2(v: Double): Double = kotlin.math.round(v * 100.0) / 100.0
+
+    /**
+     * Computes a dynamic filtered-acceleration impact threshold from the saved profile
+     * so handlebar buzz on smooth roads does not spam speed-breaker/pothole prompts.
+     */
+    fun dynamicImpactThreshold(
+        stage: LabStage,
+        profile: CalibrationProfile,
+        speedKmh: Double,
+    ): Double {
+        val bucketBaseline = profile.smoothBaselineByBucket[SpeedBucket.of(speedKmh).label]
+            ?: profile.smoothBaselineByBucket[SpeedBucket.CITY.label]
+            ?: 0.95
+        val base = when (stage) {
+            LabStage.POTHOLE -> profile.potholeThreshold
+            else -> profile.breakerThreshold
+        }
+        return max(6.0, max(base, bucketBaseline * 2.2))
+    }
+}
+
+/**
+ * Simple first-order low-pass filter (~7 Hz cutoff at 50 Hz sampling) to strip
+ * high-frequency scooter handlebar vibration while preserving D-shaped bumper/pothole pulses.
+ */
+class LowPassFilter3D(private val cutoffHz: Double = 7.0) {
+    private var lastAtMs = 0L
+    private var fx = 0.0
+    private var fy = 0.0
+    private var fz = 0.0
+    private var initialized = false
+
+    fun filter(atMs: Long, x: Double, y: Double, z: Double): Triple<Double, Double, Double> {
+        if (!initialized || atMs <= lastAtMs || atMs - lastAtMs > 500L) {
+            fx = x
+            fy = y
+            fz = z
+            lastAtMs = atMs
+            initialized = true
+            return Triple(fx, fy, fz)
+        }
+        val dt = ((atMs - lastAtMs) / 1000.0).coerceIn(0.005, 0.25)
+        lastAtMs = atMs
+        val rc = 1.0 / (2.0 * Math.PI * cutoffHz)
+        val alpha = dt / (rc + dt)
+        fx += alpha * (x - fx)
+        fy += alpha * (y - fy)
+        fz += alpha * (z - fz)
+        return Triple(fx, fy, fz)
+    }
+
+    fun reset() {
+        initialized = false
+        lastAtMs = 0L
+        fx = 0.0
+        fy = 0.0
+        fz = 0.0
+    }
 }

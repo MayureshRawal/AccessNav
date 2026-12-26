@@ -58,4 +58,23 @@ class RoadSenseLabModelTest {
         assertTrue(profile.breakerThreshold >= 3.5)
         assertTrue(profile.potholeThreshold >= 4.0)
     }
+
+    @Test fun lowPassFilterAttenuatesBuzzAndDynamicThresholdUsesBaseline() {
+        val lpf = LowPassFilter3D(cutoffHz = 7.0)
+        var maxBuzzOut = 0.0
+        for (i in 0..30) {
+            val z = if (i % 2 == 0) 30.0 else -30.0 // 25 Hz handlebar buzz at 50 Hz sampling
+            val (_, _, fz) = lpf.filter(i * 20L, 0.0, 0.0, z)
+            if (i > 5) maxBuzzOut = maxOf(maxBuzzOut, kotlin.math.abs(fz))
+        }
+        assertTrue("Expected buzz < 18 m/s², got $maxBuzzOut", maxBuzzOut < 18.0)
+
+        val profile = CalibrationProfile(
+            smoothBaselineByBucket = mapOf(SpeedBucket.CITY.label to 4.0),
+            breakerThreshold = 4.2,
+            potholeThreshold = 4.8,
+        )
+        val dyn = CalibrationAnalyzer.dynamicImpactThreshold(LabStage.SPEED_BREAKER, profile, speedKmh = 25.0)
+        assertTrue("Expected dynamic threshold >= 8.8, got $dyn", dyn >= 8.8)
+    }
 }
