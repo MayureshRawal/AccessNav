@@ -48,9 +48,18 @@ class MainActivity : Activity() {
     private lateinit var tabDock: FrameLayout
     private var navInset = 0
 
-    /** Without the tab bar (Setup), the page itself keeps clear of the gesture bar. */
+    /** Without the tab bar (Setup or immersive Ride mode), the page itself keeps clear of the gesture bar. */
     private fun padContent() {
         content.setPadding(0, 0, 0, if (tabDock.visibility == View.VISIBLE) 0 else navInset)
+    }
+
+    fun setBottomBarHidden(hidden: Boolean) {
+        if (!::tabDock.isInitialized) return
+        val target = if (hidden) View.GONE else View.VISIBLE
+        if (tabDock.visibility != target) {
+            tabDock.visibility = target
+            padContent()
+        }
     }
     private val tabViews = ArrayList<Pair<Tab, LinearLayout>>()
 
@@ -1167,10 +1176,34 @@ class MainActivity : Activity() {
         }
     }
 
+    private var screenRecordCallback: ((Int, Intent?) -> Unit)? = null
+
+    fun requestScreenRecord(onResult: (Int, Intent?) -> Unit) {
+        val mpm = getSystemService(android.media.projection.MediaProjectionManager::class.java)
+        if (mpm == null) {
+            toast("Screen recording unavailable on this device")
+            return
+        }
+        screenRecordCallback = onResult
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(mpm.createScreenCaptureIntent(), REQ_SCREEN_RECORD)
+        } catch (e: Exception) {
+            screenRecordCallback = null
+            toast("Could not start screen recording: ${e.message}")
+        }
+    }
+
     @Deprecated("Picture picker result")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_SCREEN_RECORD) {
+            val cb = screenRecordCallback
+            screenRecordCallback = null
+            cb?.invoke(resultCode, data)
+            return
+        }
         if (requestCode == REQ_CUSTOM_THEME && resultCode == RESULT_OK) { data?.data?.let(::applyCustomThemeImage); return }
         if (requestCode == REQ_CUSTOM_FONT && resultCode == RESULT_OK) { data?.data?.let(::saveCustomFont); return }
         if (requestCode == REQ_LAUNCH_CUSTOM_FONT && resultCode == RESULT_OK) { data?.data?.let(::saveLaunchCustomFont); return }
@@ -1418,6 +1451,7 @@ class MainActivity : Activity() {
         private const val REQ_LAUNCH_CUSTOM_FONT = 15
         private const val REQ_RIDE_EXPORT = 16
         private const val REQ_LAUNCH_LAYER_IMAGE = 17
+        private const val REQ_SCREEN_RECORD = 18
         private const val REQ_BACKUP_CREATE = 5
         private const val REQ_BACKUP_OPEN = 6
         private const val REQ_WAKE = 7
