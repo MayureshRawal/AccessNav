@@ -29,6 +29,13 @@ class VoiceGuidance(context: Context) {
 
     var speechVolume: Int = VOLUME_HIGH
         set(value) { field = value.coerceIn(VOLUME_LOW, VOLUME_HIGH) }
+    var speechRate: Float = 1.03f
+        set(value) {
+            val clamped = value.coerceIn(0.75f, 2.5f)
+            if (clamped == field) return
+            field = clamped
+            if (ready) tts?.setSpeechRate(field)
+        }
     var speechLocale: String = VOICE_EN_IN
         set(value) {
             val next = value.takeIf { it in SUPPORTED_VOICES } ?: VOICE_EN_IN
@@ -90,7 +97,7 @@ class VoiceGuidance(context: Context) {
                     engine.setLanguage(Locale.ENGLISH)
                 }
                 engine.setAudioAttributes(navAttributes)
-                engine.setSpeechRate(1.03f)
+                engine.setSpeechRate(speechRate)
                 engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {}
                     override fun onDone(utteranceId: String?) { abandonFocus() }

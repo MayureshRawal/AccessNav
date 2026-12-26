@@ -153,15 +153,15 @@ class NavProgressBarView(context: Context, private val dp: (Int) -> Int) : View(
     }
 }
 
-/** Compact rounded icon-over-label tile used in the Ride Player bottom row. */
+/** Compact rounded vector-icon-over-label tile used in the Ride Player bottom row. */
 class RidePlayerTile(
     context: Context,
     private val ui: Ui,
-    glyph: String,
+    private var iconRes: Int,
     label: String,
     onClick: () -> Unit,
 ) : LinearLayout(context) {
-    private val iconTxt: TextView
+    private val iconView: android.widget.ImageView
     private val labelTxt: TextView
 
     init {
@@ -171,28 +171,32 @@ class RidePlayerTile(
         setPadding(ui.dp(4), ui.dp(6), ui.dp(4), ui.dp(6))
         isClickable = true
         isFocusable = true
-        iconTxt = ui.text(glyph, 16f, Palette.TEXT, Ui.Weight.BOLD).apply {
-            gravity = Gravity.CENTER
+        iconView = android.widget.ImageView(context).apply {
+            setImageResource(iconRes)
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
         }
         labelTxt = ui.text(label, 10.5f, Palette.TEXT, Ui.Weight.BOLD).apply {
             gravity = Gravity.CENTER
             isSingleLine = true
             maxLines = 1
         }
-        addView(iconTxt)
+        addView(iconView, LayoutParams(ui.dp(20), ui.dp(20)).apply { bottomMargin = ui.dp(2) })
         addView(labelTxt)
         setState(active = false)
         setOnClickListener { onClick() }
     }
 
-    fun setState(active: Boolean, glyph: String? = null, label: String? = null, accentColor: Int = 0xFF38BDF8.toInt()) {
-        if (glyph != null) iconTxt.text = glyph
+    fun setState(active: Boolean, iconRes: Int? = null, label: String? = null, accentColor: Int = 0xFF38BDF8.toInt()) {
+        if (iconRes != null && iconRes != this.iconRes) {
+            this.iconRes = iconRes
+            iconView.setImageResource(iconRes)
+        }
         if (label != null) labelTxt.text = label
         val bg = if (active) 0xFF162A3E.toInt() else 0xFF131B2A.toInt()
         val stroke = if (active) accentColor else 0xFF28344B.toInt()
         val fg = if (active) accentColor else 0xFFE2E8F0.toInt()
         background = ui.pressable(bg, 12, stroke)
-        iconTxt.setTextColor(fg)
+        iconView.setColorFilter(fg)
         labelTxt.setTextColor(if (active) 0xFFFFFFFF.toInt() else 0xFFCBD5E1.toInt())
     }
 }

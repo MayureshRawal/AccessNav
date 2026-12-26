@@ -230,10 +230,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var timelineTotalTxt: TextView? = null
     private var timelineSpeedBadge: TextView? = null
     private var timelineShareBtn: TextView? = null
-    private var timelineHeaderPlayGlyph: TextView? = null
+    private var timelineHeaderPlayGlyph: android.widget.ImageView? = null
     private var timelineCollapseGlyph: TextView? = null
     private var timelineUserSeeking = false
-    private var timelineBigPlayBtn: TextView? = null
+    private var timelineBigPlayBtn: android.widget.ImageView? = null
     private var tileVoice: RidePlayerTile? = null
     private var tileRide: RidePlayerTile? = null
     private var tileRs: RidePlayerTile? = null
@@ -252,7 +252,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         override fun run() {
             if (!timelinePlaying || practiceRide == null) return
             advanceTimelineTick()
-            if (timelinePlaying) uiHandler.postDelayed(this, 66L)
+            if (timelinePlaying) uiHandler.postDelayed(this, 90L)
         }
     }
 
@@ -1101,22 +1101,39 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             }
         }
         timelineCollapseGlyph = headerChevron
-        val headerPlayGlyph = ui.text("▶", 12f, 0xFFE2E8F0.toInt(), Ui.Weight.BOLD).apply {
-            gravity = Gravity.CENTER
+        val headerPlayGlyph = android.widget.ImageView(ui.ctx).apply {
+            setImageResource(R.drawable.ic_rp_play)
+            setColorFilter(0xFFE2E8F0.toInt())
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
         }
         timelineHeaderPlayGlyph = headerPlayGlyph
-        val shareRideBtn = ui.text("📹 Share Ride", 11.5f, 0xFFE2E8F0.toInt(), Ui.Weight.BOLD).apply {
+        val shareRideIcon = android.widget.ImageView(ui.ctx).apply {
+            setImageResource(R.drawable.ic_rp_video)
+            setColorFilter(0xFFE2E8F0.toInt())
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+        }
+        val shareRideBtn = ui.text("Share Ride", 11.5f, 0xFFE2E8F0.toInt(), Ui.Weight.BOLD).apply {
             gravity = Gravity.CENTER
             isSingleLine = true
-            setPadding(ui.dp(11), ui.dp(6), ui.dp(11), ui.dp(6))
+            setPadding(ui.dp(4), ui.dp(6), ui.dp(10), ui.dp(6))
+            setOnClickListener { toggleShareRideRecording() }
+        }
+        val shareRideWrap = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             background = ui.pressable(0xFF172233.toInt(), 16, 0xFF334155.toInt())
             isClickable = true
             isFocusable = true
+            setPadding(ui.dp(10), 0, 0, 0)
+            addView(shareRideIcon, LinearLayout.LayoutParams(ui.dp(15), ui.dp(15)))
+            addView(shareRideBtn)
             setOnClickListener { toggleShareRideRecording() }
         }
         timelineShareBtn = shareRideBtn
-        val fullscreenBtn = ui.text("⤢", 14f, 0xFFE2E8F0.toInt(), Ui.Weight.BOLD).apply {
-            gravity = Gravity.CENTER
+        val fullscreenBtn = android.widget.ImageView(ui.ctx).apply {
+            setImageResource(R.drawable.ic_rp_fullscreen)
+            setColorFilter(0xFFE2E8F0.toInt())
+            setPadding(ui.dp(7), ui.dp(7), ui.dp(7), ui.dp(7))
             background = ui.pressable(0xFF1A2436.toInt(), 15, 0xFF2C3A52.toInt())
             isClickable = true
             isFocusable = true
@@ -1138,12 +1155,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(headerChevron, LinearLayout.LayoutParams(ui.dp(30), ui.dp(30)).apply { marginEnd = ui.dp(8) })
-            addView(headerPlayGlyph, LinearLayout.LayoutParams(ui.dp(18), ui.dp(24)).apply { marginEnd = ui.dp(4) })
+            addView(headerPlayGlyph, LinearLayout.LayoutParams(ui.dp(16), ui.dp(16)).apply { marginEnd = ui.dp(6) })
             addView(
                 ui.text("Ride Player", 14.5f, 0xFFFFFFFF.toInt(), Ui.Weight.BOLD).apply { isSingleLine = true },
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
             )
-            addView(shareRideBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = ui.dp(6) })
+            addView(shareRideWrap, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(30)).apply { marginEnd = ui.dp(6) })
             addView(fullscreenBtn, LinearLayout.LayoutParams(ui.dp(30), ui.dp(30)).apply { marginEnd = ui.dp(5) })
             addView(closeRideBtn, LinearLayout.LayoutParams(ui.dp(30), ui.dp(30)))
         }
@@ -1210,6 +1227,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     val txt = String.format(Locale.US, "%.2f×", timelineSpeedFactor)
                     speedLbl.text = "Speed: $txt"
                     speedBadge.text = txt
+                    // Speed up TTS proportionally so prompts don't collide at high playback speed.
+                    practiceRide?.voice?.speechRate = (1.0 + (timelineSpeedFactor - 1.0) * 0.22).toFloat().coerceIn(0.85f, 2.25f)
                 }
                 override fun onStartTrackingTouch(sb: android.widget.SeekBar?) = Unit
                 override fun onStopTrackingTouch(sb: android.widget.SeekBar?) = Unit
@@ -1222,18 +1241,33 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             addView(speedBadge, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(6) })
         }
 
-        // Transport controls (Rewind 10s · Restart · Big Blue Play/Pause · Skip to end · Forward 10s)
-        fun transportBtn(glyph: String, desc: String, onClick: () -> Unit): TextView =
-            ui.text(glyph, 16f, 0xFFE2E8F0.toInt(), Ui.Weight.BOLD).apply {
+        // Transport controls (vector icons: Rewind 10s · Restart · Big Blue Play/Pause · Skip to end · Forward 10s)
+        fun transportTextBtn(glyph: String, desc: String, onClick: () -> Unit): TextView =
+            ui.text(glyph, 12.5f, 0xFFE2E8F0.toInt(), Ui.Weight.BOLD).apply {
                 gravity = Gravity.CENTER
+                contentDescription = desc
+                background = ui.pressable(0xFF131B2A.toInt(), 18, 0xFF28344B.toInt())
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { onClick() }
+            }
+        fun transportIconBtn(res: Int, desc: String, onClick: () -> Unit): android.widget.ImageView =
+            android.widget.ImageView(ui.ctx).apply {
+                setImageResource(res)
+                setColorFilter(0xFFE2E8F0.toInt())
+                setPadding(ui.dp(10), ui.dp(10), ui.dp(10), ui.dp(10))
+                scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
                 contentDescription = desc
                 background = ui.pressable(0x00000000, 20, null)
                 isClickable = true
                 isFocusable = true
                 setOnClickListener { onClick() }
             }
-        val bigPlay = ui.text("▶", 20f, 0xFF0A1628.toInt(), Ui.Weight.BOLD).apply {
-            gravity = Gravity.CENTER
+        val bigPlay = android.widget.ImageView(ui.ctx).apply {
+            setImageResource(R.drawable.ic_rp_play)
+            setColorFilter(0xFF0A1628.toInt())
+            setPadding(ui.dp(13), ui.dp(13), ui.dp(13), ui.dp(13))
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
             contentDescription = "Play or pause ride"
             background = ui.pressable(0xFF60A5FA.toInt(), 25, 0xFF93C5FD.toInt())
             elevation = ui.dp(4).toFloat()
@@ -1246,15 +1280,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             setPadding(0, ui.dp(2), 0, ui.dp(2))
-            addView(transportBtn("⟲10", "Rewind 10 seconds") { seekPracticeBySeconds(-10.0) }, LinearLayout.LayoutParams(ui.dp(48), ui.dp(40)).apply { marginEnd = ui.dp(10) })
-            addView(transportBtn("⏮", "Restart ride") { restartPractice() }, LinearLayout.LayoutParams(ui.dp(42), ui.dp(40)).apply { marginEnd = ui.dp(14) })
+            addView(transportTextBtn("-10s", "Rewind 10 seconds") { seekPracticeBySeconds(-10.0) }, LinearLayout.LayoutParams(ui.dp(46), ui.dp(34)).apply { marginEnd = ui.dp(10) })
+            addView(transportIconBtn(R.drawable.ic_rp_prev, "Restart ride") { restartPractice() }, LinearLayout.LayoutParams(ui.dp(42), ui.dp(42)).apply { marginEnd = ui.dp(12) })
             addView(bigPlay, LinearLayout.LayoutParams(ui.dp(50), ui.dp(50)))
-            addView(transportBtn("⏭", "Skip to end") { skipPracticeToEnd() }, LinearLayout.LayoutParams(ui.dp(42), ui.dp(40)).apply { marginStart = ui.dp(14) })
-            addView(transportBtn("10⟳", "Forward 10 seconds") { seekPracticeBySeconds(10.0) }, LinearLayout.LayoutParams(ui.dp(48), ui.dp(40)).apply { marginStart = ui.dp(10) })
+            addView(transportIconBtn(R.drawable.ic_rp_next, "Skip to end") { skipPracticeToEnd() }, LinearLayout.LayoutParams(ui.dp(42), ui.dp(42)).apply { marginStart = ui.dp(12) })
+            addView(transportTextBtn("+10s", "Forward 10 seconds") { seekPracticeBySeconds(10.0) }, LinearLayout.LayoutParams(ui.dp(46), ui.dp(34)).apply { marginStart = ui.dp(10) })
         }
 
-        // Bottom 5 feature tiles (Voice · Ride · RS · Traffic · Reset)
-        val tVoice = RidePlayerTile(ui.ctx, ui, "🎙", "Voice") {
+        // Bottom 5 feature tiles with crisp vector icons (Voice · Ride · RS · Traffic · Reset)
+        val tVoice = RidePlayerTile(ui.ctx, ui, R.drawable.ic_rp_voice, "Voice") {
             timelineVoiceOn = !timelineVoiceOn
             practiceRide?.voice?.mode = if (timelineVoiceOn) {
                 if (prefs.voiceMode == Prefs.VOICE_MUTE) Prefs.VOICE_ALL else prefs.voiceMode
@@ -1265,20 +1299,20 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             syncReplayBarVisibility()
         }
         tileVoice = tVoice
-        val tRide = RidePlayerTile(ui.ctx, ui, "⛶", "Ride") {
+        val tRide = RidePlayerTile(ui.ctx, ui, R.drawable.ic_rp_fullscreen, "Ride") {
             timelineHideAll = !timelineHideAll
             syncReplayBarVisibility()
         }
         tileRide = tRide
-        val tRs = RidePlayerTile(ui.ctx, ui, "◎", "RS") {
+        val tRs = RidePlayerTile(ui.ctx, ui, R.drawable.ic_rp_roadsense, "RS") {
             toggleReplayRoadSenseOverlay()
         }
         tileRs = tRs
-        val tTraffic = RidePlayerTile(ui.ctx, ui, "🚗", "Traffic") {
+        val tTraffic = RidePlayerTile(ui.ctx, ui, R.drawable.ic_rp_traffic, "Traffic") {
             toggleReplayTrafficOverlay()
         }
         tileTraffic = tTraffic
-        val tReset = RidePlayerTile(ui.ctx, ui, "↻", "Reset") {
+        val tReset = RidePlayerTile(ui.ctx, ui, R.drawable.ic_rp_reset, "Reset") {
             restartPractice()
         }
         tileReset = tReset
@@ -1877,8 +1911,18 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 bottomMargin = ui.dp(8)
             })
             addView(ui.hstack(6, layerTrafficPill, layerTiltPill, weighted = true))
-            addView(layerVehiclesPill)
-            addView(ui.button("Test ride", Ui.Btn.SECONDARY, 44) { startPractice() })
+            addView(
+                layerVehiclesPill,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = ui.dp(8)
+                },
+            )
+            addView(
+                ui.button("Test ride", Ui.Btn.SECONDARY, 44) { startPractice() },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(44)).apply {
+                    topMargin = ui.dp(8)
+                },
+            )
         }
 
         rightControlsCol = LinearLayout(ui.ctx).apply {
@@ -3002,7 +3046,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             val recenter = if (followScooter && animate) "true" else "false"
             val tiltDeg = if (!is3dTilt) 0 else 56
             val northFlag = if (timelineNorthUp) "true" else "false"
-            val durMs = if (animate) 76 else 0
+            val durMs = if (animate) 95 else 0
             jsEval("stepPracticeScooter(${point.point.latitude}, ${point.point.longitude}, ${point.bearing}, $recenter, $tiltDeg, $northFlag, $durMs, ${point.segment}, ${point.point.latitude}, ${point.point.longitude});")
             return
         }
@@ -3160,12 +3204,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             timelineBody?.visibility = if (timelineMinimized) View.GONE else View.VISIBLE
             timelineCollapseGlyph?.text = if (timelineMinimized) "⌃" else "⌄"
         }
-        val playGlyph = if (timelinePlaying) "⏸" else "▶"
-        timelineBigPlayBtn?.text = playGlyph
-        timelineHeaderPlayGlyph?.text = playGlyph
+        val playIcon = if (timelinePlaying) R.drawable.ic_rp_pause else R.drawable.ic_rp_play
+        timelineBigPlayBtn?.setImageResource(playIcon)
+        timelineHeaderPlayGlyph?.setImageResource(playIcon)
         tileVoice?.setState(
             active = timelineVoiceOn,
-            glyph = if (timelineVoiceOn) "🎙" else "🔇",
+            iconRes = if (timelineVoiceOn) R.drawable.ic_rp_voice else R.drawable.ic_rp_muted,
             label = if (timelineVoiceOn) "Voice" else "Muted",
             accentColor = 0xFF34D399.toInt(),
         )
@@ -3275,14 +3319,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun onRecorderStateChanged(snap: com.mayureshraval.accessnav.service.RideScreenRecorderState.Snapshot) {
         val timeTxt = RidePlayerMath.formatDuration(snap.elapsedSec)
         if (snap.recording) {
-            timelineShareBtn?.text = "● $timeTxt Stop"
-            timelineShareBtn?.background = ui.pressable(0xFFB91C1C.toInt(), 16, 0xFFFCA5A5.toInt())
+            timelineShareBtn?.text = "Stop $timeTxt"
+            (timelineShareBtn?.parent as? View)?.background = ui.pressable(0xFFB91C1C.toInt(), 16, 0xFFFCA5A5.toInt())
             timelineShareBtn?.setTextColor(0xFFFFFFFF.toInt())
             recIndicatorPill?.text = "● REC $timeTxt"
             recIndicatorPill?.visibility = View.VISIBLE
         } else {
-            timelineShareBtn?.text = "📹 Share Ride"
-            timelineShareBtn?.background = ui.pressable(0xFF172233.toInt(), 16, 0xFF334155.toInt())
+            timelineShareBtn?.text = "Share Ride"
+            (timelineShareBtn?.parent as? View)?.background = ui.pressable(0xFF172233.toInt(), 16, 0xFF334155.toInt())
             timelineShareBtn?.setTextColor(0xFFE2E8F0.toInt())
             recIndicatorPill?.visibility = View.GONE
             if (snap.error != null) {
@@ -10845,7 +10889,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     const pos = { lat: curMarkerLat, lng: curMarkerLng };
                     scooterMarker.setPosition(pos);
                     const relDeg = (curMarkerHead - curCamHead + 360) % 360;
-                    if (Math.abs(relDeg - lastRelDeg) >= 2.0 || p === 1) {
+                    if (Math.abs(relDeg - lastRelDeg) >= 3.5 || p === 1) {
                       lastRelDeg = relDeg;
                       scooterMarker.setIcon({
                         url: riderSvg(relDeg, currentTravelMode),
@@ -10856,11 +10900,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     if (recenter) {
                       map.moveCamera({ center: pos, zoom: 18.2, tilt: tiltDeg || 0, heading: curCamHead });
                     }
-                    if (now - lastPracticeHeadingNotifyMs >= 250 || p === 1) {
+                    if (now - lastPracticeHeadingNotifyMs >= 300 || p === 1) {
                       lastPracticeHeadingNotifyMs = now;
                       if (recenter) AccessBridge.onCameraHeading(curCamHead);
+                      if (flyoverDeck && typeof flyoverDeck.refreshRider === 'function') flyoverDeck.refreshRider();
                     }
-                    if (flyoverDeck && typeof flyoverDeck.refreshRider === 'function') flyoverDeck.refreshRider();
                     if (p < 1) scooterAnim = requestAnimationFrame(tick);
                     else scooterAnim = null;
                   }

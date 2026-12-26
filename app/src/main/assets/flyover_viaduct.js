@@ -1883,8 +1883,12 @@
       const lift = routeState?.navMode
         ? liftForPoint(byWay, routeState, routeState.progressSegIdx, rider, rider.heading, zoom, tiltDeg)
         : 0;
+      const safeLift = Number.isFinite(lift) ? lift : 0;
       const cp = projection.fromLatLngToContainerPixel(new google.maps.LatLng(rider.lat, rider.lng));
-      if (!cp || !Number.isFinite(cp.x) || !Number.isFinite(cp.y)) {
+      const vw = map && map.getDiv ? map.getDiv().clientWidth : 2000;
+      const vh = map && map.getDiv ? map.getDiv().clientHeight : 2000;
+      if (!cp || !Number.isFinite(cp.x) || !Number.isFinite(cp.y) ||
+          cp.x < -80 || cp.y < -80 || cp.x > vw + 80 || cp.y > vh + 80) {
         setMapRiderVisible(true);
         return;
       }
@@ -1908,9 +1912,9 @@
       c.save();
       c.fillStyle = 'rgba(2, 6, 23, 0.42)';
       c.beginPath();
-      c.ellipse(cp.x, cp.y - lift + 7, 14, 8, 0, 0, Math.PI * 2);
+      c.ellipse(cp.x, cp.y - safeLift + 7, 14, 8, 0, 0, Math.PI * 2);
       c.fill();
-      c.drawImage(readyRiderImg, cp.x - 29, cp.y - lift - 29, 58, 58);
+      c.drawImage(readyRiderImg, cp.x - 29, cp.y - safeLift - 29, 58, 58);
       c.restore();
     }
 
