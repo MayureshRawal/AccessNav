@@ -95,4 +95,44 @@ class RouteTrafficLogicTest {
         assertEquals(RouteTrafficLogic.RouteTier.RED, tiers2[0])
         assertEquals(RouteTrafficLogic.RouteTier.GREEN, tiers2[1])
     }
+
+    @Test fun summarizesCongestionLevels() {
+        val pts = listOf(
+            RouteNavigator.LatLngPoint(19.2000, 72.9700),
+            RouteNavigator.LatLngPoint(19.2020, 72.9700),
+            RouteNavigator.LatLngPoint(19.2040, 72.9700),
+            RouteNavigator.LatLngPoint(19.2060, 72.9700),
+        )
+        val unknown = RouteTrafficLogic.summarizeCongestion(pts, emptyList(), trafficKnown = false)
+        assertEquals(RouteTrafficLogic.CongestionLevel.UNKNOWN, unknown.level)
+        assertEquals("Traffic unavailable", unknown.label)
+
+        val clear = RouteTrafficLogic.summarizeCongestion(pts, emptyList(), trafficKnown = true)
+        assertEquals(RouteTrafficLogic.CongestionLevel.CLEAR, clear.level)
+        assertEquals("Clear traffic", clear.label)
+
+        val clearCar = RouteTrafficLogic.summarizeCongestion(pts, emptyList(), trafficKnown = true, viaDriveFallback = true)
+        assertEquals(RouteTrafficLogic.CongestionLevel.CLEAR, clearCar.level)
+        assertEquals("Clear · car traffic", clearCar.label)
+
+        val slow = RouteTrafficLogic.summarizeCongestion(
+            pts,
+            listOf(TrafficInterval(0, 1, TrafficSpeed.SLOW)),
+            trafficKnown = true,
+        )
+        assertEquals(RouteTrafficLogic.CongestionLevel.SLOW, slow.level)
+        assertTrue(slow.label.startsWith("1 slow spot · "))
+
+        val heavy = RouteTrafficLogic.summarizeCongestion(
+            pts,
+            listOf(
+                TrafficInterval(0, 1, TrafficSpeed.SLOW),
+                TrafficInterval(2, 3, TrafficSpeed.TRAFFIC_JAM),
+            ),
+            trafficKnown = true,
+            viaDriveFallback = true,
+        )
+        assertEquals(RouteTrafficLogic.CongestionLevel.HEAVY, heavy.level)
+        assertTrue(heavy.label.contains("jam") && heavy.label.contains("slow") && heavy.label.endsWith("· car"))
+    }
 }

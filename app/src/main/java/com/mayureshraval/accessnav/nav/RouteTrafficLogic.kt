@@ -236,6 +236,85 @@ object RouteTrafficLogic {
     fun serializeIntervals(intervals: List<TrafficInterval>): String =
         intervals.joinToString(";") { "${it.startIdx}:${it.endIdx}:${it.speed.name}" }
 
+    enum class CongestionLevel {
+        UNKNOWN,
+        CLEAR,
+        SLOW,
+        HEAVY,
+    }
+
+    data class CongestionSummary(
+        val level: CongestionLevel,
+        val label: String,
+        val slowSegments: Int,
+        val slowMeters: Int,
+        val jamSegments: Int,
+        val jamMeters: Int,
+    )
+
+    private fun formatShortDist(meters: Int): String =
+        if (meters >= 1000) String.format(java.util.Locale.US, "%.1f km", meters / 1000.0)
+        else "${meters.coerceAtLeast(10)} m"
+
+    fun summarizeCongestion(
+        points: List<LatLngPoint>,
+        intervals: List<TrafficInterval>,
+        trafficKnown: Boolean,
+        viaDriveFallback: Boolean = false,
+    ): CongestionSummary {
+        if (points.size < 2 || (!trafficKnown && intervals.isEmpty())) {
+            return CongestionSummary(CongestionLevel.UNKNOWN, "Traffic unavailable", 0, 0, 0, 0)
+        }
+        val spans = buildColoredSpans(points.size, intervals)
+        var slowSegs = 0
+        var slowM = 0.0
+        var jamSegs = 0
+        var jamM = 0.0
+        for (sp in spans) {
+            if (sp.speed == TrafficSpeed.NORMAL) continue
+            var dist = 0.0
+            for (i in sp.startIdx until sp.endIdx.coerceAtMost(points.lastIndex)) {
+                dist += RouteNavigator.haversineMeters(points[i], points[i + 1])
+            }
+            when (sp.speed) {
+                TrafficSpeed.TRAFFIC_JAM -> {
+                    jamSegs++
+                    jamM += dist
+                }
+                TrafficSpeed.SLOW -> {
+                    slowSegs++
+                    slowM += dist
+                }
+                TrafficSpeed.NORMAL -> Unit
+            }
+        }
+        val slowInt = slowM.toInt()
+        val jamInt = jamM.toInt()
+        val suffix = if (viaDriveFallback) " · car" else ""
+        return when {
+            jamSegs == 0 && slowSegs == 0 -> CongestionSummary(
+                CongestionLevel.CLEAR,
+                if (viaDriveFallback) "Clear · car traffic" else "Clear traffic",
+                0, 0, 0, 0,
+            )
+            jamSegs > 0 && slowSegs > 0 -> CongestionSummary(
+                CongestionLevel.HEAVY,
+                "${formatShortDist(jamInt)} jam · ${formatShortDist(slowInt)} slow$suffix",
+                slowSegs, slowInt, jamSegs, jamInt,
+            )
+            jamSegs > 0 -> CongestionSummary(
+                CongestionLevel.HEAVY,
+                "$jamSegs ${if (jamSegs == 1) "jam" else "jams"} · ${formatShortDist(jamInt)}$suffix",
+                0, 0, jamSegs, jamInt,
+            )
+            else -> CongestionSummary(
+                CongestionLevel.SLOW,
+                "$slowSegs slow ${if (slowSegs == 1) "spot" else "spots"} · ${formatShortDist(slowInt)}$suffix",
+                slowSegs, slowInt, 0, 0,
+            )
+        }
+    }
+
     fun deserializeIntervals(raw: String?): List<TrafficInterval> {
         if (raw.isNullOrBlank()) return emptyList()
         val out = ArrayList<TrafficInterval>()

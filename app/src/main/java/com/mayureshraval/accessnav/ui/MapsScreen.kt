@@ -669,6 +669,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val sheetDrawerContent: LinearLayout
     private val etaTitle: TextView
     private val peekSubText: TextView
+    private val trafficSummaryPill: TextView
     private val metaText: TextView
     private val speedChip: TextView
     private val fixKeyBtn: TextView
@@ -1887,6 +1888,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
+        trafficSummaryPill = ui.text("", 10.5f, Palette.TEXT, Ui.Weight.BOLD).apply {
+            isSingleLine = true
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(ui.dp(7), ui.dp(2), ui.dp(7), ui.dp(2))
+            visibility = View.GONE
+        }
         metaText = ui.text("Search a destination or drop a pin on the 3D map", 12f, Palette.MUTED).apply {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
@@ -1955,6 +1963,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             addView(etaTitle)
             addView(peekSubText, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = ui.dp(2)
+            })
+            addView(trafficSummaryPill, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ui.dp(4)
             })
             setOnClickListener { setSheetExpanded(!sheetExpanded) }
         }
@@ -8384,6 +8395,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 hint,
             ).joinToString(" · ")
             peekSubText.text = distClock.ifBlank { "Google Maps · Tap to expand" }
+            trafficSummaryPill.visibility = View.GONE
             metaText.text = listOfNotNull(hint, "Synced live with Google Maps navigation").joinToString(" · ")
             dashNavBtn.visibility = View.VISIBLE
             dashNavBtn.text = "Maps ↗"
@@ -8392,6 +8404,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             return
         }
         if (dest == null) {
+            trafficSummaryPill.visibility = View.GONE
             val insp = inspectedPlace
             if (insp != null) {
                 val iCoordKey = coordPhotoKey(insp.point, insp.name)
@@ -8459,6 +8472,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             etaTitle.setTextColor(0xFF4ADE80.toInt())
             etaTitle.textSize = 19f
             peekSubText.text = listOfNotNull(formatDist(dist.toDouble()), etaClock, costTag).joinToString(" · ")
+            renderTrafficSummaryPill(tMode)
             metaText.text = listOfNotNull(destLabel, note ?: "Turn-by-turn synced to Access 125 dash").joinToString(" · ")
             dashNavBtn.visibility = View.GONE
             return
@@ -8469,20 +8483,49 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (note != null && secs == null) {
             etaTitle.text = destLabel ?: "Routing…"
             peekSubText.text = note
+            trafficSummaryPill.visibility = View.GONE
             metaText.text = note
         } else if (secs != null && dist != null) {
             val etaClock = LocalTime.now().plusSeconds(secs.toLong()).format(clockFmt)
             etaTitle.text = formatCompactEtaLine(secs, dist.toDouble(), etaClock) ?: (destLabel ?: "Route")
             peekSubText.text = listOfNotNull(destLabel, note ?: "Tap Start Nav").joinToString(" · ")
+            renderTrafficSummaryPill(tMode)
             metaText.text = listOfNotNull(destLabel, note ?: "Turn-by-turn synced to Access 125 dash").joinToString(" · ")
         } else {
             etaTitle.text = destLabel ?: "Destination"
             peekSubText.text = "Tap Start Nav to ride"
+            trafficSummaryPill.visibility = View.GONE
             metaText.text = "Tap Start Nav for turn-by-turn inside app & on dash"
         }
         dashNavBtn.text = "Start Nav"
         dashNavBtn.background = ui.accentPressable(14)
         dashNavBtn.setTextColor(Palette.ON_ACCENT)
+    }
+
+    private fun renderTrafficSummaryPill(travelMode: Int) {
+        if (travelMode == Prefs.TRAVEL_WALK || activeRoutePoints.size < 2) {
+            trafficSummaryPill.visibility = View.GONE
+            return
+        }
+        val active = routeOptions.getOrNull(selectedRouteIndex)
+        val known = activeTrafficIntervals.isNotEmpty() || active?.trafficAware == true
+        val viaDrive = active?.trafficFromDriveFallback == true
+        val summary = RouteTrafficLogic.summarizeCongestion(
+            points = activeRoutePoints.map { it.toNav() },
+            intervals = activeTrafficIntervals,
+            trafficKnown = known,
+            viaDriveFallback = viaDrive,
+        )
+        val (bg, stroke, fg) = when (summary.level) {
+            RouteTrafficLogic.CongestionLevel.CLEAR -> Triple(0x2616A34A, 0x8022C55E.toInt(), 0xFF86EFAC.toInt())
+            RouteTrafficLogic.CongestionLevel.SLOW -> Triple(0x26D97706, 0x80FBBF24.toInt(), 0xFFFDE68A.toInt())
+            RouteTrafficLogic.CongestionLevel.HEAVY -> Triple(0x26DC2626, 0x80EF4444.toInt(), 0xFFFCA5A5.toInt())
+            RouteTrafficLogic.CongestionLevel.UNKNOWN -> Triple(0x22475569, 0x6664748B, Palette.MUTED)
+        }
+        trafficSummaryPill.text = summary.label
+        trafficSummaryPill.setTextColor(fg)
+        trafficSummaryPill.background = ui.rounded(bg, 8, stroke)
+        trafficSummaryPill.visibility = View.VISIBLE
     }
 
     private fun openExternalTurnByTurn() {
@@ -8987,14 +9030,53 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val trafficIntervals: List<RouteTrafficLogic.TrafficInterval>,
         val steps: List<RouteNavigator.RouteStep>,
         val trafficAware: Boolean = false,
+        val trafficFromDriveFallback: Boolean = false,
     )
 
     private fun fetchRoutesApi(origin: GeoPoint, dest: GeoPoint): List<ComputedRoute> {
         return when (prefs.travelMode) {
             Prefs.TRAVEL_CAR -> fetchRoutesWithMode(origin, dest, "DRIVE")
             Prefs.TRAVEL_WALK -> fetchRoutesWithMode(origin, dest, "WALK")
-            else -> fetchRoutesWithMode(origin, dest, "TWO_WHEELER")
-                .ifEmpty { fetchRoutesWithMode(origin, dest, "DRIVE") }
+            else -> {
+                val bikeRoutes = fetchRoutesWithMode(origin, dest, "TWO_WHEELER")
+                if (bikeRoutes.isEmpty()) return fetchRoutesWithMode(origin, dest, "DRIVE")
+                if (bikeRoutes.any { !it.trafficAware }) {
+                    val driveRoutes = fetchRoutesWithMode(origin, dest, "DRIVE")
+                    if (driveRoutes.any { it.trafficAware }) {
+                        return applyDriveTrafficFallback(bikeRoutes, driveRoutes)
+                    }
+                }
+                bikeRoutes
+            }
+        }
+    }
+
+    private fun applyDriveTrafficFallback(
+        bikeRoutes: List<ComputedRoute>,
+        driveRoutes: List<ComputedRoute>,
+    ): List<ComputedRoute> {
+        val trafficDrive = driveRoutes.filter { it.trafficAware }
+        if (trafficDrive.isEmpty()) return bikeRoutes
+        return bikeRoutes.map { bike ->
+            if (bike.trafficAware || bike.points.size < 2) return@map bike
+            val bNav = bike.points.map { it.toNav() }
+            val matched = trafficDrive.firstOrNull { d ->
+                RouteTrafficLogic.sameCorridor(bNav, d.points.map { it.toNav() })
+            } ?: return@map bike
+            val projected = if (matched.trafficIntervals.isNotEmpty()) {
+                RouteTrafficLogic.refreshIntervals(
+                    selected = bNav,
+                    fromSegment = 0,
+                    previous = emptyList(),
+                    fresh = matched.points.map { it.toNav() },
+                    freshIntervals = matched.trafficIntervals,
+                )
+            } else emptyList()
+            bike.copy(
+                trafficIntervals = projected,
+                trafficAware = true,
+                trafficFromDriveFallback = true,
+            )
         }
     }
 
