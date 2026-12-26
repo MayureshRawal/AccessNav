@@ -810,10 +810,18 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 addView(chipsRow, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             }
 
-            canvas = LaunchCanvasEditor(host, prefs) {
-                refreshChips?.invoke()
-                syncStyleButtons?.invoke()
-            }
+            var editSelectedText: (() -> Unit)? = null
+            canvas = LaunchCanvasEditor(
+                host,
+                prefs,
+                onSelectionChanged = {
+                    refreshChips?.invoke()
+                    syncStyleButtons?.invoke()
+                },
+                onItemDoubleTapped = {
+                    editSelectedText?.invoke()
+                },
+            )
 
             // Whenever a custom font finishes importing, apply it directly to the selected layer!
             host.onLaunchCustomFontImported = {
@@ -902,22 +910,28 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             }, LinearLayout.LayoutParams(0, ui.dp(38), 1f))
             drawerPanel.addView(addRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(4) })
 
+            editSelectedText = {
+                val cur = canvas.selectedItem()
+                if (cur != null && cur.kind != CanvasItemKind.IMAGE) {
+                    val field = android.widget.EditText(host).apply {
+                        setText(cur.text); hint = "Enter text"; setSingleLine(true); textSize = 16f
+                        setTextColor(Palette.TEXT); setHintTextColor(Palette.MUTED)
+                        setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12))
+                        background = ui.rounded(Palette.INSET, 12, Palette.BORDER)
+                    }
+                    android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle("Edit label").setView(field)
+                        .setPositiveButton("Apply") { _, _ ->
+                            canvas.updateSelected { it.copy(text = field.text.toString()) }
+                            refreshChips?.invoke()
+                        }.setNegativeButton("Cancel", null).show()
+                }
+            }
             // Text / Font / Color / Size row
             val editRow = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
             editRow.addView(miniBtn("Text") {
                 val cur = canvas.selectedItem() ?: return@miniBtn
                 if (cur.kind == CanvasItemKind.IMAGE) { host.toast("Images don't have text"); return@miniBtn }
-                val field = android.widget.EditText(host).apply {
-                    setText(cur.text); hint = "Enter text"; setSingleLine(true); textSize = 16f
-                    setTextColor(Palette.TEXT); setHintTextColor(Palette.MUTED)
-                    setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12))
-                    background = ui.rounded(Palette.INSET, 12, Palette.BORDER)
-                }
-                android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle("Edit label").setView(field)
-                    .setPositiveButton("Apply") { _, _ ->
-                        canvas.updateSelected { it.copy(text = field.text.toString()) }
-                        refreshChips?.invoke()
-                    }.setNegativeButton("Cancel", null).show()
+                editSelectedText?.invoke()
             }, LinearLayout.LayoutParams(0, ui.dp(40), 1f).apply { marginEnd = ui.dp(3) })
 
             editRow.addView(miniBtn("Font") {
@@ -1068,13 +1082,45 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 override fun onStopTrackingTouch(sb: android.widget.SeekBar?) = Unit
             })
             drawerPanel.addView(stepSeek)
+            val relPosPanel = LinearLayout(host).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+                setPadding(ui.dp(6), ui.dp(6), ui.dp(6), ui.dp(2))
+                background = ui.rounded(Palette.INSET, 14, Palette.BORDER)
+            }
+            val relTitle = ui.text("Relative Position", 11f, Palette.MUTED, Ui.Weight.BOLD).apply {
+                gravity = Gravity.CENTER
+            }
+            val relRow1 = LinearLayout(host).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                addView(miniBtn("|←  Left") { canvas.alignSelected(horizontal = -1) }, LinearLayout.LayoutParams(0, ui.dp(42), 1f).apply { marginEnd = ui.dp(4) })
+                addView(miniBtn("→|← Center H") { canvas.alignSelected(horizontal = 0) }, LinearLayout.LayoutParams(0, ui.dp(42), 1f).apply { marginEnd = ui.dp(4) })
+                addView(miniBtn("→|  Right") { canvas.alignSelected(horizontal = 1) }, LinearLayout.LayoutParams(0, ui.dp(42), 1f))
+            }
+            val relRow2 = LinearLayout(host).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                addView(miniBtn("↑̄  Top") { canvas.alignSelected(vertical = -1) }, LinearLayout.LayoutParams(0, ui.dp(42), 1f).apply { marginEnd = ui.dp(4) })
+                addView(miniBtn("↓/↑ Center V") { canvas.alignSelected(vertical = 0) }, LinearLayout.LayoutParams(0, ui.dp(42), 1f).apply { marginEnd = ui.dp(4) })
+                addView(miniBtn("↓̲  Bottom") { canvas.alignSelected(vertical = 1) }, LinearLayout.LayoutParams(0, ui.dp(42), 1f))
+            }
+            val relDone = miniBtn("✓ Done") { relPosPanel.visibility = View.GONE }
+            relPosPanel.addView(relTitle)
+            relPosPanel.addView(relRow1, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(4) })
+            relPosPanel.addView(relRow2, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(4) })
+            relPosPanel.addView(relDone, LinearLayout.LayoutParams(-1, ui.dp(36)).apply { topMargin = ui.dp(4) })
+
             val nudgeRow = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
             nudgeRow.addView(miniBtn("←") { canvas.nudgeSelected(-nudgeStepPx.toFloat(), 0f) }, LinearLayout.LayoutParams(0, ui.dp(40), 1f).apply { marginEnd = ui.dp(3) })
             nudgeRow.addView(miniBtn("↑") { canvas.nudgeSelected(0f, -nudgeStepPx.toFloat()) }, LinearLayout.LayoutParams(0, ui.dp(40), 1f).apply { marginEnd = ui.dp(3) })
             nudgeRow.addView(miniBtn("↓") { canvas.nudgeSelected(0f, nudgeStepPx.toFloat()) }, LinearLayout.LayoutParams(0, ui.dp(40), 1f).apply { marginEnd = ui.dp(3) })
             nudgeRow.addView(miniBtn("→") { canvas.nudgeSelected(nudgeStepPx.toFloat(), 0f) }, LinearLayout.LayoutParams(0, ui.dp(40), 1f).apply { marginEnd = ui.dp(3) })
-            nudgeRow.addView(miniBtn("Center") { canvas.updateSelected { it.copy(x = 0.5f) } }, LinearLayout.LayoutParams(0, ui.dp(40), 1.2f))
+            nudgeRow.addView(miniBtn("⌖ Rel Pos") {
+                relPosPanel.visibility = if (relPosPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            }, LinearLayout.LayoutParams(0, ui.dp(40), 1.45f))
             drawerPanel.addView(nudgeRow)
+            drawerPanel.addView(relPosPanel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(6) })
 
             // Floating bottom drawer wrapped in Gravity.BOTTOM (collapsible!)
             val maxDrawerH = (host.resources.displayMetrics.heightPixels * 0.46f).toInt()

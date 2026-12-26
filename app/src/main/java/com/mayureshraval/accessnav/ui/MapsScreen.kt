@@ -207,6 +207,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var timelineCompassBtn: android.widget.Button? = null
     private var timelineVoiceBtn: android.widget.Button? = null
     private var timeline3dBtn: android.widget.Button? = null
+    private var timelineRoadSenseBtn: android.widget.Button? = null
+    private var timelineRoadSenseOn = false
     private var timelineMinimized = false
     private var timelineHideAll = false
     private var timelineBody: LinearLayout? = null
@@ -1069,9 +1071,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             timeline3dBtn?.text = if (is3dTilt || flyover3dOn) "3D On" else "3D"
         }
         timeline3dBtn = mode3dReplayBtn
-        val roadSenseReplayBtn = ui.button("RoadSense", Ui.Btn.SECONDARY, 38) {
-            showReplayRoadSenseDialog()
+        val roadSenseReplayBtn = ui.button(if (timelineRoadSenseOn) "RS On" else "RoadSense", Ui.Btn.SECONDARY, 38) {
+            toggleReplayRoadSenseOverlay()
         }
+        timelineRoadSenseBtn = roadSenseReplayBtn
         val hideAllRideBtn = ui.button("Ride", Ui.Btn.SECONDARY, 38) {
             timelineHideAll = true
             syncReplayBarVisibility()
@@ -2861,9 +2864,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         timelinePlaying = false
         timelineMinimized = false
         timelineHideAll = false
+        timelineRoadSenseOn = false
         uiHandler.removeCallbacks(timelineTicker)
         timelinePlayBtn?.text = "Play"
         timelineMinPlayBtn?.text = "Play"
+        timelineRoadSenseBtn?.text = "RoadSense"
         timelineExitHideAllPill?.visibility = View.GONE
         pendingTimelineReplay = null
         val practice = practiceRide ?: return
@@ -2903,28 +2908,79 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         timelinePlayBtn?.text = playTxt
         timelineMinPlayBtn?.text = playTxt
         timeline3dBtn?.text = if (is3dTilt || flyover3dOn) "3D On" else "3D"
+        timelineRoadSenseBtn?.text = if (timelineRoadSenseOn) "RS On" else "RoadSense"
     }
 
-    private fun showReplayRoadSenseDialog() {
-        val pos = currentPos
-        val events = timelineJerks
-        if (events.isEmpty()) {
-            host.toast("No RoadSense events recorded for this ride")
-            return
+    private fun toggleReplayRoadSenseOverlay() {
+        val dest = destPos ?: return
+        val pts = activeRoutePoints
+        if (pts.size < 2) return
+        timelineRoadSenseOn = !timelineRoadSenseOn
+        timelineRoadSenseBtn?.text = if (timelineRoadSenseOn) "RS On" else "RoadSense"
+        if (timelineRoadSenseOn) {
+            val intervals = buildRoadSenseIntervals(pts, timelineJerks)
+            activeTrafficIntervals = intervals
+            pushRouteToJs(pts, dest, destLabel ?: "Replay", fitCamera = false, trafficIntervals = intervals)
+            if (timelineJerks.isEmpty()) {
+                host.toast("RoadSense overlay on · green = smooth (no bumps logged)")
+            } else {
+                host.toast("RoadSense route on · green smooth · amber rough · red pothole/bump")
+            }
+        } else {
+            activeTrafficIntervals = emptyList()
+            pushRouteToJs(pts, dest, destLabel ?: "Replay", fitCamera = false, trafficIntervals = emptyList())
         }
-        val nearby = if (pos != null) {
-            events.filter { distanceMeters(pos, GeoPoint(it.lat, it.lng)) <= 250.0 }
-        } else emptyList()
-        val list = if (nearby.isNotEmpty()) nearby else events.take(20)
-        val header = if (nearby.isNotEmpty()) "Nearby RoadSense (${nearby.size} within 250 m)" else "RoadSense events (${events.size} total)"
-        val rows = list.map { e ->
-            String.format(Locale.US, "%s · %s · %.0f km/h (peak %.1f)", e.condition.label, e.severity, e.speedKmh, e.peak)
-        }.toTypedArray()
-        android.app.AlertDialog.Builder(host, host.dialogTheme)
-            .setTitle(header)
-            .setItems(rows, null)
-            .setPositiveButton("Close", null)
-            .show()
+    }
+
+    private fun buildRoadSenseIntervals(
+        routePts: List<GeoPoint>,
+        jerks: List<com.mayureshraval.accessnav.roadsense.Jerk>,
+    ): List<RouteTrafficLogic.TrafficInterval> {
+        if (routePts.size < 2) return emptyList()
+        val n = routePts.size - 1
+        val sev = IntArray(n) // 0 = smooth/green, 1 = rough/brake/amber, 2 = pothole/bump/severe/red
+        for (j in jerks) {
+            val code = when {
+                j.condition == com.mayureshraval.accessnav.roadsense.RoadCondition.POTHOLE ||
+                    j.condition == com.mayureshraval.accessnav.roadsense.RoadCondition.SPEED_BUMP ||
+                    j.peak >= 9.0 -> 2
+                j.condition == com.mayureshraval.accessnav.roadsense.RoadCondition.SMOOTH -> 0
+                else -> 1
+            }
+            if (code == 0) continue
+            val jPt = GeoPoint(j.lat, j.lng)
+            var bestIdx = -1
+            var bestDist = 45.0
+            for (i in 0 until routePts.size) {
+                val d = distanceMeters(routePts[i], jPt)
+                if (d < bestDist) {
+                    bestDist = d
+                    bestIdx = i
+                }
+            }
+            if (bestIdx >= 0) {
+                val lo = (bestIdx - 2).coerceAtLeast(0)
+                val hi = (bestIdx + 2).coerceAtMost(n - 1)
+                for (k in lo..hi) {
+                    if (code > sev[k]) sev[k] = code
+                }
+            }
+        }
+        val out = ArrayList<RouteTrafficLogic.TrafficInterval>()
+        var i = 0
+        while (i < n) {
+            val cur = sev[i]
+            val start = i
+            while (i + 1 < n && sev[i + 1] == cur) i++
+            val speed = when (cur) {
+                2 -> RouteTrafficLogic.TrafficSpeed.TRAFFIC_JAM
+                1 -> RouteTrafficLogic.TrafficSpeed.SLOW
+                else -> RouteTrafficLogic.TrafficSpeed.NORMAL
+            }
+            out += RouteTrafficLogic.TrafficInterval(start, i + 1, speed)
+            i++
+        }
+        return out
     }
 
     /**

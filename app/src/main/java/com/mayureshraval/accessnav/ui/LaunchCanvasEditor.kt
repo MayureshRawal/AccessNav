@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.widget.FrameLayout
@@ -12,12 +13,14 @@ import kotlin.math.min
 
 /**
  * PixelLab-style direct-manipulation launch-screen canvas.
- * Tap any object to select, drag to position, pinch to resize, or nudge by exact pixels (1 px..600 px).
+ * Tap any object to select, double-tap text/button to edit, drag to move, pinch to resize,
+ * nudge by exact pixels (1 px..600 px), or snap using the 6-button Relative Position panel.
  */
 class LaunchCanvasEditor(
     context: Context,
     private val prefs: Prefs,
     private val onSelectionChanged: ((Int) -> Unit)? = null,
+    private val onItemDoubleTapped: ((Int) -> Unit)? = null,
 ) : FrameLayout(context) {
 
     var items: MutableList<CanvasItem> = LaunchCanvasModel.load(prefs)
@@ -45,6 +48,20 @@ class LaunchCanvasEditor(
     private var downY = 0f
     private var moved = false
 
+    private val tapDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDoubleTap(e: MotionEvent): Boolean {
+            val localX = (e.x - preview.left) / factor.coerceAtLeast(0.01f)
+            val localY = (e.y - preview.top) / factor.coerceAtLeast(0.01f)
+            val hit = preview.hitTest(localX, localY)
+            if (hit >= 0) {
+                selectedIndex = hit
+                onItemDoubleTapped?.invoke(hit)
+                return true
+            }
+            return false
+        }
+    })
+
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(detector: ScaleGestureDetector): Boolean {
             val cur = selectedItem() ?: return false
@@ -55,7 +72,7 @@ class LaunchCanvasEditor(
     })
 
     init {
-        contentDescription = "Launch screen design canvas. Tap an item to select, drag to move, pinch to resize."
+        contentDescription = "Launch screen design canvas. Tap to select, double-tap to edit text, drag to move, pinch to resize."
         addView(preview)
         preview.pivotX = 0f
         preview.pivotY = 0f
@@ -92,6 +109,32 @@ class LaunchCanvasEditor(
         val cur = selectedItem() ?: return
         val nx = (cur.x + dxPx / screenWidth.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
         val ny = (cur.y + dyPx / screenHeight.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+        items[selectedIndex] = cur.copy(x = nx, y = ny)
+        persistAndRefresh()
+    }
+
+    /**
+     * PixelLab-style Relative Position snapping:
+     * horizontal: -1 = left edge, 0 = center H, +1 = right edge
+     * vertical:   -1 = top edge,  0 = center V, +1 = bottom edge
+     */
+    fun alignSelected(horizontal: Int? = null, vertical: Int? = null) {
+        val cur = selectedItem() ?: return
+        val v = preview.viewAt(selectedIndex)
+        val halfW = if (v != null && screenWidth > 0) (v.measuredWidth / 2f) / screenWidth else 0.08f
+        val halfH = if (v != null && screenHeight > 0) (v.measuredHeight / 2f) / screenHeight else 0.04f
+        val nx = when (horizontal) {
+            -1 -> halfW.coerceIn(0f, 0.5f)
+            0 -> 0.5f
+            1 -> (1f - halfW).coerceIn(0.5f, 1f)
+            else -> cur.x
+        }
+        val ny = when (vertical) {
+            -1 -> halfH.coerceIn(0f, 0.5f)
+            0 -> 0.5f
+            1 -> (1f - halfH).coerceIn(0.5f, 1f)
+            else -> cur.y
+        }
         items[selectedIndex] = cur.copy(x = nx, y = ny)
         persistAndRefresh()
     }
@@ -142,6 +185,7 @@ class LaunchCanvasEditor(
     override fun onInterceptTouchEvent(event: MotionEvent) = true
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        tapDetector.onTouchEvent(event)
         scaleDetector.onTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
