@@ -368,6 +368,7 @@ class MainActivity : Activity() {
     private var launchCheckPending = false
     private var launchUpdate: com.mayureshraval.accessnav.update.Release? = null
     private var awaitingInstallPermission: com.mayureshraval.accessnav.update.Release? = null
+    private var autoDownloadedVersion: String? = null
 
     private val launchCheckListener: (Updater.State) -> Unit = { state ->
         if (launchCheckPending) {
@@ -375,7 +376,7 @@ class MainActivity : Activity() {
                 is Updater.State.Available -> {
                     launchCheckPending = false
                     launchUpdate = state.release
-                    showLaunchUpdate()
+                    autoStartLaunchUpdate()
                 }
                 is Updater.State.UpToDate, is Updater.State.Failed -> launchCheckPending = false
                 else -> Unit
@@ -394,15 +395,30 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showLaunchUpdate() {
+    private fun autoStartLaunchUpdate() {
         val release = launchUpdate ?: return
         if (!resumed || isFinishing || isDestroyed) return
         launchUpdate = null
+        if (packageManager.canRequestPackageInstalls()) {
+            if (autoDownloadedVersion != release.version) {
+                autoDownloadedVersion = release.version
+                toast("Downloading update v${release.version}…")
+                beginUpdate(release)
+            } else {
+                showLaunchUpdateDialog(release)
+            }
+        } else {
+            showLaunchUpdateDialog(release)
+        }
+    }
+
+    private fun showLaunchUpdateDialog(release: com.mayureshraval.accessnav.update.Release) {
+        if (!resumed || isFinishing || isDestroyed) return
         AlertDialog.Builder(this, dialogTheme)
-            .setTitle("AccessNav ${release.version} is available")
-            .setMessage(release.notes.take(1800).ifBlank { "Download the latest signed release." })
-            .setNegativeButton("Later", null)
-            .setPositiveButton("Update") { _, _ ->
+            .setTitle("Update Required: AccessNav ${release.version}")
+            .setMessage(release.notes.take(1800).ifBlank { "A newer signed release is ready to install." })
+            .setCancelable(false)
+            .setPositiveButton("Install Now") { _, _ ->
                 if (packageManager.canRequestPackageInstalls()) beginUpdate(release)
                 else {
                     val settings = Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,

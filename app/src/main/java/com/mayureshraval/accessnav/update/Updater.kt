@@ -20,6 +20,7 @@ data class Release(
     val pageUrl: String,
     val apkUrl: String,
     val apkSize: Long,
+    val publishedAt: String = "",
 )
 
 /**
@@ -32,7 +33,7 @@ object Updater {
     val REPO: String get() = BuildConfig.UPDATE_REPO
     private val LATEST: String get() = "https://api.github.com/repos/$REPO/releases/latest"
     val RELEASES_PAGE: String get() = "https://github.com/$REPO/releases"
-    private val ALL: String get() = "https://api.github.com/repos/$REPO/releases?per_page=30"
+    private val ALL: String get() = "https://api.github.com/repos/$REPO/releases?per_page=100"
 
     sealed interface State {
         data object Idle : State
@@ -183,6 +184,46 @@ object Updater {
         }
     }
 
+    @Volatile var lastReleases: List<Release> = emptyList()
+        private set
+
+    /** Fetches all published non-draft releases that include an APK asset (newest first). */
+    fun fetchAllReleases(onResult: (Result<List<Release>>) -> Unit) {
+        Thread {
+            try {
+                val conn = open(ALL)
+                conn.setRequestProperty("Accept", "application/vnd.github+json")
+                if (conn.responseCode != 200) error("HTTP ${conn.responseCode}")
+                val arr = org.json.JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
+                val list = ArrayList<Release>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val r = arr.getJSONObject(i)
+                    if (r.optBoolean("draft") || r.optBoolean("prerelease")) continue
+                    val assets = r.optJSONArray("assets") ?: continue
+                    var apk: JSONObject? = null
+                    for (j in 0 until assets.length()) {
+                        val a = assets.getJSONObject(j)
+                        if (a.optString("name").endsWith(".apk")) { apk = a; break }
+                    }
+                    if (apk == null) continue
+                    list += Release(
+                        version = r.optString("tag_name").removePrefix("v"),
+                        notes = cleanNotes(r.optString("body")),
+                        pageUrl = r.optString("html_url", RELEASES_PAGE),
+                        apkUrl = apk.optString("browser_download_url"),
+                        apkSize = apk.optLong("size", -1),
+                        publishedAt = r.optString("published_at").take(10),
+                    )
+                }
+                lastReleases = list
+                main.post { onResult(Result.success(list)) }
+            } catch (e: Exception) {
+                AppLog.d("Update", "Failed to load release history: $e")
+                main.post { onResult(Result.failure(e)) }
+            }
+        }.start()
+    }
+
     private fun fetchLatest(): Release {
         val conn = open(LATEST)
         conn.setRequestProperty("Accept", "application/vnd.github+json")
@@ -202,6 +243,7 @@ object Updater {
             pageUrl = json.optString("html_url", RELEASES_PAGE),
             apkUrl = apk.getString("browser_download_url"),
             apkSize = apk.optLong("size", -1),
+            publishedAt = json.optString("published_at").take(10),
         )
     }
 

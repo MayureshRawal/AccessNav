@@ -7988,6 +7988,31 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
+            val trafficKnown = r.trafficIntervals.isNotEmpty() || r.trafficAware
+            val congestion = if (prefs.travelMode != Prefs.TRAVEL_WALK && r.points.size >= 2) {
+                RouteTrafficLogic.summarizeCongestion(
+                    points = r.points.map { it.toNav() },
+                    intervals = r.trafficIntervals,
+                    trafficKnown = trafficKnown,
+                    viaDriveFallback = r.trafficFromDriveFallback,
+                )
+            } else null
+            val trafficPill: TextView? = congestion?.let { summary ->
+                val (bg, stroke, fg) = when (summary.level) {
+                    RouteTrafficLogic.CongestionLevel.CLEAR -> Triple(0x2616A34A, 0x8022C55E.toInt(), 0xFF86EFAC.toInt())
+                    RouteTrafficLogic.CongestionLevel.SLOW -> Triple(0x26D97706, 0x80FBBF24.toInt(), 0xFFFDE68A.toInt())
+                    RouteTrafficLogic.CongestionLevel.HEAVY -> Triple(0x26DC2626, 0x80EF4444.toInt(), 0xFFFCA5A5.toInt())
+                    RouteTrafficLogic.CongestionLevel.UNKNOWN -> Triple(0x22475569, 0x6664748B, Palette.MUTED)
+                }
+                ui.text(summary.label, 11f, fg, Ui.Weight.BOLD).apply {
+                    background = ui.rounded(bg, 8, stroke)
+                    setPadding(ui.dp(8), ui.dp(2), ui.dp(8), ui.dp(2))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    )
+                }
+            }
             val bikeSpans = if (bikeMode()) bikeSpansFor(r.points) else null
             // For TWO_WHEELER routes Google already avoids most bans; only strong (confirmed) OSM tags get the red warning.
             val bikeLine: TextView? = when {
@@ -8011,6 +8036,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 }
             }
             val bar = View(ui.ctx).apply { background = ui.rounded(borderCol, 3) }
+            val barHeight = when {
+                bikeLine != null && trafficPill != null -> 88
+                bikeLine != null || trafficPill != null -> 70
+                else -> 52
+            }
             val rowCard = LinearLayout(ui.ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -8018,8 +8048,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 setPadding(ui.dp(10), ui.dp(12), ui.dp(12), ui.dp(12))
                 isClickable = true
                 isFocusable = true
-                addView(bar, LinearLayout.LayoutParams(ui.dp(4), ui.dp(if (bikeLine != null) 70 else 52)).apply { marginEnd = ui.dp(12) })
-                addView(ui.vstack(4, *listOfNotNull(badgeRow, mainLine, fuelLine, roadLine, bikeLine).toTypedArray()), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(bar, LinearLayout.LayoutParams(ui.dp(4), ui.dp(barHeight)).apply { marginEnd = ui.dp(12) })
+                addView(ui.vstack(4, *listOfNotNull(badgeRow, mainLine, trafficPill, fuelLine, roadLine, bikeLine).toTypedArray()), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 setOnClickListener {
                     dlg?.dismiss()
                     routeOptionsDialog = null

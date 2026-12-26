@@ -32,14 +32,28 @@ class UpdatesSection(private val host: MainActivity) {
     /** Shown while a newer release is found, downloading or installing. */
     private val card = ui.card().apply { visibility = View.GONE }
 
+    private val historyHeader = ui.text("Previous Releases", 14f, Palette.MUTED, Ui.Weight.BOLD).apply {
+        setPadding(ui.dp(4), ui.dp(8), ui.dp(4), ui.dp(2))
+    }
+    private val historyStatus = ui.text("Loading release history…", 12.5f, Palette.MUTED)
+    private val historyList = ui.vstack(8)
+    private val historyCard = ui.card().apply {
+        addView(historyStatus)
+        addView(historyList)
+    }
+    private var expandedVersion: String? = null
+    private var historyLoading = false
+
     val views: List<View> = listOf(
         ui.listCard(
             checkRow,
-            ui.switchRow("Check On Launch", "Check for a release when the app starts", prefs.checkUpdatesOnLaunch) {
+            ui.switchRow("Check On Launch", "Auto-download and prompt install when a release is found", prefs.checkUpdatesOnLaunch) {
                 prefs.checkUpdatesOnLaunch = it
             },
         ),
         card,
+        historyHeader,
+        historyCard,
     )
 
     private val listener: (State) -> Unit = { render(it) }
@@ -48,10 +62,145 @@ class UpdatesSection(private val host: MainActivity) {
         Updater.removeListener(listener)
         Updater.addListener(listener)
         render(Updater.state)
+        if (Updater.lastReleases.isNotEmpty()) {
+            renderHistory(Updater.lastReleases)
+        }
+        loadHistory()
     }
 
     fun onHide() {
         Updater.removeListener(listener)
+    }
+
+    private fun loadHistory() {
+        if (historyLoading) return
+        if (com.mayureshraval.accessnav.util.SimHooks.isSim) {
+            historyStatus.text = "Release history is unavailable in the local sim build."
+            historyStatus.visibility = View.VISIBLE
+            return
+        }
+        historyLoading = true
+        if (Updater.lastReleases.isEmpty()) {
+            historyStatus.text = "Loading release history…"
+            historyStatus.visibility = View.VISIBLE
+        }
+        Updater.fetchAllReleases { result ->
+            historyLoading = false
+            result.onSuccess { list -> renderHistory(list) }
+                .onFailure {
+                    if (Updater.lastReleases.isEmpty()) {
+                        historyStatus.text = "Couldn't load release history. Tap Check For Updates to retry."
+                        historyStatus.visibility = View.VISIBLE
+                    }
+                }
+        }
+    }
+
+    private fun renderHistory(releases: List<Release>) {
+        historyList.removeAllViews()
+        if (releases.isEmpty()) {
+            historyStatus.text = "No published APK releases found."
+            historyStatus.visibility = View.VISIBLE
+            return
+        }
+        historyStatus.visibility = View.GONE
+        releases.forEach { r ->
+            val isCurrent = r.version == installed
+            val isNewer = com.mayureshraval.accessnav.update.Versions.isNewer(r.version, installed)
+            val expanded = expandedVersion == r.version
+            val tagColor = when {
+                isCurrent -> Palette.OK
+                isNewer -> Palette.ACCENT_SOFT
+                else -> Palette.MUTED
+            }
+            val badgeText = when {
+                isCurrent -> "CURRENT"
+                isNewer -> "NEW"
+                else -> "OLDER"
+            }
+            val meta = buildString {
+                if (r.publishedAt.isNotBlank()) append(r.publishedAt)
+                if (r.apkSize > 0) {
+                    if (isNotEmpty()) append(" · ")
+                    append("${mb(r.apkSize)} MB")
+                }
+            }
+            val chevron = ui.text(if (expanded) "⌃" else "⌄", 18f, Palette.MUTED, Ui.Weight.BOLD)
+            val headerRow = LinearLayout(ui.ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                isClickable = true
+                isFocusable = true
+                setPadding(ui.dp(10), ui.dp(10), ui.dp(10), ui.dp(10))
+                val titleCol = ui.vstack(
+                    2,
+                    ui.hstack(
+                        8,
+                        ui.text("v${r.version}", 15f, Palette.TEXT, Ui.Weight.BOLD),
+                        ui.text(badgeText, 9.5f, tagColor, Ui.Weight.BOLD).apply {
+                            background = ui.rounded(
+                                when {
+                                    isCurrent -> 0x2222C55E
+                                    isNewer -> 0x223B82F6
+                                    else -> 0x2264748B
+                                },
+                                6,
+                            )
+                            setPadding(ui.dp(6), ui.dp(2), ui.dp(6), ui.dp(2))
+                        },
+                    ),
+                    if (meta.isNotBlank()) ui.text(meta, 11.5f, Palette.MUTED) else View(ui.ctx),
+                )
+                addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                addView(chevron)
+                setOnClickListener {
+                    expandedVersion = if (expandedVersion == r.version) null else r.version
+                    renderHistory(releases)
+                }
+            }
+            val rowBox = ui.vstack(0).apply {
+                background = ui.rounded(Palette.INSET, 14, if (expanded) Palette.ACCENT else Palette.BORDER)
+                addView(headerRow)
+            }
+            if (expanded) {
+                val notesBody = ui.text(
+                    r.notes.ifBlank { "No release notes provided for v${r.version}." },
+                    12.5f,
+                    Palette.TEXT_SOFT,
+                )
+                val btnLabel = when {
+                    isCurrent -> "Reinstall v${r.version}"
+                    isNewer -> "Update to v${r.version}"
+                    else -> "Downgrade to v${r.version}"
+                }
+                val actionBtn = ui.button(btnLabel, if (isNewer) Ui.Btn.PRIMARY else Ui.Btn.SECONDARY, 42) {
+                    if (!isCurrent && !isNewer) {
+                        host.toast("Starting downgrade to v${r.version}. If Android blocks it, uninstall the current version first.")
+                    }
+                    install(r)
+                }
+                val ghBtn = ui.button("Open On GitHub", Ui.Btn.SECONDARY, 38) { host.openUrl(r.pageUrl) }
+                val details = ui.vstack(
+                    8,
+                    *listOfNotNull(
+                        notesBody,
+                        if (!isCurrent && !isNewer) {
+                            ui.text(
+                                "Note: Android may require uninstalling the newer version before installing an older versionCode.",
+                                11f,
+                                Palette.MUTED,
+                            )
+                        } else null,
+                        actionBtn,
+                        ghBtn,
+                    ).toTypedArray(),
+                ).apply {
+                    setPadding(ui.dp(12), ui.dp(2), ui.dp(12), ui.dp(12))
+                }
+                rowBox.addView(details)
+            }
+            historyList.addView(rowBox)
+        }
     }
 
     private var dlVersionShown: String? = null

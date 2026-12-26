@@ -234,28 +234,50 @@ class VoiceGuidance(context: Context) {
                 lastMilestoneBand = 0
                 lastApproach = null
             }
+            if (practice) {
+                val atFinal = state.metersToTurn.isFinite() && state.metersToTurn <= PRACTICE_FINAL_TURN_METERS
+                if (atFinal) {
+                    if (lastMilestoneBand >= FINAL_TURN_BAND) return null
+                    lastMilestoneBand = FINAL_TURN_BAND
+                    val lane = laneAdvice(state.voiceInstruction, state.voiceManeuver)
+                    val roundabout = ROUNDABOUT_WORD.containsMatchIn(state.voiceInstruction)
+                    if (lane != null) return if (lastApproach == null) lane.prompt else "${lane.side} now"
+                    return if (roundabout || mode == MODE_CONCISE) conciseInstruction(state.voiceInstruction)
+                        else cleanInstruction(state.voiceInstruction)
+                }
+                if (lastApproach != null || band <= 0) return null
+                lastMilestoneBand = band
+                lastApproach = Approach(band, nowMs, state.metersToTurn)
+                val lane = laneAdvice(state.voiceInstruction, state.voiceManeuver)
+                val roundabout = ROUNDABOUT_WORD.containsMatchIn(state.voiceInstruction)
+                if (lane != null) {
+                    return if (lane.target != null) "${lane.prompt} in ${formatSpokenDistance(state.metersToTurn)}"
+                        else "In ${formatSpokenDistance(state.metersToTurn)}, ${lane.prompt}"
+                }
+                val instruction = if (roundabout || mode == MODE_CONCISE) conciseInstruction(state.voiceInstruction)
+                    else cleanInstruction(state.voiceInstruction)
+                return "In ${formatSpokenDistance(state.metersToTurn)}, $instruction"
+            }
             val previousBand = lastMilestoneBand
-            val movedCloserInTest = practice && band == previousBand && band in 1 until FINAL_TURN_BAND &&
-                lastApproach?.let { it.metres - state.metersToTurn >= 30 } == true
-            if (band <= previousBand && !movedCloserInTest) return null
+            if (band <= previousBand) return null
             lastMilestoneBand = band
             val final = band == FINAL_TURN_BAND
             // A jump past a window consumes it. Never announce the missed distance later.
-            if (!practice && !final && (state.metersToTurn < approachMeters[band - 1] - 25 ||
+            if (!final && (state.metersToTurn < approachMeters[band - 1] - 25 ||
                     lastApproach?.let { nowMs - it.at < 3_000L } == true)
             ) return null
-            if (!practice && mode == MODE_ALERTS_ONLY && !final) return null
+            if (mode == MODE_ALERTS_ONLY && !final) return null
             val lane = laneAdvice(state.voiceInstruction, state.voiceManeuver)
             val roundabout = ROUNDABOUT_WORD.containsMatchIn(state.voiceInstruction)
-            if (!practice && roundabout && lastApproach != null) return null
+            if (roundabout && lastApproach != null) return null
             if (lane != null) {
                 if (final) return if (lastApproach == null) lane.prompt else "${lane.side} now"
-                if (!practice && lastApproach != null && lane.target != null) return null
+                if (lastApproach != null && lane.target != null) return null
                 lastApproach = Approach(band, nowMs, state.metersToTurn)
                 return if (lane.target != null) "${lane.prompt} in ${formatSpokenDistance(state.metersToTurn)}"
                     else "In ${formatSpokenDistance(state.metersToTurn)}, ${lane.prompt}"
             }
-            if (!practice && mode == MODE_CONCISE && final && lastApproach?.band == FINAL_TURN_BAND - 1) return null
+            if (mode == MODE_CONCISE && final && lastApproach?.band == FINAL_TURN_BAND - 1) return null
             val instruction = if (roundabout || mode == MODE_CONCISE) conciseInstruction(state.voiceInstruction)
                 else cleanInstruction(state.voiceInstruction)
             if (!final) lastApproach = Approach(band, nowMs, state.metersToTurn)
@@ -321,6 +343,7 @@ class VoiceGuidance(context: Context) {
         }
 
         private const val FINAL_TURN_BAND = 4
+        private const val PRACTICE_FINAL_TURN_METERS = 55.0
         private val approachMeters = doubleArrayOf(300.0, 200.0, 100.0)
 
         /** Advance reminders at 300, 200 and 100 metres, followed by the turn itself. */
