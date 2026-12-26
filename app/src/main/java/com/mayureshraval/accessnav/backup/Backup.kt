@@ -41,12 +41,13 @@ object Backup {
 
     private val lock = Any()
 
-    /** Writes a backup to [out]. Returns its summary. */
+    /** Writes a backup to [out]. Includes private files, preferences, and SQLite databases (RoadSense). */
     fun write(ctx: Context, out: OutputStream): Info = synchronized(lock) {
         val app = ctx.applicationContext
         val appVersion = version(app)
         val files = app.filesDir
         val all = files.walkTopDown().filter { it.isFile && !it.name.endsWith(".tmp") }.toList()
+        val dbFiles = collectDatabaseFiles(app)
         val trips = TripStore.all(app).size
         val routes = all.count { it.parentFile?.name == "routes" }
         val created = System.currentTimeMillis()
@@ -60,6 +61,7 @@ object Backup {
                     .put("version", appVersion)
                     .put("trips", trips)
                     .put("routes", routes)
+                    .put("databases", dbFiles.size)
                     .toString(2).toByteArray(),
             )
             zip.closeEntry()
@@ -71,8 +73,27 @@ object Backup {
                 f.inputStream().use { it.copyTo(zip) }
                 zip.closeEntry()
             }
+            for (db in dbFiles) {
+                zip.putNextEntry(ZipEntry("databases/" + db.name))
+                db.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
         }
-        Info(created, appVersion, trips, routes, all.sumOf { it.length() })
+        val totalBytes = all.sumOf { it.length() } + dbFiles.sumOf { it.length() }
+        Info(created, appVersion, trips, routes, totalBytes)
+    }
+
+    private fun collectDatabaseFiles(app: Context): List<File> {
+        val out = ArrayList<File>()
+        val seen = HashSet<String>()
+        for (name in app.databaseList().orEmpty()) {
+            val base = app.getDatabasePath(name)
+            for (suffix in listOf("", "-wal", "-shm", "-journal")) {
+                val f = File(base.path + suffix)
+                if (f.isFile && seen.add(f.absolutePath)) out += f
+            }
+        }
+        return out
     }
 
     /** Reads the manifest of a backup without changing anything. Null if it isn't a Mayuresh Nav backup. */
@@ -99,6 +120,7 @@ object Backup {
     fun restore(ctx: Context, input: InputStream) = synchronized(lock) {
         val app = ctx.applicationContext
         val staging = File(app.cacheDir, "restore").apply { deleteRecursively(); mkdirs() }
+        val dbStaging = File(app.cacheDir, "restore_db").apply { deleteRecursively(); mkdirs() }
         var prefs: JSONObject? = null
         var sawManifest = false
         ZipInputStream(input.buffered()).use { zip ->
@@ -120,6 +142,13 @@ object Backup {
                         target.parentFile?.mkdirs()
                         target.outputStream().use { zip.copyTo(it) }
                     }
+                    e.name.startsWith("databases/") && !e.isDirectory -> {
+                        val rel = e.name.removePrefix("databases/")
+                        val target = File(dbStaging, rel)
+                        require(target.canonicalPath.startsWith(dbStaging.canonicalPath + File.separator)) { "Bad db entry" }
+                        target.parentFile?.mkdirs()
+                        target.outputStream().use { zip.copyTo(it) }
+                    }
                 }
             }
         }
@@ -134,8 +163,17 @@ object Backup {
             f.copyTo(target, overwrite = true)
         }
         staging.deleteRecursively()
+        val dbDir = app.getDatabasePath("roadsense_master.db").parentFile
+        if (dbDir != null) {
+            dbDir.mkdirs()
+            dbStaging.walkTopDown().filter { it.isFile }.forEach { f ->
+                val target = File(dbDir, f.name)
+                f.copyTo(target, overwrite = true)
+            }
+        }
+        dbStaging.deleteRecursively()
         prefs?.let { Prefs(app).importAll(it, LOCAL_KEYS) }
-        AppLog.d("Backup", "Restored a backup")
+        AppLog.d("Backup", "Restored a backup (including databases)")
     }
 
     /**
@@ -172,11 +210,36 @@ object Backup {
             prefs.backupUri = doc.toString()
             prefs.backupLastAt = info.createdAt
             prefs.backupLastSize = info.bytes
-            AppLog.d("Backup", "Backed up ${info.trips} trips to $name")
+            AppLog.d("Backup", "Backed up ${info.trips} trips + RoadSense DB to $name")
             true
         } catch (e: Exception) {
             AppLog.d("Backup", "Could not back up: $e")
             false
+        }
+    }
+
+    /** Rolling automatic snapshot inside app-external storage so backups work even without a chosen SAF folder. */
+    fun writeAutoSnapshot(ctx: Context): File? {
+        val app = ctx.applicationContext
+        return try {
+            val dir = File(app.getExternalFilesDir("backups") ?: File(app.filesDir, "backups"), "").apply { mkdirs() }
+            val tmp = File(dir, "MayureshNav-auto-latest.zip.tmp")
+            val dest = File(dir, "MayureshNav-auto-latest.zip")
+            val info = tmp.outputStream().use { write(app, it) }
+            if (tmp.renameTo(dest).not()) {
+                tmp.copyTo(dest, overwrite = true)
+                tmp.delete()
+            }
+            val prefs = Prefs(app)
+            if (prefs.backupFolder == null) {
+                prefs.backupLastAt = info.createdAt
+                prefs.backupLastSize = info.bytes
+            }
+            AppLog.d("Backup", "Auto-snapshot saved (${info.trips} trips, ${info.bytes} bytes)")
+            dest
+        } catch (e: Exception) {
+            AppLog.d("Backup", "Auto-snapshot failed: $e")
+            null
         }
     }
 
@@ -192,12 +255,34 @@ object Backup {
         null
     }
 
-    /** After a trip is saved: back up in the background if the rider asked for it. */
+    @Volatile private var lastAutoTriggerMs = 0L
+
+    /** After a trip is saved: always write an auto-snapshot and update the chosen folder when enabled. */
     fun afterTrip(ctx: Context) {
-        val prefs = Prefs(ctx)
-        if (!prefs.backupAfterTrip || prefs.backupFolder == null) return
         val app = ctx.applicationContext
-        Thread { toSavedFolder(app) }.start()
+        val prefs = Prefs(app)
+        lastAutoTriggerMs = System.currentTimeMillis()
+        Thread {
+            if (prefs.backupAfterTrip && prefs.backupFolder != null) {
+                toSavedFolder(app)
+            }
+            writeAutoSnapshot(app)
+        }.start()
+    }
+
+    /** On engine/key shutoff: debounced backup of all rides, RoadSense DB, and preferences. */
+    fun onEngineOff(ctx: Context) {
+        val now = System.currentTimeMillis()
+        if (now - lastAutoTriggerMs < 15_000L) return
+        lastAutoTriggerMs = now
+        val app = ctx.applicationContext
+        val prefs = Prefs(app)
+        Thread {
+            if (prefs.backupAfterTrip && prefs.backupFolder != null) {
+                toSavedFolder(app)
+            }
+            writeAutoSnapshot(app)
+        }.start()
     }
 
     @Suppress("DEPRECATION")

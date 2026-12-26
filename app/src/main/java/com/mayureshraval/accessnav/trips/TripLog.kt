@@ -130,6 +130,7 @@ object TripLog {
     fun onDisconnected(ctx: Context) {
         restore(ctx)
         keyOn = false
+        com.mayureshraval.accessnav.backup.Backup.onEngineOff(ctx.applicationContext)
         if (recorder.active == null) return
         if (Prefs(ctx).tripPlaces) Places.locate(ctx) { lat, lng -> main.post { recorder.setEndPlace(lat, lng); persist(ctx) } }
         main.removeCallbacks(idleCheck)
@@ -195,6 +196,7 @@ object TripLog {
             name = title?.trim()?.takeIf { it.isNotEmpty() },
         )
         TripStore.add(ctx.applicationContext, trip)
+        com.mayureshraval.accessnav.backup.Backup.afterTrip(ctx.applicationContext)
         AppLog.d("Trips", "Manual ride logged: ${trip.distanceKm} km")
         changed()
         return trip

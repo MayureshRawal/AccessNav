@@ -10024,16 +10024,25 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                           syncNativeRoute();
                         });
                         if (flyoverDeck && typeof flyoverDeck.setRiderProvider === 'function') {
+                          let cachedRiderKey = '';
+                          let cachedRiderSvg = '';
                           flyoverDeck.setRiderProvider(function() {
                             if (!scooterMarker) return null;
                             const pos = scooterMarker.getPosition();
                             if (!pos) return null;
+                            const degKey = Math.round(lastRelDeg || 0);
+                            const modeKey = currentTravelMode || 0;
+                            const key = degKey + ':' + modeKey;
+                            if (key !== cachedRiderKey) {
+                              cachedRiderKey = key;
+                              cachedRiderSvg = riderSvg(degKey, modeKey);
+                            }
                             return {
                               marker: scooterMarker,
                               lat: pos.lat(),
                               lng: pos.lng(),
                               heading: (typeof curMarkerHead === 'number' ? curMarkerHead : undefined),
-                              svgUrl: riderSvg(lastRelDeg || 0, currentTravelMode || 0)
+                              svgUrl: cachedRiderSvg
                             };
                           });
                         }
@@ -10930,7 +10939,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     const pos = { lat: curMarkerLat, lng: curMarkerLng };
                     scooterMarker.setPosition(pos);
                     const relDeg = (curMarkerHead - curCamHead + 360) % 360;
-                    if (Math.abs(relDeg - lastRelDeg) >= 3.5 || p === 1) {
+                    const iconStep = (tiltDeg > 0) ? 6.0 : 3.5;
+                    if (Math.abs(relDeg - lastRelDeg) >= iconStep || p === 1) {
                       lastRelDeg = relDeg;
                       scooterMarker.setIcon({
                         url: riderSvg(relDeg, currentTravelMode),
@@ -10943,8 +10953,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     }
                     if (now - lastPracticeHeadingNotifyMs >= 300 || p === 1) {
                       lastPracticeHeadingNotifyMs = now;
-                      if (recenter) AccessBridge.onCameraHeading(curCamHead);
-                      if (flyoverDeck && typeof flyoverDeck.refreshRider === 'function') flyoverDeck.refreshRider();
+                      if (recenter) {
+                        AccessBridge.onCameraHeading(curCamHead);
+                      } else if (flyoverDeck && typeof flyoverDeck.refreshRider === 'function') {
+                        flyoverDeck.refreshRider();
+                      }
                     }
                     if (p < 1) scooterAnim = requestAnimationFrame(tick);
                     else scooterAnim = null;

@@ -1859,10 +1859,11 @@
       c.restore();
     }
 
-    function setMapRiderVisible(visible) {
-      if (!riderProvider) return;
+    let lastRiderLiftPx = 0;
+    function setMapRiderVisible(visible, cachedRider) {
+      if (!riderProvider && !cachedRider) return;
       try {
-        const r = riderProvider();
+        const r = cachedRider || riderProvider();
         if (r && r.marker && typeof r.marker.setVisible === 'function') {
           if (visible && riderHiddenOnMap) {
             r.marker.setVisible(true);
@@ -1877,19 +1878,22 @@
 
     function drawForegroundRider(c, byWay, projection, zoom, tiltDeg, rider, routeState) {
       if (!rider || !Number.isFinite(rider.lat) || !Number.isFinite(rider.lng) || !rider.svgUrl) {
-        setMapRiderVisible(true);
+        setMapRiderVisible(true, rider);
         return;
       }
       const lift = routeState?.navMode
         ? liftForPoint(byWay, routeState, routeState.progressSegIdx, rider, rider.heading, zoom, tiltDeg)
         : 0;
-      const safeLift = Number.isFinite(lift) ? lift : 0;
+      const targetLift = Number.isFinite(lift) ? lift : 0;
+      const liftDelta = targetLift - lastRiderLiftPx;
+      const safeLift = Math.abs(liftDelta) > 12 ? targetLift : lastRiderLiftPx + liftDelta * 0.35;
+      lastRiderLiftPx = safeLift;
       const cp = projection.fromLatLngToContainerPixel(new google.maps.LatLng(rider.lat, rider.lng));
       const vw = map && map.getDiv ? map.getDiv().clientWidth : 2000;
       const vh = map && map.getDiv ? map.getDiv().clientHeight : 2000;
       if (!cp || !Number.isFinite(cp.x) || !Number.isFinite(cp.y) ||
           cp.x < -80 || cp.y < -80 || cp.x > vw + 80 || cp.y > vh + 80) {
-        setMapRiderVisible(true);
+        setMapRiderVisible(true, rider);
         return;
       }
 
@@ -1897,18 +1901,21 @@
         riderImgSrc = rider.svgUrl;
         const img = new Image();
         img.onload = function () {
-          if (riderImgSrc === rider.svgUrl) scheduleRender();
+          if (riderImgSrc === rider.svgUrl) {
+            readyRiderImg = img;
+            if (!scheduled && !rendering) scheduleRender();
+          }
         };
         img.src = rider.svgUrl;
         riderImg = img;
       }
       if (riderImg?.complete && riderImg.naturalWidth) readyRiderImg = riderImg;
       if (!readyRiderImg) {
-        setMapRiderVisible(true);
+        setMapRiderVisible(true, rider);
         return;
       }
 
-      setMapRiderVisible(false);
+      setMapRiderVisible(false, rider);
       c.save();
       c.fillStyle = 'rgba(2, 6, 23, 0.42)';
       c.beginPath();

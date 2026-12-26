@@ -522,9 +522,9 @@ class Prefs(context: Context) {
         get() = sp.getLong(K_BACKUP_LAST_SIZE, 0L)
         set(v) = sp.edit().putLong(K_BACKUP_LAST_SIZE, v).apply()
 
-    /** Update the backup file after every saved trip. */
+    /** Update the backup file after every saved trip or engine shutoff. */
     var backupAfterTrip: Boolean
-        get() = sp.getBoolean(K_BACKUP_AFTER_TRIP, false)
+        get() = sp.getBoolean(K_BACKUP_AFTER_TRIP, true)
         set(v) = sp.edit().putBoolean(K_BACKUP_AFTER_TRIP, v).apply()
 
     /** Every setting with its type, for a backup; [skip] keys are left out. */

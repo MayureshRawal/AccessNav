@@ -187,36 +187,54 @@ object Updater {
     @Volatile var lastReleases: List<Release> = emptyList()
         private set
 
-    /** Fetches all published non-draft releases that include an APK asset (newest first). */
+    /** Fetches all published non-draft releases that include an APK asset (newest first), across all pages. */
     fun fetchAllReleases(onResult: (Result<List<Release>>) -> Unit) {
         Thread {
             try {
-                val conn = open(ALL)
-                conn.setRequestProperty("Accept", "application/vnd.github+json")
-                if (conn.responseCode != 200) error("HTTP ${conn.responseCode}")
-                val arr = org.json.JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
-                val list = ArrayList<Release>(arr.length())
-                for (i in 0 until arr.length()) {
-                    val r = arr.getJSONObject(i)
-                    if (r.optBoolean("draft") || r.optBoolean("prerelease")) continue
-                    val assets = r.optJSONArray("assets") ?: continue
-                    var apk: JSONObject? = null
-                    for (j in 0 until assets.length()) {
-                        val a = assets.getJSONObject(j)
-                        if (a.optString("name").endsWith(".apk")) { apk = a; break }
+                val list = ArrayList<Release>()
+                val seen = HashSet<String>()
+                var page = 1
+                while (page <= 15) {
+                    val conn = open("$ALL&page=$page")
+                    conn.setRequestProperty("Accept", "application/vnd.github+json")
+                    if (conn.responseCode != 200) {
+                        if (page == 1) error("HTTP ${conn.responseCode}")
+                        break
                     }
-                    if (apk == null) continue
-                    list += Release(
-                        version = r.optString("tag_name").removePrefix("v"),
-                        notes = cleanNotes(r.optString("body")),
-                        pageUrl = r.optString("html_url", RELEASES_PAGE),
-                        apkUrl = apk.optString("browser_download_url"),
-                        apkSize = apk.optLong("size", -1),
-                        publishedAt = r.optString("published_at").take(10),
-                    )
+                    val arr = org.json.JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
+                    if (arr.length() == 0) break
+                    for (i in 0 until arr.length()) {
+                        val r = arr.getJSONObject(i)
+                        if (r.optBoolean("draft") || r.optBoolean("prerelease")) continue
+                        val version = r.optString("tag_name").removePrefix("v")
+                        if (version.isBlank() || !seen.add(version)) continue
+                        val assets = r.optJSONArray("assets") ?: continue
+                        var apk: JSONObject? = null
+                        for (j in 0 until assets.length()) {
+                            val a = assets.getJSONObject(j)
+                            if (a.optString("name").endsWith(".apk")) { apk = a; break }
+                        }
+                        if (apk == null) continue
+                        list += Release(
+                            version = version,
+                            notes = cleanNotes(r.optString("body")),
+                            pageUrl = r.optString("html_url", RELEASES_PAGE),
+                            apkUrl = apk.optString("browser_download_url"),
+                            apkSize = apk.optLong("size", -1),
+                            publishedAt = r.optString("published_at").take(10),
+                        )
+                    }
+                    if (page == 1 && list.isNotEmpty()) {
+                        val snapshot = list.toList()
+                        lastReleases = snapshot
+                        main.post { onResult(Result.success(snapshot)) }
+                    }
+                    if (arr.length() < 100) break
+                    page++
                 }
-                lastReleases = list
-                main.post { onResult(Result.success(list)) }
+                val finalList = list.toList()
+                lastReleases = finalList
+                main.post { onResult(Result.success(finalList)) }
             } catch (e: Exception) {
                 AppLog.d("Update", "Failed to load release history: $e")
                 main.post { onResult(Result.failure(e)) }
