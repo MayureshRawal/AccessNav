@@ -125,7 +125,7 @@ class RoadSenseLabScreen(host: MainActivity) : Screen(host), SensorEventListener
             ui.hstack(10, primaryBtn, secondaryBtn, weighted = true),
             detailRow,
         ).apply {
-            background = ui.cardSurface(Palette.CARD, 18, Palette.BORDER)
+            background = ui.cardSurface(Palette.SHEET, 18, Palette.BORDER)
             setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14))
         }
 
@@ -171,7 +171,7 @@ class RoadSenseLabScreen(host: MainActivity) : Screen(host), SensorEventListener
                 addView(recordBtn)
             },
         ).apply {
-            background = ui.cardSurface(Palette.CARD, 18, Palette.BORDER)
+            background = ui.cardSurface(Palette.SHEET, 18, Palette.BORDER)
             setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14))
         }
 
@@ -182,7 +182,7 @@ class RoadSenseLabScreen(host: MainActivity) : Screen(host), SensorEventListener
             ui.text("Auto-detected impacts stay unverified until you confirm them below.", 11.5f, Palette.MUTED),
             deferredContainer,
         ).apply {
-            background = ui.cardSurface(Palette.CARD, 18, Palette.BORDER)
+            background = ui.cardSurface(Palette.SHEET, 18, Palette.BORDER)
             setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14))
         }
 
@@ -238,7 +238,7 @@ class RoadSenseLabScreen(host: MainActivity) : Screen(host), SensorEventListener
             ),
             clearBtn,
         ).apply {
-            background = ui.cardSurface(Palette.CARD, 18, Palette.BORDER)
+            background = ui.cardSurface(Palette.SHEET, 18, Palette.BORDER)
             setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14))
         }
 
@@ -581,7 +581,7 @@ class RoadSenseLabScreen(host: MainActivity) : Screen(host), SensorEventListener
         ui.text(label, 11.5f, Palette.TEXT, Ui.Weight.BOLD).apply {
             gravity = Gravity.CENTER
             setPadding(ui.dp(6), ui.dp(7), ui.dp(6), ui.dp(7))
-            background = ui.pressable(Palette.CARD, 8, Palette.BORDER)
+            background = ui.pressable(Palette.SHEET, 8, Palette.BORDER)
             isClickable = true
             isFocusable = true
             setOnClickListener { onClick() }
