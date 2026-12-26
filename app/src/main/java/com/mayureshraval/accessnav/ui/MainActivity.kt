@@ -59,6 +59,7 @@ class MainActivity : Activity() {
         TRIPS("Trips", R.drawable.ic_tab_trips),
         MAPS("Maps", R.drawable.ic_turn_right),
         BIKE("Bike", R.drawable.ic_tab_bike),
+        ACTIVITY("Activity", R.drawable.ic_tab_roadsense),
         SETTINGS("Settings", R.drawable.ic_tab_settings),
     }
 
@@ -616,9 +617,11 @@ class MainActivity : Activity() {
                     null,
                 )
                 addView(ui.icon(tab.icon, 21, Palette.MUTED), LinearLayout.LayoutParams(ui.dp(21), ui.dp(21)))
-                addView(ui.text(tab.label.uppercase(), 9f, Palette.MUTED, Ui.Weight.MEDIUM).apply {
+                addView(ui.text(tab.label.uppercase(), 8.5f, Palette.MUTED, Ui.Weight.MEDIUM).apply {
                     gravity = Gravity.CENTER
-                    letterSpacing = 0.08f
+                    maxLines = 1
+                    isSingleLine = true
+                    letterSpacing = 0.04f
                 })
                 setOnClickListener { showTab(tab) }
             }
@@ -717,6 +720,7 @@ class MainActivity : Activity() {
                     BIKE_SERVICE -> screen("maintenance") { MaintenanceScreen(this) }
                     else -> screen("fuel") { FuelScreen(this) }
                 }
+                Tab.ACTIVITY -> screen("roadsense_lab") { RoadSenseLabScreen(this) }
                 Tab.SETTINGS -> screen("settings") { SettingsScreen(this) }
             },
         )
