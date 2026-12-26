@@ -1483,6 +1483,39 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             }.start()
         }
 
+        fun saveToFiles() {
+            if (busy[0]) return
+            val suggested = com.mayureshraval.accessnav.backup.Backup
+                .fileName(System.currentTimeMillis())
+                .replace("MayureshNav-", "MayureshNav-Complete-")
+            host.saveBackupFile(suggested) { uri ->
+                if (uri == null) return@saveBackupFile
+                busy[0] = true
+                host.toast("Saving complete backup…")
+                Thread {
+                    runCatching {
+                        val out = host.contentResolver.openOutputStream(uri, "wt")
+                            ?: error("Couldn't open selected file for writing")
+                        out.use { com.mayureshraval.accessnav.backup.Backup.write(host, it) }
+                    }.onSuccess { info ->
+                        prefs.backupLastAt = info.createdAt
+                        prefs.backupLastSize = info.bytes
+                        val name = com.mayureshraval.accessnav.backup.Backup.displayName(host, uri, tree = false) ?: suggested
+                        host.runOnUiThread {
+                            busy[0] = false
+                            refresh()
+                            host.toast("Saved $name (${sizeText(info.bytes)})")
+                        }
+                    }.onFailure { err ->
+                        host.runOnUiThread {
+                            busy[0] = false
+                            host.toast("Save failed: ${err.message}")
+                        }
+                    }
+                }.start()
+            }
+        }
+
         fun exportAndShare() {
             if (busy[0]) return
             busy[0] = true
@@ -1494,13 +1527,15 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                     host.runOnUiThread {
                         busy[0] = false
                         val uri = android.net.Uri.parse("content://${ShareFileProvider.authority(host)}/${file.name}")
-                        val send = android.content.Intent(android.content.Intent.ACTION_SEND)
-                            .setType("application/zip")
-                            .putExtra(android.content.Intent.EXTRA_SUBJECT, "AccessNav Complete Backup (${file.name})")
-                            .putExtra(android.content.Intent.EXTRA_STREAM, uri)
-                            .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                            type = "application/zip"
+                            putExtra(android.content.Intent.EXTRA_SUBJECT, "AccessNav Complete Backup (${file.name})")
+                            putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                            clipData = android.content.ClipData.newRawUri("Complete Backup", uri)
+                            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
                         host.startActivity(
-                            android.content.Intent.createChooser(send, "Export Complete Backup")
+                            android.content.Intent.createChooser(send, "Share Complete Backup")
                                 .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION),
                         )
                     }
@@ -1543,7 +1578,8 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             host, "Backup & Restore",
             listOf(
                 inventoryCard,
-                ui.button("Export & Share Complete Backup (.zip)", Ui.Btn.PRIMARY, 50) { exportAndShare() },
+                ui.button("Save Backup To Files / Device (.zip)", Ui.Btn.PRIMARY, 50) { saveToFiles() },
+                ui.button("Share Complete Backup (.zip)", Ui.Btn.SECONDARY, 48) { exportAndShare() },
                 ui.listCard(
                     fileRow,
                     ui.row("Last Backup").apply { ((getChildAt(0) as? LinearLayout) ?: this).addView(lastValue) },
@@ -1555,10 +1591,10 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 ui.button("Back Up To Folder Now", Ui.Btn.SECONDARY, 48) { if (prefs.backupFolder == null) choose(thenBackUp = true) else backUp() },
                 ui.button("Restore From Backup", Ui.Btn.SECONDARY, 48) { restore() },
                 ui.text(
-                    "Each backup contains your rides, route maps, scooter odometer & telemetry, fuel logs, maintenance reminders, " +
+                    "Use 'Save Backup To Files / Device' to save directly via Files by Google, Downloads, or any local file manager. " +
+                        "Each backup contains your rides, route maps, scooter odometer & telemetry, fuel logs, maintenance reminders, " +
                         "RoadSense database & corrections, papers, saved entrances, recent searches, custom fonts, avatar, and settings " +
-                        "(plus readable JSON summaries in summary/). Pick a Google Drive folder so it stays safe even if you uninstall or switch phones. " +
-                        "Maps API keys stay local on-device for security, and downloaded 3D flyover packs are skipped/preserved.",
+                        "(plus readable JSON summaries in summary/). Maps API keys stay local on-device for security, and downloaded 3D flyover packs are skipped/preserved.",
                     12f, Palette.MUTED,
                 ).apply { setPadding(ui.dp(4), 0, ui.dp(4), 0) },
             ),

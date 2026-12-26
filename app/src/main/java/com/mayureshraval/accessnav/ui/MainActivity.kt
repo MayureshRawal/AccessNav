@@ -1327,6 +1327,24 @@ class MainActivity : Activity() {
         startActivityForResult(i, REQ_BACKUP_CREATE)
     }
 
+    /** Android's save-file picker (Files by Google / local file manager) for saving a complete backup zip. */
+    fun saveBackupFile(suggestedName: String, onPicked: (android.net.Uri?) -> Unit) {
+        fileCallback = onPicked
+        val i = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/zip"
+            putExtra(Intent.EXTRA_TITLE, suggestedName)
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, REQ_BACKUP_CREATE)
+        } catch (_: Exception) {
+            fileCallback = null
+            onPicked(null)
+            toast("No file manager found")
+        }
+    }
+
     /** Android's file picker, to choose a backup to restore. */
     fun pickBackupToRestore(onPicked: (android.net.Uri?) -> Unit) {
         fileCallback = onPicked
