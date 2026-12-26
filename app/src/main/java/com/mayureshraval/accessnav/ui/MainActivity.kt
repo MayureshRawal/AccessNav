@@ -481,7 +481,7 @@ class MainActivity : Activity() {
             awaitingInstallPermission = null
             if (packageManager.canRequestPackageInstalls()) beginUpdate(it)
         }
-        showLaunchUpdate()
+        autoStartLaunchUpdate()
         com.mayureshraval.accessnav.nav.NavRepository.addExternalListener(externalRouteListener)
         if (!openMapsForNewGoogleRide()) current?.onShow()
         checkBluetooth()
