@@ -9121,9 +9121,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                             )
                         }
                     }
+                    val hasLiveTraffic = advisoryArr != null && advisoryArr.length() > 0
+                    if (!trafficProbe && !hasLiveTraffic) {
+                        AppLog.d("Maps", "Routes API returned no speedReadingIntervals for $mode")
+                    }
                     out += ComputedRoute(dist, durSec, desc, pts, intervals, parsedSteps,
-                        trafficAware = if (trafficProbe) advisoryArr != null && advisoryArr.length() > 0
-                        else mode == "DRIVE" || (mode == "TWO_WHEELER" && requestTraffic))
+                        trafficAware = hasLiveTraffic)
                 }
                 return out.sortedBy { NearbySearchLogic.routeDirectnessScore(it.durationSeconds, it.distanceMeters) }
             } catch (_: Exception) {
@@ -10008,10 +10011,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     });
                   } else {
                     outerLine = new google.maps.Polyline({
-                      path: aheadPts, geodesic: true, strokeColor: st.outerColor, strokeOpacity: 0.88, strokeWeight: 10, map: map, zIndex: 10
+                      path: aheadPts, geodesic: true, strokeColor: lastRouteTrafficKnown ? '#14532D' : st.outerColor, strokeOpacity: 0.88, strokeWeight: 10, map: map, zIndex: 10
                     });
                     innerLine = new google.maps.Polyline({
-                      path: aheadPts, geodesic: true, strokeColor: baseTrafficOn && lastRouteTrafficKnown ? '#4ADE80' : st.innerColor, strokeOpacity: 1.0, strokeWeight: 6, map: map, zIndex: 11
+                      path: aheadPts, geodesic: true, strokeColor: lastRouteTrafficKnown ? '#22C55E' : st.innerColor, strokeOpacity: 1.0, strokeWeight: 6, map: map, zIndex: 11
                     });
                     if (spans && spans.length > 0) {
                       spans.forEach(sp => {
