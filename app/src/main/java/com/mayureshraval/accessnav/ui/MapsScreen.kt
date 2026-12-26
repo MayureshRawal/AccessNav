@@ -3007,7 +3007,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     else -> 0
                 }
                 if (code == 0) continue
-                val evPt = GeoPoint(ev.lat, ev.lng)
+                val lat = ev.lat ?: continue
+                val lng = ev.lng ?: continue
+                val evPt = GeoPoint(lat, lng)
                 var bestIdx = -1
                 var bestDist = 120.0
                 for (i in 0 until routePts.size) {
