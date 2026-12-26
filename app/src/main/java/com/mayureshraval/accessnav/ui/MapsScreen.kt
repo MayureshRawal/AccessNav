@@ -10034,7 +10034,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     } else {
                       try { AccessBridge.onDeckStatus('viaduct missing'); } catch (_) {}
                     }
+                    let lastPracticeIdleFetchMs = 0;
                     map.addListener('idle', () => {
+                      if (practiceEnabled) {
+                        const now = Date.now();
+                        if (scooterAnim !== null && now - lastPracticeIdleFetchMs < 2500) return;
+                        lastPracticeIdleFetchMs = now;
+                      }
                       drawPracticeTicks();
                       window.requestFlyoverViewport();
                       window.requestTrafficViewport();
@@ -10844,6 +10850,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
                 let lastPracticeHeadingNotifyMs = 0;
                 let lastPracticeProgressSeg = -99;
+                let lastPracticeProgressAtMs = 0;
                 window.stepPracticeScooter = function(lat, lng, heading, recenter, tiltDeg, northUp, durMs, seg, pLat, pLng) {
                   if (!map || !scooterMarker) return;
                   const targetHdg = heading || 0;
@@ -10868,6 +10875,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     }
                     if (seg !== lastPracticeProgressSeg || Math.abs(pLat - (progressPt?.lat || 0)) > 0.00005 || Math.abs(pLng - (progressPt?.lng || 0)) > 0.00005) {
                       lastPracticeProgressSeg = seg;
+                      lastPracticeProgressAtMs = performance.now();
                       window.setRouteProgress(seg, pLat, pLng);
                     }
                     if (flyoverDeck && typeof flyoverDeck.refreshRider === 'function') flyoverDeck.refreshRider();
@@ -10877,8 +10885,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   const startHead = curMarkerHead, startCam = curCamHead;
                   const startMs = performance.now();
                   if (scooterAnim) cancelAnimationFrame(scooterAnim);
-                  if (seg !== lastPracticeProgressSeg) {
+                  const segJump = Math.abs(seg - lastPracticeProgressSeg);
+                  if (seg !== lastPracticeProgressSeg && (segJump > 2 || startMs - lastPracticeProgressAtMs >= 450)) {
                     lastPracticeProgressSeg = seg;
+                    lastPracticeProgressAtMs = startMs;
                     window.setRouteProgress(seg, pLat, pLng);
                   }
                   function tick(now) {
@@ -11094,6 +11104,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   return ticks;
                 }
 
+                let lastPracticeTicksKey = '';
                 function drawPracticeTicks() {
                   if (!practiceEnabled || !map) return;
                   const bounds = map.getBounds(), zoom = map.getZoom() || 0;
@@ -11102,10 +11113,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   const visible = practiceTicks.filter(tick => bounds.contains(tick.position) &&
                     (tick.finish || tick.metres % interval === 0));
                   const stride = Math.max(1, Math.ceil(visible.length / 160));
+                  const shown = [];
+                  visible.forEach((tick, i) => {
+                    if (i % stride === 0 || tick.finish) shown.push(tick);
+                  });
+                  const key = interval + '|' + shown.map(t => t.metres).join(',');
+                  if (key === lastPracticeTicksKey && practiceMarkers.length === shown.length) return;
+                  lastPracticeTicksKey = key;
                   practiceMarkers.forEach(marker => marker.setMap(null));
                   practiceMarkers = [];
-                  visible.forEach((tick, i) => {
-                    if (i % stride !== 0 && !tick.finish) return;
+                  shown.forEach((tick) => {
                     const major = tick.finish || tick.metres % (zoom >= 15 ? 250 : 1000) === 0;
                     const text = tick.metres >= 1000
                       ? (Math.round(tick.metres / 50) / 20) + ' km'
@@ -11132,6 +11149,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   if (practiceLine) { practiceLine.setMap(null); practiceLine = null; }
                   practiceMarkers.forEach(marker => marker.setMap(null));
                   practiceMarkers = [];
+                  lastPracticeTicksKey = '';
                   practiceTicks = [];
                   if (!enabled || !map || !lastRoute || lastRoute.length < 2) return;
                   const route = lastRoute;
