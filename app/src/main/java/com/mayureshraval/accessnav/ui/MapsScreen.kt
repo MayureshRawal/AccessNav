@@ -2940,6 +2940,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 fitCamera = false,
                 trafficIntervals = intervals,
                 showRouteVehicles = false,
+                includeNormalSpans = true,
             )
             if (timelineJerks.isEmpty()) {
                 host.toast("RoadSense on · green = smooth (no bumps logged)")
@@ -3377,6 +3378,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         alts: List<ComputedRoute> = routeOptions,
         chosenIndex: Int = selectedRouteIndex,
         showRouteVehicles: Boolean = routeSteps.isNotEmpty(),
+        includeNormalSpans: Boolean = false,
     ) {
         val arr = JSONArray()
         for (p in points) {
@@ -3388,7 +3390,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             val code = when (sp.speed) {
                 RouteTrafficLogic.TrafficSpeed.SLOW -> 1
                 RouteTrafficLogic.TrafficSpeed.TRAFFIC_JAM -> 2
-                else -> 0
+                else -> if (includeNormalSpans) 3 else 0
             }
             if (code != 0) {
                 spansArr.put(
@@ -3427,6 +3429,22 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 for (p in r.points) {
                     rPts.put(JSONObject().put("lat", p.latitude).put("lng", p.longitude))
                 }
+                val rSpansArr = JSONArray()
+                for (sp in RouteTrafficLogic.buildColoredSpans(r.points.size, r.trafficIntervals)) {
+                    val code = when (sp.speed) {
+                        RouteTrafficLogic.TrafficSpeed.SLOW -> 1
+                        RouteTrafficLogic.TrafficSpeed.TRAFFIC_JAM -> 2
+                        else -> 0
+                    }
+                    if (code != 0) {
+                        rSpansArr.put(
+                            JSONObject()
+                                .put("s", sp.startIdx)
+                                .put("e", sp.endIdx)
+                                .put("c", code),
+                        )
+                    }
+                }
                 val otherRoutePoints = alts.filterIndexed { otherIdx, _ -> otherIdx != idx }.map { it.points }
                 val altMid = firstRouteDivergencePoint(r.points, otherRoutePoints)
                 val (a1, a2) = formatRouteBubble(r.distanceMeters)
@@ -3436,6 +3454,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                         .put("idx", idx)
                         .put("number", idx + 1)
                         .put("pts", rPts)
+                        .put("spans", rSpansArr)
                         .put("midLat", altMid.latitude)
                         .put("midLng", altMid.longitude)
                         .put("l1", a1)
@@ -9629,7 +9648,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   if (mode === 2) {
                     return { outerColor: '#0F172A', innerColor: '#38BDF8', dotted: true };
                   }
-                  return { outerColor: '#0D1B3E', innerColor: '#4F7CFF', dotted: false };
+                  return { outerColor: '#0D47A1', innerColor: '#1A73E8', dotted: false };
                 }
 
                 function fuelPinSvg(bars, kmText, colorHex) {
@@ -9753,16 +9772,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     if (path.length < 2) return;
                     const bridge = sp.k === 'bridge';
                     if (bridge && flyoverDeck?.isActive()) return;
-                    const casing = bridge ? '#134E4A' : '#CBD5E1';
-                    const core = bridge ? '#5EEAD4' : '#E2E8F0';
-                    const z = bridge ? 16 : 14;
+                    const casing = bridge ? '#334155' : '#475569';
+                    const core = bridge ? '#94A3B8' : '#CBD5E1';
+                    const z = bridge ? 7 : 6.5;
                     roadLevelLines.push(new google.maps.Polyline({
                       path: path, geodesic: true, strokeColor: casing,
-                      strokeOpacity: bridge ? 0.96 : 0.92, strokeWeight: 10, map: map, zIndex: z
+                      strokeOpacity: bridge ? 0.55 : 0.45, strokeWeight: 13.5, map: map, zIndex: z
                     }));
                     roadLevelLines.push(new google.maps.Polyline({
                       path: path, geodesic: true, strokeColor: core,
-                      strokeOpacity: bridge ? 0.92 : 0.78, strokeWeight: 5.8, map: map, zIndex: z + 0.5
+                      strokeOpacity: bridge ? 0.42 : 0.35, strokeWeight: 11.5, map: map, zIndex: z + 0.1
                     }));
                   });
                 }
@@ -10011,10 +10030,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     });
                   } else {
                     outerLine = new google.maps.Polyline({
-                      path: aheadPts, geodesic: true, strokeColor: lastRouteTrafficKnown ? '#14532D' : st.outerColor, strokeOpacity: 0.88, strokeWeight: 10, map: map, zIndex: 10
+                      path: aheadPts, geodesic: true, strokeColor: st.outerColor, strokeOpacity: 0.88, strokeWeight: 10, map: map, zIndex: 10
                     });
                     innerLine = new google.maps.Polyline({
-                      path: aheadPts, geodesic: true, strokeColor: lastRouteTrafficKnown ? '#22C55E' : st.innerColor, strokeOpacity: 1.0, strokeWeight: 6, map: map, zIndex: 11
+                      path: aheadPts, geodesic: true, strokeColor: st.innerColor, strokeOpacity: 1.0, strokeWeight: 6, map: map, zIndex: 11
                     });
                     if (spans && spans.length > 0) {
                       spans.forEach(sp => {
@@ -10023,9 +10042,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                           ? [progressPt].concat(points.slice(split + 1, sp.e + 1))
                           : points.slice(sp.s, sp.e + 1);
                         if (segPts.length < 2) return;
-                        const color = sp.c === 2 ? '#EF4444' : '#FBBF24';
-                        const casingColor = sp.c === 2 ? '#7F1D1D' : '#78350F';
-                        const z = sp.c === 2 ? 13 : 12;
+                        const color = sp.c === 2 ? '#EF4444' : (sp.c === 3 ? '#22C55E' : '#FBBF24');
+                        const casingColor = sp.c === 2 ? '#7F1D1D' : (sp.c === 3 ? '#14532D' : '#78350F');
+                        const z = sp.c === 2 ? 13 : (sp.c === 3 ? 11.5 : 12);
                         const tCasing = new google.maps.Polyline({
                           path: segPts, geodesic: true, strokeColor: casingColor, strokeOpacity: 0.9, strokeWeight: 9.5, map: map, zIndex: z
                         });
@@ -10123,6 +10142,18 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       altCasing.addListener('click', handler);
                       altCore.addListener('click', handler);
                       altLines.push(altCasing, altCore);
+                      if (alt.spans && alt.spans.length > 0) {
+                        alt.spans.forEach(sp => {
+                          const segPts = alt.pts.slice(sp.s, sp.e + 1);
+                          if (segPts.length < 2) return;
+                          const color = sp.c === 2 ? '#EF4444' : '#F59E0B';
+                          const aTraffic = new google.maps.Polyline({
+                            path: segPts, geodesic: true, strokeColor: color, strokeOpacity: 0.88, strokeWeight: 5.5, map: map, zIndex: 6.5, clickable: true
+                          });
+                          aTraffic.addListener('click', handler);
+                          altLines.push(aTraffic);
+                        });
+                      }
                     });
                   }
                   drawActiveLinesOnly(points, spans);

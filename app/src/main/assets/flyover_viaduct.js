@@ -1567,9 +1567,9 @@
       for (let i = 0; i < spans.length; i++) {
         const sp = spans[i];
         if (segIdx >= sp.s && segIdx < sp.e) {
-          return sp.c === 2
-            ? { core: '#EF4444', casing: '#7F1D1D' }
-            : { core: '#FBBF24', casing: '#78350F' };
+          if (sp.c === 2) return { core: '#EF4444', casing: '#7F1D1D' };
+          if (sp.c === 1) return { core: '#FBBF24', casing: '#78350F' };
+          if (sp.c === 3) return { core: '#22C55E', casing: '#14532D' };
         }
       }
       return null;
@@ -1615,7 +1615,7 @@
           return;
         }
         const nextStyle = done ? { core: '#64748B', casing: '#1E293B', done: true }
-          : (getTrafficColorForSeg(index, state.spans) || { core: state.baseTraffic && state.routeTrafficKnown ? '#4ADE80' : state.activeColor, casing: state.casingColor });
+          : (getTrafficColorForSeg(index, state.spans) || { core: state.activeColor, casing: state.casingColor });
         const heading = compassBearingDeg(a, b);
         const mapped = (state.levels || []).some(span => span.k === 'bridge' && index >= span.s &&
           index <= span.e && byWay.has(span.w[index - span.s]));
