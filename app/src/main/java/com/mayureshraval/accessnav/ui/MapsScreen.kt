@@ -222,11 +222,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var timelineMinPlayBtn: android.widget.Button? = null
     private var timelineExitHideAllPill: TextView? = null
     private var timelineJerks: List<com.mayureshraval.accessnav.roadsense.Jerk> = emptyList()
+    private var lastPracticeTickAtMs = 0L
+    private var lastPracticeHudStep = -1
+    private var lastPracticeHudMeters = -1
     private val timelineTicker = object : Runnable {
         override fun run() {
             if (!timelinePlaying || practiceRide == null) return
             advanceTimelineTick()
-            if (timelinePlaying) uiHandler.postDelayed(this, 100L)
+            if (timelinePlaying) uiHandler.postDelayed(this, 66L)
         }
     }
 
@@ -1046,17 +1049,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 override fun onStopTrackingTouch(sb: android.widget.SeekBar?) = Unit
             })
         }
-        val playPauseBtn = ui.button("Play", Ui.Btn.PRIMARY, 40) {
+        val playPauseBtn = ui.button("Play", Ui.Btn.PRIMARY, 38) {
             toggleTimelinePlay()
+        }.apply {
+            isSingleLine = true
+            maxLines = 1
         }
         timelinePlayBtn = playPauseBtn
-        val compassToggleBtn = ui.button(if (timelineNorthUp) "🧭 North" else "🧭 Heading", Ui.Btn.SECONDARY, 38) {
-            timelineNorthUp = !timelineNorthUp
-            northUpLocked = timelineNorthUp
-            timelineCompassBtn?.text = if (timelineNorthUp) "🧭 North" else "🧭 Heading"
-            focusReplayCamera()
-        }
-        timelineCompassBtn = compassToggleBtn
+        timelineCompassBtn = null
+        timeline3dBtn = null
         val voiceToggleBtn = ui.button(if (timelineVoiceOn) "🔊 Voice" else "🔇 Muted", Ui.Btn.SECONDARY, 38) {
             timelineVoiceOn = !timelineVoiceOn
             timelineVoiceBtn?.text = if (timelineVoiceOn) "🔊 Voice" else "🔇 Muted"
@@ -1066,28 +1067,54 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 Prefs.VOICE_MUTE
             }
             if (!timelineVoiceOn) practiceRide?.voice?.pauseAudio()
+        }.apply {
+            isSingleLine = true
+            maxLines = 1
         }
         timelineVoiceBtn = voiceToggleBtn
-        val recenterReplayBtn = ui.button("⌖", Ui.Btn.SECONDARY, 38) {
-            followScooter = true
-            focusReplayCamera()
-        }
-        val mode3dReplayBtn = ui.button(if (is3dTilt || flyover3dOn) "3D On" else "3D", Ui.Btn.SECONDARY, 38) {
-            toggleFlyover3d()
-            timeline3dBtn?.text = if (is3dTilt || flyover3dOn) "3D On" else "3D"
-        }
-        timeline3dBtn = mode3dReplayBtn
         val roadSenseReplayBtn = ui.button(if (timelineRoadSenseOn) "RS On" else "RS", Ui.Btn.SECONDARY, 38) {
             toggleReplayRoadSenseOverlay()
+        }.apply {
+            isSingleLine = true
+            maxLines = 1
+            setPadding(ui.dp(6), 0, ui.dp(6), 0)
         }
         timelineRoadSenseBtn = roadSenseReplayBtn
         val trafficReplayBtn = ui.button(if (timelineTrafficOn) "Traf On" else "Traffic", Ui.Btn.SECONDARY, 38) {
             toggleReplayTrafficOverlay()
+        }.apply {
+            isSingleLine = true
+            maxLines = 1
+            setPadding(ui.dp(6), 0, ui.dp(6), 0)
         }
         timelineTrafficBtn = trafficReplayBtn
         val hideAllRideBtn = ui.button("Ride", Ui.Btn.SECONDARY, 38) {
             timelineHideAll = true
             syncReplayBarVisibility()
+        }.apply {
+            isSingleLine = true
+            maxLines = 1
+        }
+        val resetReplayBtn = ui.button("Reset", Ui.Btn.SECONDARY, 38) {
+            timelinePlaying = false
+            uiHandler.removeCallbacks(timelineTicker)
+            timelinePlayBtn?.text = "Play"
+            timelineMinPlayBtn?.text = "Play"
+            timelineSeenAnomalies.clear()
+            timelineLastSpokenMs = timelinePoints.firstOrNull()?.at?.minus(1L) ?: Long.MIN_VALUE
+            practiceRide?.let { movePractice(it.route.at(0.0), reset = true) }
+            focusReplayCamera()
+        }.apply {
+            isSingleLine = true
+            maxLines = 1
+            setPadding(ui.dp(6), 0, ui.dp(6), 0)
+        }
+        val exitReplayBtn = ui.button("Exit", Ui.Btn.SECONDARY, 38) {
+            stopPractice(resumeNavigation = true)
+        }.apply {
+            isSingleLine = true
+            maxLines = 1
+            setPadding(ui.dp(6), 0, ui.dp(6), 0)
         }
         val minStatus = ui.text("", 12f, Palette.TEXT, Ui.Weight.BOLD).apply {
             maxLines = 1
@@ -1110,7 +1137,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             visibility = View.GONE
         }
         timelineMinRow = minRow
-        val body = ui.vstack(5,
+        val body = ui.vstack(6,
             LinearLayout(ui.ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -1122,29 +1149,17 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             },
             speedLbl,
             speedSeek,
-            ui.hstack(5,
-                compassToggleBtn,
+            ui.hstack(6,
+                playPauseBtn,
                 voiceToggleBtn,
-                mode3dReplayBtn,
-                recenterReplayBtn,
+                hideAllRideBtn,
                 weighted = true,
             ),
-            ui.hstack(5,
-                playPauseBtn,
-                hideAllRideBtn,
+            ui.hstack(6,
                 roadSenseReplayBtn,
                 trafficReplayBtn,
-                ui.button("Reset", Ui.Btn.SECONDARY, 38) {
-                    timelinePlaying = false
-                    uiHandler.removeCallbacks(timelineTicker)
-                    timelinePlayBtn?.text = "Play"
-                    timelineMinPlayBtn?.text = "Play"
-                    timelineSeenAnomalies.clear()
-                    timelineLastSpokenMs = timelinePoints.firstOrNull()?.at?.minus(1L) ?: Long.MIN_VALUE
-                    practiceRide?.let { movePractice(it.route.at(0.0), reset = true) }
-                    focusReplayCamera()
-                },
-                ui.button("Exit", Ui.Btn.SECONDARY, 38) { stopPractice(resumeNavigation = true) },
+                resetReplayBtn,
+                exitReplayBtn,
                 weighted = true,
             ),
         )
@@ -2810,8 +2825,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun updateScooterOnMap(animate: Boolean) {
         practiceRide?.position?.let { point ->
-            jsEval("updateScooter(${point.point.latitude}, ${point.point.longitude}, ${point.bearing}, false, 0, true, true, 0);")
-            jsEval("setRouteProgress(${point.segment}, ${point.point.latitude}, ${point.point.longitude});")
+            val recenter = if (followScooter && animate) "true" else "false"
+            val tiltDeg = if (!is3dTilt) 0 else 56
+            val northFlag = if (timelineNorthUp) "true" else "false"
+            val durMs = if (animate) 76 else 0
+            jsEval("stepPracticeScooter(${point.point.latitude}, ${point.point.longitude}, ${point.bearing}, $recenter, $tiltDeg, $northFlag, $durMs, ${point.segment}, ${point.point.latitude}, ${point.point.longitude});")
             return
         }
         val pos = currentPos ?: return
@@ -2847,28 +2865,54 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         arrivalDialog?.dismiss()
         voice.pauseAudio()
         val route = RoutePractice(activeRoutePoints.map { it.toNav() }, routeSteps)
+        val startPos = route.at(0.0)
+        timelinePoints = emptyList()
+        timelineEvents = emptyList()
+        timelineCumDist = DoubleArray(0)
+        timelineCurrentSpeedKmh = 0
+        timelineMinimized = false
+        timelineHideAll = false
+        timelineLastHeading = startPos.bearing.toFloat()
+        currentPos = GeoPoint(startPos.point.latitude, startPos.point.longitude)
+        currentGpsBearing = timelineLastHeading
+        followScooter = true
+        northUpLocked = timelineNorthUp
+        lastPracticeTickAtMs = 0L
+        lastPracticeHudStep = -1
+        lastPracticeHudMeters = -1
         val testVoice = VoiceGuidance(host).apply {
-            mode = prefs.voiceMode
+            mode = if (timelineVoiceOn) prefs.voiceMode else Prefs.VOICE_MUTE
             speechVolume = prefs.navVoiceVolume
             speechLocale = prefs.navVoiceLocale
         }
         practiceRide = PracticeRide(route, testVoice)
         updateControlPills()
-        jsEval("setPracticeMode(true, true);")
-        movePractice(route.at(0.0), reset = true)
+        jsEval("setPracticeMode(true, false);")
+        movePractice(startPos, reset = true, animate = false, forceHud = true)
+        focusReplayCamera()
     }
 
-    private fun movePractice(position: RoutePractice.Position, reset: Boolean = false) {
+    private fun movePractice(
+        position: RoutePractice.Position,
+        reset: Boolean = false,
+        animate: Boolean = false,
+        forceHud: Boolean = true,
+    ) {
         val practice = practiceRide ?: return
         val dest = destPos ?: return
         val label = destLabel ?: "Destination"
         if (reset || position.metres + 1.0 < practice.position.metres) {
             practice.voice.reset()
             practice.notices.reset()
+            lastPracticeHudStep = -1
+            lastPracticeHudMeters = -1
         }
         val elapsed = (abs(position.metres - practice.position.metres) * 120).toLong()
         practice.clock += elapsed
         practice.position = position
+        timelineLastHeading = position.bearing.toFloat()
+        currentPos = GeoPoint(position.point.latitude, position.point.longitude)
+        currentGpsBearing = timelineLastHeading
         val guidance = practice.route.guidance(position, dest.toNav(), label, prefs.leftHandTraffic)
         practice.guidance = guidance
         val hit = flyoverFor(guidance, position)
@@ -2877,8 +2921,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         practice.voice.onGuidanceUpdate(guidance, label, notice,
             flyoverIsNextTurn = hit?.key == "step:${guidance.stepIndex + 1}", nowMs = practice.clock, practice = true)
         practiceDistance.text = "Test ride · ${formatDist(position.metres)} / ${formatDist(practice.route.length)} · Tap the line"
-        updateScooterOnMap(animate = false)
-        refresh3dHud()
+        updateScooterOnMap(animate = animate)
+        val metersBucket = (guidance.metersToTurn / 10.0).toInt()
+        if (forceHud || guidance.stepIndex != lastPracticeHudStep || metersBucket != lastPracticeHudMeters) {
+            lastPracticeHudStep = guidance.stepIndex
+            lastPracticeHudMeters = metersBucket
+            refresh3dHud()
+        }
     }
 
     private fun stopPractice(resumeNavigation: Boolean = false) {
@@ -2934,6 +2983,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         timeline3dBtn?.text = if (is3dTilt || flyover3dOn) "3D On" else "3D"
         timelineRoadSenseBtn?.text = if (timelineRoadSenseOn) "RS On" else "RS"
         timelineTrafficBtn?.text = if (timelineTrafficOn) "Traf On" else "Traffic"
+        syncBottomChrome()
+        practiceControls.post { syncBottomChrome() }
     }
 
     private fun toggleReplayRoadSenseOverlay() {
@@ -3207,9 +3258,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             if (practice.position.metres >= practice.route.length - 1.0) {
                 timelineSeenAnomalies.clear()
                 timelineLastSpokenMs = timelinePoints.firstOrNull()?.at?.minus(1L) ?: Long.MIN_VALUE
-                movePractice(practice.route.at(0.0), reset = true)
+                movePractice(practice.route.at(0.0), reset = true, animate = false, forceHud = true)
             }
-            uiHandler.postDelayed(timelineTicker, 100L)
+            lastPracticeTickAtMs = SystemClock.elapsedRealtime()
+            uiHandler.postDelayed(timelineTicker, 66L)
+        } else {
+            lastPracticeTickAtMs = 0L
         }
         syncReplayBarVisibility()
     }
@@ -3220,9 +3274,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val totalM = practice.route.length
         if (curM >= totalM) {
             timelinePlaying = false
+            lastPracticeTickAtMs = 0L
             syncReplayBarVisibility()
             return
         }
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val dtSec = if (lastPracticeTickAtMs > 0L) {
+            ((nowElapsed - lastPracticeTickAtMs) / 1000.0).coerceIn(0.02, 0.25)
+        } else 0.066
+        lastPracticeTickAtMs = nowElapsed
         // Match the actual recorded speed at this distance along the timeline (fallback 30 km/h).
         var speedMps = 8.33
         var segIdx = 0
@@ -3234,22 +3294,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         timelineCurrentSpeedKmh = recordedKmh
         navSpeedNum.text = if (recordedKmh > 0) recordedKmh.toString() else "--"
-        val stepM = (speedMps * 0.1 * timelineSpeedFactor).coerceAtLeast(0.5)
+        val stepM = (speedMps * dtSec * timelineSpeedFactor).coerceAtLeast(0.35)
         val nextM = (curM + stepM).coerceAtMost(totalM)
-        val prevPos = practice.position
-        movePractice(practice.route.at(nextM))
-
-        // Update currentPos & bearing smoothly so Google Maps auto-rotates to match the route bearing.
-        val nextPt = practice.position.point
-        currentPos = GeoPoint(nextPt.latitude, nextPt.longitude)
-        if (nextM > prevPos.metres) {
-            val prevRp = com.mayureshraval.accessnav.trips.RoutePoint(prevPos.point.latitude, prevPos.point.longitude, 0L, 0)
-            val currRp = com.mayureshraval.accessnav.trips.RoutePoint(nextPt.latitude, nextPt.longitude, 0L, 0)
-            val brg = com.mayureshraval.accessnav.trips.RideReplay.bearingDeg(prevRp, currRp)
-            currentGpsBearing = brg
-            timelineLastHeading = brg
-        }
-        if (followScooter) focusReplayCamera()
+        movePractice(practice.route.at(nextM), animate = true, forceHud = false)
         checkReplayAnomalies(segIdx)
         val statusTxt = String.format(
             Locale.US,
@@ -3261,10 +3308,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         )
         practiceDistance.text = statusTxt
         timelineMinStatus?.text = statusTxt
-        timelinePlayBtn?.text = if (timelinePlaying) "Pause" else "Play"
-        timelineMinPlayBtn?.text = if (timelinePlaying) "Pause" else "Play"
         if (nextM >= totalM) {
             timelinePlaying = false
+            lastPracticeTickAtMs = 0L
             syncReplayBarVisibility()
         }
     }
@@ -4563,6 +4609,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun toggleCompassMode() {
+        if (practiceRide != null) {
+            timelineNorthUp = !timelineNorthUp
+            northUpLocked = timelineNorthUp
+            focusReplayCamera()
+            host.toast(if (timelineNorthUp) "Compass: North-up" else "Compass: Following bearing")
+            return
+        }
         northUpLocked = !northUpLocked
         if (northUpLocked) {
             jsEval("setCameraHeading(0);")
@@ -4902,6 +4955,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     @SuppressLint("MissingPermission")
     private fun relocateToMyLocation() {
+        if (practiceRide != null) {
+            followScooter = true
+            focusReplayCamera()
+            return
+        }
         if (!hasLocationPermission()) {
             host.requestMapLocation()
             return
@@ -6242,8 +6300,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun syncBottomChrome() {
         if (!viewsReady) return
-        val hideForEditing = practiceRide != null || searchEditingWhileLocked || searchInput.hasFocus() || suggestionsCard.visibility == View.VISIBLE
-        val isRiding = prefs.ridingView && !hideForEditing && (navActive || externalNavSnap != null)
+        val inPractice = practiceRide != null
+        val hideForEditing = searchEditingWhileLocked || searchInput.hasFocus() || suggestionsCard.visibility == View.VISIBLE
+        val hideAllPractice = inPractice && timelineHideAll
+        val isRiding = prefs.ridingView && !hideForEditing && !inPractice && (navActive || externalNavSnap != null)
         ridingViewPill.text = if (prefs.ridingView) "✕ Exit Ride" else "Ride"
         ridingViewPill.setTextColor(if (prefs.ridingView) 0xFFFFFFFF.toInt() else Palette.TEXT)
         ridingViewPill.background = if (prefs.ridingView) {
@@ -6251,9 +6311,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         } else {
             ui.pressable(withAlpha(Palette.SHEET, 0xD8), 20, Palette.BORDER)
         }
-        ridingViewPill.visibility = if (!hideForEditing && (navActive || externalNavSnap != null)) View.VISIBLE else View.GONE
-        saveEntrancePill.visibility = if (hideForEditing || isRiding) View.GONE else View.VISIBLE
-        markParkedPill.visibility = if (hideForEditing || isRiding) View.GONE else View.VISIBLE
+        ridingViewPill.visibility = if (!hideForEditing && !inPractice && (navActive || externalNavSnap != null)) View.VISIBLE else View.GONE
+        saveEntrancePill.visibility = if (hideForEditing || inPractice || isRiding) View.GONE else View.VISIBLE
+        markParkedPill.visibility = if (hideForEditing || inPractice || isRiding) View.GONE else View.VISIBLE
         if (isRiding) {
             recenterPill.minimumHeight = ui.dp(58)
             recenterPill.textSize = 16f
@@ -6265,13 +6325,33 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             recenterPill.setPadding(ui.dp(16), 0, ui.dp(16), 0)
             recenterPill.text = "⌖ Re-centre"
         }
-        // IMPORTANT: Keep bottomStack VISIBLE in Ride mode so Exit Ride & RE-CENTRE are never hidden!
-        bottomStack.visibility = if (hideForEditing) View.GONE else View.VISIBLE
-        bottomSheet.visibility = if (hideForEditing || (isRiding && prefs.ridingHideSheet)) View.GONE else View.VISIBLE
-        rightControlsCol.visibility = if (hideForEditing || (isRiding && prefs.ridingHideSideControls)) View.GONE else View.VISIBLE
-        if (hideForEditing) {
+        // Keep rightControlsCol (Compass, Layers/Traffic, 3D, Locate) in their original positions during Test Ride / Replay.
+        rightControlsCol.visibility = if (hideForEditing || hideAllPractice || (isRiding && prefs.ridingHideSideControls)) View.GONE else View.VISIBLE
+        // Keep bottomStack visible (carrying speed bubble + Re-centre pill) floating cleanly above practiceControls.
+        bottomStack.visibility = if (hideForEditing || hideAllPractice) View.GONE else View.VISIBLE
+        (bottomStack.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            val targetBottom = if (inPractice && !hideAllPractice) {
+                val dockH = practiceControls.height.takeIf { it > 0 } ?: ui.dp(if (timelineMinimized) 58 else 166)
+                dockH + ui.dp(16)
+            } else {
+                ui.dp(8)
+            }
+            if (lp.bottomMargin != targetBottom) {
+                lp.bottomMargin = targetBottom
+                bottomStack.layoutParams = lp
+            }
+        }
+        bottomSheet.visibility = if (hideForEditing || inPractice || (isRiding && prefs.ridingHideSheet)) View.GONE else View.VISIBLE
+        if (hideForEditing || hideAllPractice) {
             layerPopupOpen = false
             layerPopupCard.visibility = View.GONE
+            fasterAltBanner.visibility = View.GONE
+            fuelRiskBanner.visibility = View.GONE
+            bikeBanner.visibility = View.GONE
+            permissionBanner.visibility = View.GONE
+            listenerBanner.visibility = View.GONE
+        } else if (inPractice) {
+            musicStrip.view.visibility = View.GONE
             fasterAltBanner.visibility = View.GONE
             fuelRiskBanner.visibility = View.GONE
             bikeBanner.visibility = View.GONE
@@ -10369,6 +10449,76 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   curCamHead = camHeading;
                   map.moveCamera({ center: pos, zoom: zoom || 17.5, tilt: tiltDeg || 45, heading: camHeading });
                   AccessBridge.onCameraHeading(camHeading);
+                };
+
+                let lastPracticeHeadingNotifyMs = 0;
+                let lastPracticeProgressSeg = -99;
+                window.stepPracticeScooter = function(lat, lng, heading, recenter, tiltDeg, northUp, durMs, seg, pLat, pLng) {
+                  if (!map || !scooterMarker) return;
+                  const targetHdg = heading || 0;
+                  const targetCamHead = recenter ? (northUp ? 0 : targetHdg) : (map.getHeading() || 0);
+                  if (curMarkerLat === null || curMarkerLng === null || !durMs || durMs <= 0) {
+                    if (scooterAnim) { cancelAnimationFrame(scooterAnim); scooterAnim = null; }
+                    curMarkerLat = lat; curMarkerLng = lng;
+                    curMarkerHead = targetHdg; curCamHead = targetCamHead;
+                    const pos = { lat: lat, lng: lng };
+                    scooterMarker.setPosition(pos);
+                    const relDeg = (curMarkerHead - curCamHead + 360) % 360;
+                    if (Math.abs(relDeg - lastRelDeg) >= 1.5) {
+                      lastRelDeg = relDeg;
+                      scooterMarker.setIcon({
+                        url: riderSvg(relDeg, currentTravelMode),
+                        scaledSize: new google.maps.Size(58, 58),
+                        anchor: new google.maps.Point(29, 29)
+                      });
+                    }
+                    if (recenter) {
+                      map.moveCamera({ center: pos, zoom: 18.2, tilt: tiltDeg || 0, heading: curCamHead });
+                    }
+                    if (seg !== lastPracticeProgressSeg || Math.abs(pLat - (progressPt?.lat || 0)) > 0.00005 || Math.abs(pLng - (progressPt?.lng || 0)) > 0.00005) {
+                      lastPracticeProgressSeg = seg;
+                      window.setRouteProgress(seg, pLat, pLng);
+                    }
+                    if (flyoverDeck && typeof flyoverDeck.refreshRider === 'function') flyoverDeck.refreshRider();
+                    return;
+                  }
+                  const startLat = curMarkerLat, startLng = curMarkerLng;
+                  const startHead = curMarkerHead, startCam = curCamHead;
+                  const startMs = performance.now();
+                  if (scooterAnim) cancelAnimationFrame(scooterAnim);
+                  if (seg !== lastPracticeProgressSeg) {
+                    lastPracticeProgressSeg = seg;
+                    window.setRouteProgress(seg, pLat, pLng);
+                  }
+                  function tick(now) {
+                    const p = Math.min(1, (now - startMs) / durMs);
+                    curMarkerLat = startLat + (lat - startLat) * p;
+                    curMarkerLng = startLng + (lng - startLng) * p;
+                    curMarkerHead = lerpAngle(startHead, targetHdg, p);
+                    curCamHead = lerpAngle(startCam, targetCamHead, p);
+                    const pos = { lat: curMarkerLat, lng: curMarkerLng };
+                    scooterMarker.setPosition(pos);
+                    const relDeg = (curMarkerHead - curCamHead + 360) % 360;
+                    if (Math.abs(relDeg - lastRelDeg) >= 2.0 || p === 1) {
+                      lastRelDeg = relDeg;
+                      scooterMarker.setIcon({
+                        url: riderSvg(relDeg, currentTravelMode),
+                        scaledSize: new google.maps.Size(58, 58),
+                        anchor: new google.maps.Point(29, 29)
+                      });
+                    }
+                    if (recenter) {
+                      map.moveCamera({ center: pos, zoom: 18.2, tilt: tiltDeg || 0, heading: curCamHead });
+                    }
+                    if (now - lastPracticeHeadingNotifyMs >= 250 || p === 1) {
+                      lastPracticeHeadingNotifyMs = now;
+                      if (recenter) AccessBridge.onCameraHeading(curCamHead);
+                    }
+                    if (flyoverDeck && typeof flyoverDeck.refreshRider === 'function') flyoverDeck.refreshRider();
+                    if (p < 1) scooterAnim = requestAnimationFrame(tick);
+                    else scooterAnim = null;
+                  }
+                  scooterAnim = requestAnimationFrame(tick);
                 };
 
                 let helpMarkers = [];
