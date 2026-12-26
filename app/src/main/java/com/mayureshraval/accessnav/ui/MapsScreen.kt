@@ -209,6 +209,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var timeline3dBtn: android.widget.Button? = null
     private var timelineRoadSenseBtn: android.widget.Button? = null
     private var timelineRoadSenseOn = false
+    private var timelineTrafficBtn: android.widget.Button? = null
+    private var timelineTrafficOn = false
+    private var timelineCurrentSpeedKmh = 0
+    private var lastTrafficLogAtMs = 0L
+    private var lastTrafficLogSpeed: String? = null
     private var timelineMinimized = false
     private var timelineHideAll = false
     private var timelineBody: LinearLayout? = null
@@ -1071,10 +1076,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             timeline3dBtn?.text = if (is3dTilt || flyover3dOn) "3D On" else "3D"
         }
         timeline3dBtn = mode3dReplayBtn
-        val roadSenseReplayBtn = ui.button(if (timelineRoadSenseOn) "RS On" else "RoadSense", Ui.Btn.SECONDARY, 38) {
+        val roadSenseReplayBtn = ui.button(if (timelineRoadSenseOn) "RS On" else "RS", Ui.Btn.SECONDARY, 38) {
             toggleReplayRoadSenseOverlay()
         }
         timelineRoadSenseBtn = roadSenseReplayBtn
+        val trafficReplayBtn = ui.button(if (timelineTrafficOn) "Traf On" else "Traffic", Ui.Btn.SECONDARY, 38) {
+            toggleReplayTrafficOverlay()
+        }
+        timelineTrafficBtn = trafficReplayBtn
         val hideAllRideBtn = ui.button("Ride", Ui.Btn.SECONDARY, 38) {
             timelineHideAll = true
             syncReplayBarVisibility()
@@ -1123,6 +1132,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 playPauseBtn,
                 hideAllRideBtn,
                 roadSenseReplayBtn,
+                trafficReplayBtn,
                 ui.button("Reset", Ui.Btn.SECONDARY, 38) {
                     timelinePlaying = false
                     uiHandler.removeCallbacks(timelineTicker)
@@ -2865,10 +2875,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         timelineMinimized = false
         timelineHideAll = false
         timelineRoadSenseOn = false
+        timelineTrafficOn = false
+        timelineCurrentSpeedKmh = 0
         uiHandler.removeCallbacks(timelineTicker)
         timelinePlayBtn?.text = "Play"
         timelineMinPlayBtn?.text = "Play"
-        timelineRoadSenseBtn?.text = "RoadSense"
+        timelineRoadSenseBtn?.text = "RS"
+        timelineTrafficBtn?.text = "Traffic"
         timelineExitHideAllPill?.visibility = View.GONE
         pendingTimelineReplay = null
         val practice = practiceRide ?: return
@@ -2908,7 +2921,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         timelinePlayBtn?.text = playTxt
         timelineMinPlayBtn?.text = playTxt
         timeline3dBtn?.text = if (is3dTilt || flyover3dOn) "3D On" else "3D"
-        timelineRoadSenseBtn?.text = if (timelineRoadSenseOn) "RS On" else "RoadSense"
+        timelineRoadSenseBtn?.text = if (timelineRoadSenseOn) "RS On" else "RS"
+        timelineTrafficBtn?.text = if (timelineTrafficOn) "Traf On" else "Traffic"
     }
 
     private fun toggleReplayRoadSenseOverlay() {
@@ -2916,20 +2930,126 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val pts = activeRoutePoints
         if (pts.size < 2) return
         timelineRoadSenseOn = !timelineRoadSenseOn
-        timelineRoadSenseBtn?.text = if (timelineRoadSenseOn) "RS On" else "RoadSense"
+        if (timelineRoadSenseOn) timelineTrafficOn = false
+        syncReplayBarVisibility()
         if (timelineRoadSenseOn) {
             val intervals = buildRoadSenseIntervals(pts, timelineJerks)
             activeTrafficIntervals = intervals
-            pushRouteToJs(pts, dest, destLabel ?: "Replay", fitCamera = false, trafficIntervals = intervals)
+            pushRouteToJs(
+                pts, dest, destLabel ?: "Replay",
+                fitCamera = false,
+                trafficIntervals = intervals,
+                showRouteVehicles = false,
+            )
             if (timelineJerks.isEmpty()) {
-                host.toast("RoadSense overlay on · green = smooth (no bumps logged)")
+                host.toast("RoadSense on · green = smooth (no bumps logged)")
             } else {
-                host.toast("RoadSense route on · green smooth · amber rough · red pothole/bump")
+                host.toast("RoadSense surface on · green smooth · amber rough · red pothole/bump")
             }
         } else {
             activeTrafficIntervals = emptyList()
-            pushRouteToJs(pts, dest, destLabel ?: "Replay", fitCamera = false, trafficIntervals = emptyList())
+            pushRouteToJs(
+                pts, dest, destLabel ?: "Replay",
+                fitCamera = false,
+                trafficIntervals = emptyList(),
+                showRouteVehicles = false,
+            )
         }
+    }
+
+    private fun toggleReplayTrafficOverlay() {
+        val dest = destPos ?: return
+        val pts = activeRoutePoints
+        if (pts.size < 2) return
+        timelineTrafficOn = !timelineTrafficOn
+        if (timelineTrafficOn) timelineRoadSenseOn = false
+        syncReplayBarVisibility()
+        if (timelineTrafficOn) {
+            val (intervals, fromRecorded) = buildReplayTrafficIntervals(pts, timelineEvents, timelinePoints)
+            activeTrafficIntervals = intervals
+            pushRouteToJs(
+                pts, dest, destLabel ?: "Replay",
+                fitCamera = false,
+                trafficIntervals = intervals,
+                showRouteVehicles = true,
+            )
+            if (fromRecorded) {
+                host.toast("Recorded trip traffic on · green light · amber slow · red jam")
+            } else {
+                host.toast("No live traffic logged for this ride · showing speed-derived traffic")
+            }
+        } else {
+            activeTrafficIntervals = emptyList()
+            pushRouteToJs(
+                pts, dest, destLabel ?: "Replay",
+                fitCamera = false,
+                trafficIntervals = emptyList(),
+                showRouteVehicles = false,
+            )
+        }
+    }
+
+    private fun buildReplayTrafficIntervals(
+        routePts: List<GeoPoint>,
+        events: List<ReplayEvent>,
+        points: List<com.mayureshraval.accessnav.trips.RoutePoint>,
+    ): Pair<List<RouteTrafficLogic.TrafficInterval>, Boolean> {
+        if (routePts.size < 2) return emptyList<RouteTrafficLogic.TrafficInterval>() to false
+        val n = routePts.size - 1
+        val sev = IntArray(n) // 0 = normal/green, 1 = slow/amber, 2 = jam/red
+        val trafficEvents = events.filter { it.kind == ReplayEventKind.TRAFFIC }
+        val fromRecorded = trafficEvents.isNotEmpty()
+        if (fromRecorded) {
+            for (ev in trafficEvents) {
+                val code = when {
+                    ev.detail.contains("JAM", ignoreCase = true) || ev.detail.contains("HEAVY", ignoreCase = true) -> 2
+                    ev.detail.contains("SLOW", ignoreCase = true) -> 1
+                    else -> 0
+                }
+                if (code == 0) continue
+                val evPt = GeoPoint(ev.lat, ev.lng)
+                var bestIdx = -1
+                var bestDist = 120.0
+                for (i in 0 until routePts.size) {
+                    val d = distanceMeters(routePts[i], evPt)
+                    if (d < bestDist) {
+                        bestDist = d
+                        bestIdx = i
+                    }
+                }
+                if (bestIdx >= 0) {
+                    val lo = (bestIdx - 3).coerceAtLeast(0)
+                    val hi = (bestIdx + 3).coerceAtMost(n - 1)
+                    for (k in lo..hi) {
+                        if (code > sev[k]) sev[k] = code
+                    }
+                }
+            }
+        } else if (points.size == routePts.size) {
+            for (i in 0 until n) {
+                val kmh = points[i].speedKmh
+                sev[i] = when {
+                    kmh in 1..11 -> 2
+                    kmh in 12..23 -> 1
+                    else -> 0
+                }
+            }
+        }
+        val out = ArrayList<RouteTrafficLogic.TrafficInterval>()
+        var i = 0
+        while (i < n) {
+            val cur = sev[i]
+            val start = i
+            while (i + 1 < n && sev[i + 1] == cur) i++
+            val speed = when (cur) {
+                2 -> RouteTrafficLogic.TrafficSpeed.TRAFFIC_JAM
+                1 -> RouteTrafficLogic.TrafficSpeed.SLOW
+                else -> RouteTrafficLogic.TrafficSpeed.NORMAL
+            }
+            out += RouteTrafficLogic.TrafficInterval(start, i + 1, speed)
+            i++
+        }
+        return out to fromRecorded
     }
 
     private fun buildRoadSenseIntervals(
@@ -3045,7 +3165,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         arrivalDialog?.dismiss()
         voice.pauseAudio()
 
-        pushRouteToJs(geoPts, geoPts.last(), label, fitCamera = false)
+        pushRouteToJs(geoPts, geoPts.last(), label, fitCamera = false, showRouteVehicles = false)
         val route = RoutePractice(geoPts.map { it.toNav() }, steps)
         val testVoice = VoiceGuidance(host).apply {
             mode = if (timelineVoiceOn) prefs.voiceMode else Prefs.VOICE_MUTE
@@ -3053,6 +3173,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             speechLocale = prefs.navVoiceLocale
         }
         practiceRide = PracticeRide(route, testVoice)
+        timelineCurrentSpeedKmh = points.first().speedKmh.coerceAtLeast(0)
+        navSpeedNum.text = if (timelineCurrentSpeedKmh > 0) timelineCurrentSpeedKmh.toString() else "--"
         updateControlPills()
         jsEval("setPracticeMode(true, true);")
         movePractice(route.at(0.0), reset = true)
@@ -3090,11 +3212,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         // Match the actual recorded speed at this distance along the timeline (fallback 30 km/h).
         var speedMps = 8.33
         var segIdx = 0
+        var recordedKmh = 0
         if (timelineCumDist.size >= 2 && timelinePoints.size == timelineCumDist.size) {
             while (segIdx < timelineCumDist.lastIndex && timelineCumDist[segIdx + 1] < curM) segIdx++
-            val kmh = timelinePoints[segIdx].speedKmh
-            if (kmh > 3) speedMps = kmh / 3.6
+            recordedKmh = timelinePoints[segIdx].speedKmh.coerceAtLeast(0)
+            if (recordedKmh > 3) speedMps = recordedKmh / 3.6
         }
+        timelineCurrentSpeedKmh = recordedKmh
+        navSpeedNum.text = if (recordedKmh > 0) recordedKmh.toString() else "--"
         val stepM = (speedMps * 0.1 * timelineSpeedFactor).coerceAtLeast(0.5)
         val nextM = (curM + stepM).coerceAtMost(totalM)
         val prevPos = practice.position
@@ -3249,6 +3374,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         trafficIntervals: List<RouteTrafficLogic.TrafficInterval> = activeTrafficIntervals,
         alts: List<ComputedRoute> = routeOptions,
         chosenIndex: Int = selectedRouteIndex,
+        showRouteVehicles: Boolean = routeSteps.isNotEmpty(),
     ) {
         val arr = JSONArray()
         for (p in points) {
@@ -3320,7 +3446,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val fitFlag = if (fitCamera) "true" else "false"
         val trafficKnown = trafficIntervals.isNotEmpty() || routeOptions.getOrNull(chosenIndex)?.trafficAware == true
         val fuelsArr = buildFuelMarkersJsonArray()
-        jsEval("setRoute(${arr}, ${spansArr}, ${altsArr}, ${fuelsArr}, ${dest.latitude}, ${dest.longitude}, $escaped, $fitFlag, $lastProgressSegIdx, ${lastProgressPoint?.latitude ?: "null"}, ${lastProgressPoint?.longitude ?: "null"}, ${activeLabelObj}, ${routeSteps.isNotEmpty()}, $trafficKnown);")
+        jsEval("setRoute(${arr}, ${spansArr}, ${altsArr}, ${fuelsArr}, ${dest.latitude}, ${dest.longitude}, $escaped, $fitFlag, $lastProgressSegIdx, ${lastProgressPoint?.latitude ?: "null"}, ${lastProgressPoint?.longitude ?: "null"}, ${activeLabelObj}, $showRouteVehicles, $trafficKnown);")
         pushBikeRestrictions(points, alts)
         fetchRoadLevels(points)
     }
@@ -7027,6 +7153,32 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         currentStepIdx = guidance.stepIndex
         lastGuidance = guidance
         routeDistanceM = guidance.remainingMeters.toInt()
+        RouteRecorder.recordingId?.let { tripId ->
+            if (activeTrafficIntervals.isNotEmpty() && activeRoutePoints.size >= 2) {
+                val nowMs = System.currentTimeMillis()
+                val segIdx = lastProgressSegIdx.coerceIn(0, (activeRoutePoints.size - 2).coerceAtLeast(0))
+                val speedEnum = activeTrafficIntervals
+                    .firstOrNull { segIdx >= it.startIdx && segIdx < it.endIdx }
+                    ?.speed ?: RouteTrafficLogic.TrafficSpeed.NORMAL
+                val stateName = speedEnum.name
+                if (stateName != lastTrafficLogSpeed || nowMs - lastTrafficLogAtMs >= 12_000L) {
+                    lastTrafficLogSpeed = stateName
+                    lastTrafficLogAtMs = nowMs
+                    RideEventLog.append(
+                        host,
+                        tripId,
+                        ReplayEvent(
+                            atMs = nowMs,
+                            lat = navPos.latitude,
+                            lng = navPos.longitude,
+                            speedKmh = currentSpeedKmh,
+                            kind = ReplayEventKind.TRAFFIC,
+                            detail = stateName,
+                        ),
+                    )
+                }
+            }
+        }
         val traffic = currentLiveTraffic()
         val remainingSeconds = if (traffic != null && !guidance.offRoute) {
             val fraction = (guidance.remainingMeters / traffic.remainingMeters.coerceAtLeast(1)).coerceAtLeast(0.0)
@@ -8096,7 +8248,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             syncReplayBarVisibility()
             hideBikeBanner()
             fasterAltBanner.visibility = View.GONE
-            navSpeedBubble.visibility = View.GONE
+            navSpeedBubble.visibility = if (timelineHideAll) View.GONE else View.VISIBLE
+            navSpeedNum.text = if (timelineCurrentSpeedKmh > 0) timelineCurrentSpeedKmh.toString() else "--"
             syncBottomChrome()
             return
         }

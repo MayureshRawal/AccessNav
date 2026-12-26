@@ -16,7 +16,8 @@ enum class ReplayEventKind(val label: String) {
     LOW_ACCURACY("Low GPS accuracy"),
     PROMPT("Spoken prompt"),
     REROUTE("Reroute"),
-    ROADSENSE("RoadSense");
+    ROADSENSE("RoadSense"),
+    TRAFFIC("Traffic");
 
     companion object {
         fun fromName(raw: String?): ReplayEventKind =
