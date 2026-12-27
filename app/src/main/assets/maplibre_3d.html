@@ -119,10 +119,10 @@
 
   const init = window.__INIT__ || {
     lat: 19.2403, lng: 72.9756, zoom: 16.5, pitch: 58, bearing: 0,
-    theme: 'grey', satellite: false, traffic: false,
+    theme: 'light', satellite: false, traffic: false,
   };
 
-  let currentTheme = init.satellite ? 'satellite' : (init.theme || 'grey');
+  let currentTheme = init.satellite ? 'satellite' : (init.theme || 'light');
   let trafficOn = !!init.traffic;
   let styleReady = false;
   let cachedPackGeo = null;

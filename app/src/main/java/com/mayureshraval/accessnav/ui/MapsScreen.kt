@@ -358,7 +358,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var mapLibreZoom = 16.5
     private var mapLibreBearing = 0.0
     private var mapLibrePitch = 58.0
-    private var mapLibreTheme = "grey"
+    private var mapLibreTheme = "light"
     private var flyoverZoomAvailable: Boolean? = null
     private val flyover3dVisible get() = flyover3dOn && flyoverZoomAvailable != false
     private var flyover3dLoading = false
