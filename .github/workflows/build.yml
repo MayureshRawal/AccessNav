@@ -1,24 +1,11 @@
 name: Launch Canvas Studio · AccessNav APK
-run-name: Launch Canvas Studio · build #${{ github.run_number }} · ${{ github.sha }}
+run-name: Launch Canvas Studio · build #${{ github.run_number }} · 440119aba06545cb42b0dffa1aed421d7312b4fe
 
-# Builds on the guidance branch and main, or when a version tag is pushed
-# (e.g. v0.2.0) or the workflow is started by hand from the Actions tab.
-# A tag push also publishes a GitHub Release with the APK and the list of
-# commits since the previous tag. Main pushes run verification builds only.
+# One-time release of the tested master commit. Master retains the regular tag workflow.
 on:
   push:
     branches:
-      - "fix/3d-route-guidance"
-      - "fix/route-step-heading-guard"
-      - "main"
-      - "master"
-    tags:
-      - "v*"
-  pull_request:
-    branches:
-      - "main"
-      - "master"
-  workflow_dispatch:
+      - "release/v1.0.167"
 
 permissions:
   contents: write
@@ -32,6 +19,7 @@ jobs:
           # Full history and tags, so the release notes can list commits
           # since the previous tag.
           fetch-depth: 0
+          ref: 440119aba06545cb42b0dffa1aed421d7312b4fe
 
       - uses: actions/setup-java@v4
         with:
@@ -49,12 +37,7 @@ jobs:
 
       - name: Version
         id: version
-        run: |
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            echo "name=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-          else
-            echo "name=0.0.0-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
-          fi
+        run: echo "name=1.0.167" >> "$GITHUB_OUTPUT"
 
       - name: Flyover renderer regression tests
         run: node scripts/test_flyover_topology.js
@@ -76,87 +59,61 @@ jobs:
             echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
             export RELEASE_STORE_FILE="$RUNNER_TEMP/release.jks"
             ./gradlew --no-daemon :app:testReleaseUnitTest :app:assembleRelease $VERSION_ARGS
-            cp app/build/outputs/apk/release/app-release.apk "dist/AccessNav-Launch-Canvas-Studio-${{ github.run_number }}-${{ github.sha }}.apk"
+            cp app/build/outputs/apk/release/app-release.apk "dist/AccessNav-Launch-Canvas-Studio-${{ github.run_number }}-440119aba06545cb42b0dffa1aed421d7312b4fe.apk"
             rm -f "$RUNNER_TEMP/release.jks"
             APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1 || true)"
             "$APKSIGNER" verify --print-certs dist/*.apk
-          elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
+          else
             echo "::error::Release signing key missing"
             exit 1
-          else
-            echo "::warning::No release key set: building the debug APK"
-            ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug $VERSION_ARGS
-            cp app/build/outputs/apk/debug/app-debug.apk "dist/AccessNav-Launch-Canvas-Studio-${{ github.run_number }}-${{ github.sha }}.apk"
           fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: AccessNav-Parking-Landmark-${{ github.run_number }}-${{ github.sha }}
+          name: AccessNav-Parking-Landmark-${{ github.run_number }}-440119aba06545cb42b0dffa1aed421d7312b4fe
           path: dist/*.apk
 
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: AccessNav-Launch-Canvas-Studio-Test-Reports-${{ github.run_number }}-${{ github.sha }}
+          name: AccessNav-Launch-Canvas-Studio-Test-Reports-${{ github.run_number }}-440119aba06545cb42b0dffa1aed421d7312b4fe
           path: app/build/reports/tests/
           if-no-files-found: ignore
 
-      - name: Release notes
-        if: github.ref_type == 'tag'
-        run: |
-          TAG="${GITHUB_REF_NAME}"
-          PREV="$(git describe --tags --abbrev=0 --match 'v*' "${TAG}^" 2>/dev/null || true)"
-          if [ -n "$PREV" ]; then
-            RANGE="${PREV}..${TAG}"
-            HEADER="Changes since ${PREV}"
-          else
-            RANGE="${TAG}"
-            HEADER="Changes"
-          fi
-          # Commits for the test tools (Mayuresh Sim, Mayuresh Dash Sim, the test
-          # script) and the release notes themselves go in their own
-          # section, as "+" bullets: GitHub shows them, the app's What's
-          # New only reads the "-" ones.
-          TOOLS='^(Mayuresh Sim|Mayuresh Dash Sim|Test |Release notes)'
-          git log --no-merges --reverse --pretty=tformat:'%s (%h)' "$RANGE" > commits.txt
-          {
-            echo "## ${HEADER}"
-            echo
-            grep -Ev "$TOOLS" commits.txt | sed 's/^/- /' || true
-            if grep -Eq "$TOOLS" commits.txt; then
-              echo
-              echo "### Test Tools"
-              echo
-              echo "For testing without the bike. Not part of Mayuresh Nav."
-              echo
-              grep -E "$TOOLS" commits.txt | sed 's/^/+ /'
-            fi
-            if [ -n "$PREV" ]; then
-              echo
-              echo "**Full diff:** ${{ github.server_url }}/${{ github.repository }}/compare/${PREV}...${TAG}"
-            fi
-          } > release-notes.md
-          cat release-notes.md
-
-      # Re-tagging a version: start from a clean release, so the notes and
-      # APK are this build's. (Publishing only updates the files of a release
-      # that's already there, its notes stay as they were.)
-      - name: Remove an earlier release of this version
-        if: github.ref_type == 'tag'
+      - name: Verify updater compatibility
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" > /dev/null 2>&1; then
-            gh release delete "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --yes
-            echo "Removed the earlier ${GITHUB_REF_NAME} release"
-          fi
+          gh release download v1.0.166 --repo "$GITHUB_REPOSITORY" --pattern '*.apk' --output "$RUNNER_TEMP/previous.apk"
+          SDK_TOOLS="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1 | xargs dirname)"
+          "$SDK_TOOLS/apksigner" verify --print-certs dist/*.apk > "$RUNNER_TEMP/new-signature"
+          "$SDK_TOOLS/apksigner" verify --print-certs "$RUNNER_TEMP/previous.apk" > "$RUNNER_TEMP/previous-signature"
+          diff <(grep 'certificate SHA-256 digest' "$RUNNER_TEMP/previous-signature") <(grep 'certificate SHA-256 digest' "$RUNNER_TEMP/new-signature")
+          "$SDK_TOOLS/aapt2" dump badging dist/*.apk | sed -n '1p' > "$RUNNER_TEMP/new-badging"
+          "$SDK_TOOLS/aapt2" dump badging "$RUNNER_TEMP/previous.apk" | sed -n '1p' > "$RUNNER_TEMP/previous-badging"
+          python3 - <<'PY'
+          import os, pathlib, re
+          root = pathlib.Path(os.environ["RUNNER_TEMP"])
+          pattern = r"name='([^']+)' versionCode='(\d+)' versionName='([^']+)'"
+          previous = re.search(pattern, (root / "previous-badging").read_text()).groups()
+          current = re.search(pattern, (root / "new-badging").read_text()).groups()
+          assert previous[0] == current[0] == "com.mayureshraval.accessnav"
+          assert int(current[1]) > int(previous[1]) and current[2] == "1.0.167"
+          print("Signing certificate and application ID match. Version code increases to", current[1])
+          PY
 
       - name: Publish release
-        if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@v2
-        with:
-          name: SuperAccess ${{ github.ref_name }}
-          body_path: release-notes.md
-          files: dist/*.apk
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TARGET="$(git rev-parse HEAD)"
+          test "$TARGET" = "440119aba06545cb42b0dffa1aed421d7312b4fe"
+          test -z "$(git ls-remote origin refs/tags/v1.0.167)"
+          cat > release-notes.md <<'NOTES'
+          - Replace blocked offline street tiles with downloaded OpenStreetMap road geometry.
+          - Exclude legacy raster error images from downloaded coverage. Download the street area again after updating.
+          - Open the Layers panel higher with scroll access to every control.
+          NOTES
+          gh release create v1.0.167 dist/*.apk --repo "$GITHUB_REPOSITORY" --target "$TARGET" --title "SuperAccess v1.0.167" --notes-file release-notes.md --latest
