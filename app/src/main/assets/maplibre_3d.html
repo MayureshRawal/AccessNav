@@ -820,6 +820,12 @@
     if (cachedRoutePayload) window.setRoutePayload(cachedRoutePayload);
   };
 
+  window.onNetworkRestored = function () {
+    // Re-apply active style (light / grey / satellite) so tiles recover cleanly after offline->online transition
+    applyTheme(currentTheme, false);
+    if (!cachedPackGeo) window.loadFlyoverPack();
+  };
+
   window.loadFlyoverPack = function () {
     if (!styleReady) return;
     badgeEl.style.display = 'block';

@@ -49,8 +49,10 @@ object OfflineMapTiles {
     private const val USER_AGENT = "AccessNav/1.0 (offline region cache; Android)"
 
     private fun rootDir(ctx: Context): File = File(ctx.applicationContext.filesDir, "offline_tiles").also { it.mkdirs() }
-    private fun tileFile(ctx: Context, z: Int, x: Int, y: Int): File =
-        File(File(File(rootDir(ctx), "osm"), "$z"), "$x/$y.png")
+    private fun tileFile(ctx: Context, z: Int, x: Int, y: Int, source: String = "osm"): File {
+        val ext = if (source == "sat") "jpg" else "png"
+        return File(File(File(rootDir(ctx), source), "$z"), "$x/$y.$ext")
+    }
     private fun regionsFile(ctx: Context): File = File(rootDir(ctx), "regions.json")
 
     private fun latLngToTile(lat: Double, lng: Double, zoom: Int): Pair<Int, Int> {
@@ -126,6 +128,7 @@ object OfflineMapTiles {
         name: String,
         kind: String,
         tiles: List<TileCoord>,
+        source: String = "osm",
         onProgress: ((done: Int, total: Int) -> Unit)? = null,
     ): DownloadResult {
         if (tiles.isEmpty()) return DownloadResult(ok = false, downloaded = 0, skipped = 0, failed = 0, totalBytes = 0L, error = "No tiles in selection")
@@ -141,15 +144,19 @@ object OfflineMapTiles {
         try {
             val futures = tiles.map { tile ->
                 pool.submit {
-                    val f = tileFile(appCtx, tile.z, tile.x, tile.y)
+                    val f = tileFile(appCtx, tile.z, tile.x, tile.y, source)
                     if (f.exists() && f.length() > 256L) {
                         skipped.incrementAndGet()
                         bytes.addAndGet(f.length().toInt())
                     } else {
                         var conn: HttpURLConnection? = null
                         try {
-                            val url = URL("https://tile.openstreetmap.org/${tile.z}/${tile.x}/${tile.y}.png")
-                            conn = (url.openConnection() as HttpURLConnection).apply {
+                            val urlStr = if (source == "sat") {
+                                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${tile.z}/${tile.y}/${tile.x}"
+                            } else {
+                                "https://tile.openstreetmap.org/${tile.z}/${tile.x}/${tile.y}.png"
+                            }
+                            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                                 connectTimeout = 8000
                                 readTimeout = 10000
                                 setRequestProperty("User-Agent", USER_AGENT)
@@ -193,7 +200,7 @@ object OfflineMapTiles {
             saveRegionMeta(
                 appCtx,
                 SavedRegion(
-                    id = "${kind}_${System.currentTimeMillis()}",
+                    id = "${kind}_${source}_${System.currentTimeMillis()}",
                     name = name,
                     kind = kind,
                     tileCount = okCount,
@@ -212,14 +219,32 @@ object OfflineMapTiles {
         )
     }
 
-    /** Serves cached OSM tiles for offline WebView requests. */
+    /** Serves cached OSM or Esri Satellite tiles for offline WebView requests. */
     fun interceptTile(ctx: Context, url: String): WebResourceResponse? {
+        val satMatch = Regex("World_Imagery/MapServer/tile/(\\d+)/(\\d+)/(\\d+)").find(url)
+        if (satMatch != null) {
+            val z = satMatch.groupValues[1].toIntOrNull() ?: return null
+            val y = satMatch.groupValues[2].toIntOrNull() ?: return null
+            val x = satMatch.groupValues[3].toIntOrNull() ?: return null
+            val f = tileFile(ctx, z, x, y, "sat")
+            if (!f.exists() || f.length() <= 256L) return null
+            return runCatching {
+                WebResourceResponse(
+                    "image/jpeg",
+                    null,
+                    200,
+                    "OK",
+                    mapOf("Cache-Control" to "max-age=2592000"),
+                    FileInputStream(f),
+                )
+            }.getOrNull()
+        }
         if (!url.contains("tile.openstreetmap.org/")) return null
         val m = Regex("tile\\.openstreetmap\\.org/(\\d+)/(\\d+)/(\\d+)\\.png").find(url) ?: return null
         val z = m.groupValues[1].toIntOrNull() ?: return null
         val x = m.groupValues[2].toIntOrNull() ?: return null
         val y = m.groupValues[3].toIntOrNull() ?: return null
-        val f = tileFile(ctx, z, x, y)
+        val f = tileFile(ctx, z, x, y, "osm")
         if (!f.exists() || f.length() <= 256L) return null
         return runCatching {
             WebResourceResponse(
@@ -257,8 +282,8 @@ object OfflineMapTiles {
     }
 
     fun totalCacheBytes(ctx: Context): Long = try {
-        val osm = File(rootDir(ctx), "osm")
-        if (!osm.exists()) 0L else osm.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        val dir = rootDir(ctx)
+        if (!dir.exists()) 0L else dir.walkTopDown().filter { it.isFile && it.name != "regions.json" }.sumOf { it.length() }
     } catch (_: Exception) {
         0L
     }

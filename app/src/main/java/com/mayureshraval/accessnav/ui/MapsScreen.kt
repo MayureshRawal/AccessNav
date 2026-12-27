@@ -360,6 +360,36 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var mapLibreBearing = 0.0
     private var mapLibrePitch = 58.0
     private var mapLibreTheme = "light"
+    private var wasMapOffline = false
+    private val mapNetCallback = object : android.net.ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: android.net.Network) {
+            host.runOnUiThread {
+                val recovered = wasMapOffline
+                wasMapOffline = false
+                if (recovered) {
+                    host.toast("Back online · Reloading map tiles…")
+                    if (mapLibreOn && mapLibreReady) {
+                        mapLibreWebView?.evaluateJavascript("if (window.onNetworkRestored) window.onNetworkRestored();", null)
+                    }
+                    if (!mapLibreOn && mapReady) {
+                        jsEval("if (window.setSatellite) window.setSatellite($satelliteOn);")
+                    }
+                }
+            }
+        }
+
+        override fun onLost(network: android.net.Network) {
+            host.runOnUiThread {
+                if (!OfflineRouteCache.isNetworkAvailable(host)) {
+                    wasMapOffline = true
+                    host.toast("Offline · Using cached map & route")
+                }
+            }
+        }
+    }
+    private val mapConnectivityManager by lazy {
+        host.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+    }
     private var flyoverZoomAvailable: Boolean? = null
     private val flyover3dVisible get() = flyover3dOn && flyoverZoomAvailable != false
     private var flyover3dLoading = false
@@ -1956,7 +1986,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 ui.button("Offline Maps", Ui.Btn.SECONDARY, 44) {
                     layerPopupOpen = false
                     updateControlPills()
-                    showOfflineMapsDialog()
+                    val anchor = currentPos ?: destPos ?: GeoPoint(mapLibreLat, mapLibreLng)
+                    host.startActivity(
+                        Intent(host, OfflineMapsActivity::class.java)
+                            .putExtra(OfflineMapsActivity.EXTRA_LAT, anchor.latitude)
+                            .putExtra(OfflineMapsActivity.EXTRA_LNG, anchor.longitude)
+                            .putExtra(OfflineMapsActivity.EXTRA_LABEL, destLabel ?: "Current area"),
+                    )
                 },
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(44)).apply {
                     topMargin = ui.dp(6)
@@ -2515,6 +2551,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         externalNavSnap = null
         stopLocationUpdates()
         stopCompassUpdates()
+        runCatching { mapConnectivityManager?.unregisterNetworkCallback(mapNetCallback) }
         quotaDialog?.dismiss()
         webView?.destroy()
         webView = null
@@ -4330,6 +4367,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val mapInsertIdx = if (webView != null) 1 else 0
         api3dContainer.addView(wv, mapInsertIdx, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         wv.loadDataWithBaseURL("https://localhost/", injected, "text/html", "UTF-8", null)
+        runCatching {
+            val req = android.net.NetworkRequest.Builder()
+                .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            mapConnectivityManager?.registerNetworkCallback(req, mapNetCallback)
+        }
     }
 
     private fun activateMapLibre3d() {
