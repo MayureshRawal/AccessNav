@@ -4274,7 +4274,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         val initScript = "<script>window.__INIT__={lat:$initLat,lng:$initLng,zoom:$initZoom,pitch:$initPitch,bearing:$initBearing,theme:'$mapLibreTheme',satellite:$satelliteOn,traffic:$trafficOn};</script>"
         val injected = html.replace("</head>", "$initScript</head>")
-        api3dContainer.addView(wv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val mapInsertIdx = if (webView != null) 1 else 0
+        api3dContainer.addView(wv, mapInsertIdx, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         wv.loadDataWithBaseURL("https://localhost/", injected, "text/html", "UTF-8", null)
     }
 

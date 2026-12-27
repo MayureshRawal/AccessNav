@@ -739,23 +739,49 @@
     }
 
     // Subtle 3D buildings underneath flyovers
-    if (currentTheme !== 'satellite' && map.getSource('openmaptiles') && !map.getLayer('accessnav-buildings-3d')) {
-      map.addLayer({
-        id: 'accessnav-buildings-3d',
-        type: 'fill-extrusion',
-        source: 'openmaptiles',
-        'source-layer': 'building',
-        minzoom: 14.5,
-        paint: {
-          'fill-extrusion-color': pal.building,
-          'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 12],
-          'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
-          'fill-extrusion-opacity': pal.buildingOpacity,
-        },
-      }, 'flyover-piers-3d');
+    try {
+      if (currentTheme !== 'satellite' && map.getSource('openmaptiles') && !map.getLayer('accessnav-buildings-3d')) {
+        map.addLayer({
+          id: 'accessnav-buildings-3d',
+          type: 'fill-extrusion',
+          source: 'openmaptiles',
+          'source-layer': 'building',
+          minzoom: 14.5,
+          paint: {
+            'fill-extrusion-color': pal.building,
+            'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 12],
+            'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
+            'fill-extrusion-opacity': pal.buildingOpacity,
+          },
+        }, 'flyover-piers-3d');
+      }
+    } catch (e) {
+      if (window.MapLibreBridge && window.MapLibreBridge.onLog) {
+        window.MapLibreBridge.onLog('buildings layer skipped: ' + e);
+      }
     }
 
+    applyPackToMap();
     if (cachedRoutePayload) window.setRoutePayload(cachedRoutePayload);
+  }
+
+  function applyPackToMap() {
+    if (!styleReady || !cachedPackGeo) return;
+    try {
+      map.getSource('flyover-piers')?.setData(cachedPackGeo.piers);
+      map.getSource('flyover-ramps')?.setData(cachedPackGeo.ramps);
+      map.getSource('flyover-decks')?.setData(cachedPackGeo.decks);
+      map.getSource('flyover-lines')?.setData(cachedPackGeo.allLines);
+      map.getSource('flyover-oneway')?.setData(cachedPackGeo.oneWayLines);
+      map.getSource('flyover-labels')?.setData(cachedPackGeo.labels);
+      const totalDecks = cachedPackGeo.decks.features.length;
+      badgeEl.style.display = 'block';
+      badgeEl.textContent = 'MapLibre 3D · ' + totalDecks + ' flyovers';
+    } catch (e) {
+      if (window.MapLibreBridge && window.MapLibreBridge.onLog) {
+        window.MapLibreBridge.onLog('applyPackToMap error: ' + e);
+      }
+    }
   }
 
   function applyTheme(theme, notify) {
@@ -792,14 +818,8 @@
       .then(pack => {
         cachedPackGeo = buildGeoJson(pack);
         cachedPackCount = cachedPackGeo.decks.features.length + cachedPackGeo.ramps.features.length;
-        map.getSource('flyover-piers')?.setData(cachedPackGeo.piers);
-        map.getSource('flyover-ramps')?.setData(cachedPackGeo.ramps);
-        map.getSource('flyover-decks')?.setData(cachedPackGeo.decks);
-        map.getSource('flyover-lines')?.setData(cachedPackGeo.allLines);
-        map.getSource('flyover-oneway')?.setData(cachedPackGeo.oneWayLines);
-        map.getSource('flyover-labels')?.setData(cachedPackGeo.labels);
+        applyPackToMap();
         const totalDecks = cachedPackGeo.decks.features.length;
-        badgeEl.textContent = 'MapLibre 3D · ' + totalDecks + ' flyovers';
         if (window.MapLibreBridge && window.MapLibreBridge.onPackLoaded) {
           window.MapLibreBridge.onPackLoaded(totalDecks);
         }
@@ -924,10 +944,11 @@
     }
   };
 
+  let riderInner = null;
   function updateRiderRotation() {
-    if (!riderEl) return;
+    if (!riderInner) return;
     const rel = lastRiderBearing - lastMapBearing;
-    riderEl.style.transform = 'rotate(' + rel.toFixed(1) + 'deg)';
+    riderInner.style.transform = 'rotate(' + rel.toFixed(1) + 'deg)';
   }
 
   window.setRider = function (lat, lng, bearing, follow, pitch, northUp, durationMs) {
@@ -935,12 +956,15 @@
     if (Number.isFinite(bearing)) lastRiderBearing = bearing;
     if (!riderMarker) {
       riderEl = document.createElement('div');
-      riderEl.style.cssText = 'width:34px;height:34px;display:flex;align-items:center;justify-content:center;pointer-events:none;transition:transform 0.1s linear;';
-      riderEl.innerHTML =
+      riderEl.style.cssText = 'width:34px;height:34px;display:flex;align-items:center;justify-content:center;pointer-events:none;';
+      riderInner = document.createElement('div');
+      riderInner.style.cssText = 'width:34px;height:34px;display:flex;align-items:center;justify-content:center;transition:transform 0.1s linear;';
+      riderInner.innerHTML =
         '<svg viewBox="0 0 36 36" width="32" height="32">' +
         '<circle cx="18" cy="18" r="14" fill="rgba(26,115,232,0.22)"/>' +
         '<path d="M18 4 L28 28 L18 22 L8 28 Z" fill="#1a73e8" stroke="#ffffff" stroke-width="2.4" stroke-linejoin="round"/>' +
         '</svg>';
+      riderEl.appendChild(riderInner);
       riderMarker = new maplibregl.Marker({ element: riderEl, alignment: 'map' }).setLngLat([lng, lat]).addTo(map);
     } else {
       riderMarker.setLngLat([lng, lat]);
