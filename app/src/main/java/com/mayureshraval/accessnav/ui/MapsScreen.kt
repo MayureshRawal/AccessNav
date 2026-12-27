@@ -4048,17 +4048,17 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val pts = activeRoutePoints
         if (pts.size >= 2) {
             val arr = JSONArray()
-            for (p in pts) arr.put(JSONObject().put("lat", p.lat).put("lng", p.lng))
+            for (p in pts) arr.put(JSONObject().put("lat", p.latitude).put("lng", p.longitude))
             wv.evaluateJavascript("if (window.setRoute) window.setRoute($arr);", null)
         } else {
             wv.evaluateJavascript("if (window.setRoute) window.setRoute(null);", null)
         }
         currentPos?.let { p ->
-            wv.evaluateJavascript("if (window.setRider) window.setRider(${p.lat}, ${p.lng});", null)
+            wv.evaluateJavascript("if (window.setRider) window.setRider(${p.latitude}, ${p.longitude});", null)
         }
         val d = destPos
         if (d != null) {
-            wv.evaluateJavascript("if (window.setDest) window.setDest(${d.lat}, ${d.lng});", null)
+            wv.evaluateJavascript("if (window.setDest) window.setDest(${d.latitude}, ${d.longitude});", null)
         } else {
             wv.evaluateJavascript("if (window.setDest) window.setDest(NaN, NaN);", null)
         }
@@ -4187,7 +4187,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         flyover3dOn = false
         jsEval("if (window.setFlyover3dEnabled) window.setFlyover3dEnabled(false);")
         mapLibreOn = true
-        ensureMapLibreWebView(anchor.lat, anchor.lng, mapLibreZoom, mapLibrePitch, mapLibreBearing)
+        ensureMapLibreWebView(anchor.latitude, anchor.longitude, mapLibreZoom, mapLibrePitch, mapLibreBearing)
         updateControlPills()
         loadBundledFlyoverPackAsync()
     }
