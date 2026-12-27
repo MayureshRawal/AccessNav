@@ -1821,12 +1821,40 @@
 
       const profile = geom.centerTop.map((p, i) => ({ ...p, coverage: rawPts[i].coverage }));
 
-      // The walls descend to the mapped road at the same rate as the deck.
+      // Thin concrete deck edge fascia along the entire span so the elevated middle stays hollow above its piers.
       c.save();
-      c.globalAlpha *= baseTraffic ? 0.69 : 0.84;
-      paintRampRuns(c, profile, ends, '#475569', ribbon(geom.leftTop, geom.leftBot));
-      paintRampRuns(c, profile, ends, '#94A3B8', ribbon(geom.rightTop, geom.rightBot));
+      c.globalAlpha *= baseTraffic ? 0.69 : 0.88;
+      paintRampRuns(c, profile, ends, '#475569', ribbon(geom.leftTop, geom.leftFascia));
+      paintRampRuns(c, profile, ends, '#94A3B8', ribbon(geom.rightTop, geom.rightFascia));
       c.restore();
+
+      // Solid retaining walls descending to ground ONLY on on-ramps and off-ramps.
+      const rampWallRuns = [];
+      let wallStart = -1;
+      for (let i = 0; i < rawPts.length; i++) {
+        const d = bridge.cum[rawPts[i].origIdx];
+        const onStartRamp = !bridge.connectedStart && startRampM > 0 && d <= startRampM;
+        const onEndRamp = !bridge.connectedEnd && endRampM > 0 && (total - d) <= endRampM;
+        const isRamp = onStartRamp || onEndRamp;
+        if (isRamp && wallStart === -1) wallStart = i;
+        else if (!isRamp && wallStart !== -1) {
+          if (i - wallStart >= 1) rampWallRuns.push([wallStart, i]);
+          wallStart = -1;
+        }
+      }
+      if (wallStart !== -1 && rawPts.length - 1 > wallStart) {
+        rampWallRuns.push([wallStart, rawPts.length - 1]);
+      }
+      if (rampWallRuns.length > 0) {
+        c.save();
+        c.globalAlpha *= baseTraffic ? 0.69 : 0.84;
+        for (const [s, e] of rampWallRuns) {
+          const sliceEnds = rampRuns(profile.slice(s, e + 1)).map(([a, b]) => [s + a, s + b]);
+          paintRampRuns(c, profile, sliceEnds, '#475569', ribbon(geom.leftTop, geom.leftBot));
+          paintRampRuns(c, profile, sliceEnds, '#94A3B8', ribbon(geom.rightTop, geom.rightBot));
+        }
+        c.restore();
+      }
 
       c.save();
       // Google's map-wide traffic is rendered into its basemap. Keep it readable
@@ -1834,7 +1862,13 @@
       c.globalAlpha *= deckOpacity(baseTraffic);
       paintRampRuns(c, profile, ends, DECK_COLOR, ribbon(geom.leftTop, geom.rightTop));
       if (occluders) {
-        occluders.push([geom.leftTop, geom.rightTop], [geom.leftTop, geom.leftBot], [geom.rightTop, geom.rightBot]);
+        occluders.push([geom.leftTop, geom.rightTop]);
+        for (const [s, e] of rampWallRuns) {
+          occluders.push(
+            [geom.leftTop.slice(s, e + 1), geom.leftBot.slice(s, e + 1)],
+            [geom.rightTop.slice(s, e + 1), geom.rightBot.slice(s, e + 1)],
+          );
+        }
       }
 
       // At a mapped fork the joined surface continues, but internal lane stripes
