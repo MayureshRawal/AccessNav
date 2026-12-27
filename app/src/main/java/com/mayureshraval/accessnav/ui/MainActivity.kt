@@ -240,7 +240,11 @@ class MainActivity : Activity() {
         intent.removeExtra(OfflineMapsActivity.EXTRA_OPEN_MAP)
         prefs.mapProvider = com.mayureshraval.accessnav.util.MapProvider.OFFLINE
         prefs.mapsView3d = true
-        showTab(Tab.MAPS)
+        if (currentTab != Tab.MAPS) showTab(Tab.MAPS)
+        else if (resumed) {
+            current?.onHide()
+            current?.onShow()
+        }
     }
 
     /** From a maintenance reminder notification: opens the Service tab. */

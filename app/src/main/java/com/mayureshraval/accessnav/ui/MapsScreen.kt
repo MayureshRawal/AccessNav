@@ -2963,7 +2963,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 }
                 pushLiveFlyovers()
                 trafficRoadViewport = null
-                jsEval("window.setTrafficMapVisible($screenVisible); window.setFlyover3dEnabled($flyover3dOn); window.requestFlyoverViewport();")
+                jsEval("window.setTrafficMapVisible(${screenVisible && !mapLibreOn}); window.setFlyover3dEnabled($flyover3dOn); window.requestFlyoverViewport();")
             }
         }
 
