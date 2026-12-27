@@ -155,13 +155,20 @@ class OfflineMapsActivity : Activity() {
                 ui.text("MapLibre 3D Offline Tiles", 14.5f, Palette.TEXT, Ui.Weight.BOLD),
                 ui.text("Cached OSM and Satellite imagery works offline inside AccessNav MapLibre 3D.", 12f, Palette.MUTED),
                 ui.button("Download Current Area (5 km · OSM)", Ui.Btn.PRIMARY, 46) {
-                    startRegionDownload(5.0, "osm")
+                    confirmAndDownloadRegion(5.0, "osm")
                 },
                 ui.button("Download Current Area (10 km · OSM)", Ui.Btn.SECONDARY, 46) {
-                    startRegionDownload(10.0, "osm")
+                    confirmAndDownloadRegion(10.0, "osm")
                 },
+                ui.hstack(
+                    6,
+                    ui.button("200 km", Ui.Btn.SECONDARY, 44) { confirmAndDownloadRegion(200.0, "osm") },
+                    ui.button("400 km", Ui.Btn.SECONDARY, 44) { confirmAndDownloadRegion(400.0, "osm") },
+                    ui.button("500 km", Ui.Btn.SECONDARY, 44) { confirmAndDownloadRegion(500.0, "osm") },
+                    weighted = true,
+                ),
                 ui.button("Download Satellite Imagery (5 km)", Ui.Btn.SECONDARY, 46) {
-                    startRegionDownload(5.0, "sat")
+                    confirmAndDownloadRegion(5.0, "sat")
                 },
                 ui.button("Download Saved Route Corridor", Ui.Btn.SECONDARY, 46) {
                     startSavedRouteDownload()
@@ -274,7 +281,7 @@ class OfflineMapsActivity : Activity() {
         }
     }
 
-    private fun startRegionDownload(radiusKm: Double, source: String) {
+    private fun confirmAndDownloadRegion(radiusKm: Double, source: String) {
         if (downloading) {
             Toast.makeText(this, "A download is already running", Toast.LENGTH_SHORT).show()
             return
@@ -283,10 +290,28 @@ class OfflineMapsActivity : Activity() {
             Toast.makeText(this, "Offline — connect to internet first", Toast.LENGTH_SHORT).show()
             return
         }
-        val tiles = OfflineMapTiles.tilesForRegion(anchorLat, anchorLng, radiusKm)
+        val zooms = when {
+            radiusKm >= 200.0 -> 7..10
+            else -> 12..15
+        }
+        val tiles = OfflineMapTiles.tilesForRegion(anchorLat, anchorLng, radiusKm, zooms = zooms)
+        val avgKbPerTile = if (source == "sat") 28.0 else 18.0
+        val estMb = String.format(Locale.US, "%.1f MB", (tiles.size * avgKbPerTile) / 1024.0)
         val kindLabel = if (source == "sat") "Satellite" else "OSM"
         val name = String.format(Locale.US, "%s %.0f km · %s", anchorLabel, radiusKm, kindLabel)
-        runTileDownload(name, "region", tiles, source)
+        val note = if (radiusKm >= 200.0) {
+            "\n\nCovers highways, towns & major labels (zoom ${zooms.first}–${zooms.last}) for up to ${tiles.size} tiles."
+        } else {
+            "\n\nIncludes streets, shops, hospitals & landmarks (zoom ${zooms.first}–${zooms.last})."
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Download $name?")
+            .setMessage("Estimated data: ~$estMb (${tiles.size} tiles).$note\n\nThis saves for AccessNav MapLibre offline. For Google Maps offline areas, use the Google Maps button below.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Download") { _, _ ->
+                runTileDownload(name, "region", tiles, source)
+            }
+            .show()
     }
 
     private fun startSavedRouteDownload() {
