@@ -1691,28 +1691,6 @@
       const endRampM = Math.min(total * 0.5, ramps.endRampM);
       const maxRampM = Math.max(startRampM, endRampM);
 
-      for (let i = 0; i < bridge.path.length; i++) {
-        const pt = bridge.path[i];
-        const cp = projection.fromLatLngToContainerPixel(new google.maps.LatLng(pt.lat, pt.lng));
-        if (!cp || !Number.isFinite(cp.x) || !Number.isFinite(cp.y)) return null;
-        if (cp.x >= -margin && cp.x <= vw + margin && cp.y >= -margin && cp.y <= vh + margin) {
-          anyVisible = true;
-        }
-        const level = deckLayerAt(bridge, bridge.cum[i], startRampM, endRampM);
-        const [left, right] = bridge.edges[i].map(edge =>
-          projection.fromLatLngToContainerPixel(new google.maps.LatLng(edge.lat, edge.lng)));
-        rawPts.push({
-          x: cp.x, y: cp.y,
-          left: left && Number.isFinite(left.x) && Number.isFinite(left.y) ? left : null,
-          right: right && Number.isFinite(right.x) && Number.isFinite(right.y) ? right : null,
-          h: bridge.layer > 0 ? level / bridge.layer : 0,
-          coverage: bridge.layer === 0 ? 0 : Math.min(1, level / 0.65),
-
-          lift: computeDeckLiftPx(bridge.oneWay, level, zoom, tiltDeg, pt.lat),
-        });
-      }
-      if (!anyVisible || rawPts.length < 2 || bridge.layer === 0) return null;
-
       const midLat = bridge.path[Math.floor(bridge.path.length / 2)].lat;
       const isOneWay = !!bridge.oneWay;
       const realHalfW = computeDeckHalfWidthPx(bridge, midLat, zoom);
@@ -1720,6 +1698,74 @@
       const deckThickPx = Math.min(5.5, liftPx * 0.22);
       const shadowDx = realHalfW * 0.42;
       const shadowDy = liftPx * 0.34;
+      const maxCoord = Math.max(4000, vw * 3.5, vh * 3.5);
+      const maxEdgeDist = Math.max(80, realHalfW * 4.0);
+      const safePt = p => p && Number.isFinite(p.x) && Number.isFinite(p.y) &&
+        Math.abs(p.x) <= maxCoord && Math.abs(p.y) <= maxCoord;
+      const safeEdge = (edge, cp) => {
+        if (!safePt(edge)) return null;
+        if (Math.hypot(edge.x - cp.x, edge.y - cp.y) > maxEdgeDist) return null;
+        return edge;
+      };
+
+      const validRuns = [];
+      let currentRun = [];
+      for (let i = 0; i < bridge.path.length; i++) {
+        const pt = bridge.path[i];
+        const cp = projection.fromLatLngToContainerPixel(new google.maps.LatLng(pt.lat, pt.lng));
+        if (!safePt(cp)) {
+          if (currentRun.length >= 2) validRuns.push(currentRun);
+          currentRun = [];
+          continue;
+        }
+        if (cp.x >= -margin && cp.x <= vw + margin && cp.y >= -margin && cp.y <= vh + margin) {
+          anyVisible = true;
+        }
+        const level = deckLayerAt(bridge, bridge.cum[i], startRampM, endRampM);
+        const [rawLeft, rawRight] = bridge.edges[i].map(edge =>
+          projection.fromLatLngToContainerPixel(new google.maps.LatLng(edge.lat, edge.lng)));
+        let left = safeEdge(rawLeft, cp);
+        let right = safeEdge(rawRight, cp);
+        // Reject asymmetric perspective flips where one edge shoots away behind the horizon.
+        if (left && right) {
+          const span = Math.hypot(left.x - right.x, left.y - right.y);
+          if (span > maxEdgeDist * 2.1 || !Number.isFinite(span)) {
+            left = null;
+            right = null;
+          }
+        } else {
+          left = null;
+          right = null;
+        }
+        currentRun.push({
+          origIdx: i,
+          x: cp.x, y: cp.y,
+          left,
+          right,
+          h: bridge.layer > 0 ? level / bridge.layer : 0,
+          coverage: bridge.layer === 0 ? 0 : Math.min(1, level / 0.65),
+          lift: computeDeckLiftPx(bridge.oneWay, level, zoom, tiltDeg, pt.lat),
+        });
+      }
+      if (currentRun.length >= 2) validRuns.push(currentRun);
+      if (!anyVisible || validRuns.length === 0 || bridge.layer === 0) return null;
+
+      // Pick the longest contiguous projected run that intersects the viewport.
+      let bestRun = validRuns[0];
+      let bestScore = -1;
+      for (const run of validRuns) {
+        let visCount = 0;
+        for (const p of run) {
+          if (p.x >= -margin && p.x <= vw + margin && p.y >= -margin && p.y <= vh + margin) visCount++;
+        }
+        const score = visCount * 1000 + run.length;
+        if (score > bestScore) {
+          bestScore = score;
+          bestRun = run;
+        }
+      }
+      for (const p of bestRun) rawPts.push(p);
+      if (rawPts.length < 2) return null;
 
       const geom = buildDeckGeometry(rawPts, realHalfW, liftPx, deckThickPx, shadowDx, shadowDy);
       if (!geom) return null;
@@ -1737,12 +1783,16 @@
 
       // 2. Open-air concrete support piers (NEVER placed on a crossing road beneath!)
       const pierIndices = computePierIndices(bridge.cum, total, 44, maxRampM, bridge.connectedStart, bridge.connectedEnd);
+      const origToLocal = new Map();
+      for (let i = 0; i < rawPts.length; i++) origToLocal.set(rawPts[i].origIdx, i);
       const pierHalfW = Math.max(2.1, Math.min(4.2, realHalfW * (isOneWay ? 0.27 : 0.20)));
       for (let k = 0; k < pierIndices.length; k++) {
-        const idx = pierIndices[k];
+        const origIdx = pierIndices[k];
+        const idx = origToLocal.get(origIdx);
+        if (idx === undefined) continue;
         const p = rawPts[idx];
         if (!p || p.h < 0.78) continue;
-        if (isPierBlockedByRoad(bridge, bridge.cum[idx])) continue;
+        if (isPierBlockedByRoad(bridge, bridge.cum[origIdx])) continue;
         const norm = geom.normals[idx];
         const lift = p.lift;
         const deckThick = deckThickPx * Math.min(1, p.h * 1.6);
@@ -1788,12 +1838,15 @@
       // At a mapped fork the joined surface continues, but internal lane stripes
       // end before the junction to leave one clear merge area.
       const mergeLength = Math.min(total * 0.33, deckHalfWidthMetres(bridge) * 3);
-      const markings = profile.map((p, i) => ({
-        ...p,
-        coverage: Math.min(p.coverage,
-          bridge.startJoint?.fork ? bridge.cum[i] / mergeLength : 1,
-          bridge.endJoint?.fork ? (total - bridge.cum[i]) / mergeLength : 1),
-      }));
+      const markings = profile.map((p, i) => {
+        const d = bridge.cum[rawPts[i].origIdx];
+        return {
+          ...p,
+          coverage: Math.min(p.coverage,
+            bridge.startJoint?.fork ? d / mergeLength : 1,
+            bridge.endJoint?.fork ? (total - d) / mergeLength : 1),
+        };
+      });
       const markingRuns = rampRuns(markings);
       const edge = (path, color, width) => {
         paintRampRuns(c, markings, markingRuns, color, (start, end, paint) =>
