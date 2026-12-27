@@ -1683,7 +1683,7 @@
       ensurePrepared(bridge);
       const rawPts = [];
       let anyVisible = false;
-      const margin = 160;
+      const margin = zoom >= 17 ? 160 : 40;
       const total = bridge.totalLength;
       if (total <= 0) return null;
       const ramps = getRampLengths(bridge);
@@ -1782,7 +1782,9 @@
       c.restore();
 
       // 2. Open-air concrete support piers (NEVER placed on a crossing road beneath!)
-      const pierIndices = computePierIndices(bridge.cum, total, 44, maxRampM, bridge.connectedStart, bridge.connectedEnd);
+      const pierIndices = zoom >= 15.6
+        ? computePierIndices(bridge.cum, total, 44, maxRampM, bridge.connectedStart, bridge.connectedEnd)
+        : [];
       const origToLocal = new Map();
       for (let i = 0; i < rawPts.length; i++) origToLocal.set(rawPts[i].origIdx, i);
       const pierHalfW = Math.max(2.1, Math.min(4.2, realHalfW * (isOneWay ? 0.27 : 0.20)));
@@ -1859,18 +1861,20 @@
 
       // Road markings have a fixed phase in metres along the original way.
       // Rotating or tilting the camera only reprojects those positions.
-      if (isOneWay) {
-        if (bridge.lanes >= 2 && realHalfW >= 6.5) {
+      if (zoom >= 15.8) {
+        if (isOneWay) {
+          if (bridge.lanes >= 2 && realHalfW >= 6.5) {
+            drawRoadDashes(c, geom.centerTop, bridge, markings, dashW);
+          }
+          drawOneWayArrows(c, geom.centerTop, bridge, markings, realHalfW);
+        } else if (realHalfW >= 7.5) {
+          for (const lane of [0.28, 0.72]) {
+            const line = geom.leftTop.map((p, i) => lerpPt(p, geom.rightTop[i], lane));
+            drawRoadDashes(c, line, bridge, markings, dashW);
+          }
+        } else {
           drawRoadDashes(c, geom.centerTop, bridge, markings, dashW);
         }
-        drawOneWayArrows(c, geom.centerTop, bridge, markings, realHalfW);
-      } else if (realHalfW >= 7.5) {
-        for (const lane of [0.28, 0.72]) {
-          const line = geom.leftTop.map((p, i) => lerpPt(p, geom.rightTop[i], lane));
-          drawRoadDashes(c, line, bridge, markings, dashW);
-        }
-      } else {
-        drawRoadDashes(c, geom.centerTop, bridge, markings, dashW);
       }
       c.restore();
 
@@ -1978,20 +1982,24 @@
       c.restore();
     }
 
-    function getCullBounds() {
+    function getCullBounds(zoom) {
       try {
         const b = map.getBounds && map.getBounds();
         if (!b) return null;
         const sw = b.getSouthWest();
         const ne = b.getNorthEast();
-        // Generous padding accounts for tilted 3D perspective showing ramps near top/bottom edges.
-        const padLat = Math.max(0.008, (ne.lat() - sw.lat()) * 0.65);
-        const padLng = Math.max(0.008, (ne.lng() - sw.lng()) * 0.65);
+        // Tight culling when zoomed out so only flyovers at the spot being viewed are rendered.
+        const padFactor = (zoom || 17) >= 17 ? 0.25 : 0.08;
+        const padMin = (zoom || 17) >= 17 ? 0.003 : 0.0012;
+        const padLat = Math.max(padMin, (ne.lat() - sw.lat()) * padFactor);
+        const padLng = Math.max(padMin, (ne.lng() - sw.lng()) * padFactor);
         return {
           s: sw.lat() - padLat,
           n: ne.lat() + padLat,
           w: sw.lng() - padLng,
           e: ne.lng() + padLng,
+          cLat: (sw.lat() + ne.lat()) * 0.5,
+          cLng: (sw.lng() + ne.lng()) * 0.5,
         };
       } catch (_) {
         return null;
@@ -2058,7 +2066,7 @@
 
       const tiltDeg = map.getTilt() || 0;
       const usedLabels = Object.create(null);
-      const cull = getCullBounds();
+      const cull = getCullBounds(zoom);
 
       let rider = null;
       if (riderProvider) {
@@ -2068,7 +2076,7 @@
       if (routeProvider) {
         try { routeState = routeProvider(); } catch (_) {}
       }
-      const visible = [];
+      let visible = [];
       for (let i = 0; showDecks && i < bridges.length; i++) {
         const br = bridges[i];
         if (cull && br.bounds) {
@@ -2078,6 +2086,21 @@
           }
         }
         visible.push(br);
+      }
+
+      // When zoomed out, focus rendering budget strictly on bridges closest to the viewport center.
+      const maxBridges = zoom < 15.0 ? 80 : zoom < 15.8 ? 140 : zoom < 16.4 ? 220 : 0;
+      if (maxBridges > 0 && cull && visible.length > maxBridges) {
+        const cLat = cull.cLat;
+        const cLng = cull.cLng;
+        visible.sort(function (a, b) {
+          const ab = a.bounds;
+          const bb = b.bounds;
+          const da = ab ? ((ab.minLat + ab.maxLat) * 0.5 - cLat) ** 2 + ((ab.minLng + ab.maxLng) * 0.5 - cLng) ** 2 : Infinity;
+          const db = bb ? ((bb.minLat + bb.maxLat) * 0.5 - cLat) ** 2 + ((bb.minLng + bb.maxLng) * 0.5 - cLng) ** 2 : Infinity;
+          return da - db;
+        });
+        visible = visible.slice(0, maxBridges);
       }
 
       // Consistent full 3D rendering across all active zooms — sorted lower-to-upper & shorter-to-longer
