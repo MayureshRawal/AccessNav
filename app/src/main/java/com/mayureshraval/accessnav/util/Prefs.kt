@@ -6,6 +6,12 @@ import com.mayureshraval.accessnav.alerts.Alert
 import com.mayureshraval.accessnav.alerts.ParkedAlerts
 import com.mayureshraval.accessnav.protocol.BikeData
 
+enum class MapProvider(val label: String) {
+    GOOGLE("Google Maps"),
+    MAPLIBRE("MapLibre"),
+    OFFLINE("Offline map"),
+}
+
 /** All user settings, in one SharedPreferences file. */
 class Prefs(context: Context) {
 
@@ -21,6 +27,10 @@ class Prefs(context: Context) {
                 .apply()
         }
     }
+
+    var mapProvider: MapProvider
+        get() = MapProvider.entries.firstOrNull { it.name == sp.getString("map_provider", null) } ?: MapProvider.GOOGLE
+        set(value) = sp.edit().putString("map_provider", value.name).apply()
 
     var clusterAddress: String?
         get() = sp.getString(K_ADDR, null)

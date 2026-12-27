@@ -1,0 +1,229 @@
+package com.mayureshraval.accessnav.ui
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.util.LruCache
+import android.view.GestureDetector
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.View
+import com.mayureshraval.accessnav.nav.OfflineMapTiles
+import java.util.concurrent.Executors
+import kotlin.math.*
+
+/** Local raster viewer. It uses the same downloaded files as the offline map manager. */
+internal class OfflineMapView(context: Context, private val onPan: () -> Unit) : View(context) {
+    private data class XY(val x: Double, val y: Double)
+    private data class FrameTile(val tile: OfflineMapTiles.CachedTile, val box: RectF)
+
+    private val d = resources.displayMetrics.density
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val raster = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val bitmaps = LruCache<OfflineMapTiles.CachedTile, Bitmap>(24)
+    private val loading = mutableSetOf<OfflineMapTiles.CachedTile>()
+    private val failed = mutableSetOf<OfflineMapTiles.CachedTile>()
+    private var tiles = emptyList<OfflineMapTiles.CachedTile>()
+    private var overview = emptyList<OfflineMapTiles.CachedTile>()
+    private var route: List<XY> = emptyList()
+    private var rider: XY? = null
+    private var center = XY(0.5, 0.5)
+    private var zoom = 2.0
+    private var fitPending = false
+    private var scan = 0
+    private var showAerial = false
+    private val worldSize get() = 256.0 * 2.0.pow(zoom)
+    private val pan = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(e: MotionEvent) = true
+        override fun onDoubleTap(e: MotionEvent): Boolean {
+            changeZoom(2.0, e.x, e.y)
+            return true
+        }
+        override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
+            if (scale.isInProgress || e2.pointerCount > 1) return true
+            center = XY((center.x + dx / worldSize).coerceIn(0.0, 1.0),
+                (center.y + dy / worldSize).coerceIn(0.0, 1.0))
+            onPan()
+            invalidate()
+            return true
+        }
+    })
+    private val scale = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScale(detector: ScaleGestureDetector): Boolean {
+            changeZoom(detector.scaleFactor.toDouble(), detector.focusX, detector.focusY)
+            return true
+        }
+    })
+
+    init {
+        contentDescription = "Downloaded map coverage. Drag to pan and pinch to zoom."
+    }
+
+    fun reload(fit: Boolean, preferSatellite: Boolean) {
+        showAerial = preferSatellite
+        val revision = ++scan
+        executor.execute {
+            val cached = OfflineMapTiles.cachedTiles(context.applicationContext)
+            post {
+                if (revision != scan) return@post
+                val changed = tiles != cached
+                if (changed) {
+                    bitmaps.evictAll()
+                    failed.clear()
+                }
+                tiles = cached
+                val keys = cached.map { it.coord }.toSet()
+                overview = cached.distinctBy { it.coord }.filter { tile ->
+                    val t = tile.coord
+                    (0 until t.z).none { z ->
+                        val shift = t.z - z
+                        OfflineMapTiles.TileCoord(z, t.x shr shift, t.y shr shift) in keys
+                    }
+                }
+                if (fit || changed) fitCoverage()
+                invalidate()
+            }
+        }
+    }
+
+    fun fitCoverage() {
+        if (width <= 0 || height <= 0) {
+            fitPending = true
+            return
+        }
+        fitPending = false
+        if (overview.isEmpty()) return
+        val left = overview.minOf { it.coord.x / 2.0.pow(it.coord.z) }
+        val top = overview.minOf { it.coord.y / 2.0.pow(it.coord.z) }
+        val right = overview.maxOf { (it.coord.x + 1) / 2.0.pow(it.coord.z) }
+        val bottom = overview.maxOf { (it.coord.y + 1) / 2.0.pow(it.coord.z) }
+        val fitting = min((width - 40 * d).coerceAtLeast(1f) / (right - left),
+            (height - 240 * d).coerceAtLeast(height * 0.40f) / (bottom - top))
+        center = XY((left + right) / 2, (top + bottom) / 2)
+        zoom = log2(fitting / 256).coerceIn(0.0, 19.0)
+        onPan()
+        invalidate()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        if (fitPending) fitCoverage()
+    }
+
+    fun showNavigation(points: List<Pair<Double, Double>>, lat: Double?, lng: Double?, follow: Boolean) {
+        route = points.map { project(it.first, it.second) }
+        rider = if (lat != null && lng != null) project(lat, lng) else null
+        if (follow) rider?.let { center = it }
+        invalidate()
+    }
+
+    private fun project(lat: Double, lng: Double): XY {
+        val sinLat = sin(Math.toRadians(lat.coerceIn(-85.051129, 85.051129)))
+        return XY((lng + 180) / 360, 0.5 - ln((1 + sinLat) / (1 - sinLat)) / (4 * PI))
+    }
+
+    private fun screenX(x: Double) = ((x - center.x) * worldSize + width / 2f).toFloat()
+    private fun screenY(y: Double) = ((y - center.y) * worldSize + height / 2f).toFloat()
+
+    private fun changeZoom(factor: Double, x: Float, y: Float) {
+        if (!factor.isFinite() || factor <= 0) return
+        val dx = x - width / 2.0
+        val dy = y - height / 2.0
+        val oldScale = worldSize
+        zoom = (zoom + log2(factor)).coerceIn(0.0, 19.0)
+        center = XY((center.x + dx / oldScale - dx / worldSize).coerceIn(0.0, 1.0),
+            (center.y + dy / oldScale - dy / worldSize).coerceIn(0.0, 1.0))
+        onPan()
+        invalidate()
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        scale.onTouchEvent(event)
+        pan.onTouchEvent(event)
+        return true
+    }
+
+    private fun frame(tile: OfflineMapTiles.CachedTile): FrameTile? {
+        val t = tile.coord
+        val tilesPerAxis = 2.0.pow(t.z)
+        val box = RectF(screenX(t.x / tilesPerAxis), screenY(t.y / tilesPerAxis),
+            screenX((t.x + 1) / tilesPerAxis), screenY((t.y + 1) / tilesPerAxis))
+        if (box.left >= width || box.right <= 0 || box.top >= height || box.bottom <= 0) return null
+        return FrameTile(tile, box)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        canvas.drawColor(0xFF172331.toInt())
+        val lowest = tiles.minOfOrNull { it.coord.z } ?: 0
+        val level = max(lowest, ceil(zoom).toInt())
+        val preferred = if (showAerial) "sat" else "osm"
+        val visible = tiles.asSequence().filter { it.coord.z <= level }
+            .mapNotNull(::frame)
+            .groupBy { it.tile.coord }.values.map { options ->
+                options.firstOrNull { it.tile.source == preferred } ?: options.first()
+            }.sortedWith(compareByDescending<FrameTile> { it.tile.coord.z }
+                .thenBy { abs(it.box.centerX() - width / 2) + abs(it.box.centerY() - height / 2) })
+            .take(16).asReversed()
+        for ((tile, box) in visible) {
+            val bitmap = bitmaps.get(tile)
+            if (bitmap != null) canvas.drawBitmap(bitmap, null, box, raster)
+            else requestTile(tile)
+        }
+
+        val coverage = Path()
+        for (tile in overview) frame(tile)?.let { coverage.addRect(it.box, Path.Direction.CW) }
+        paint.style = Paint.Style.FILL
+        paint.color = 0x2934D399
+        canvas.drawPath(coverage, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 1.4f * d
+        paint.color = 0xCC5EEAD4.toInt()
+        canvas.drawPath(coverage, paint)
+
+        if (route.size >= 2) {
+            val path = Path()
+            route.forEachIndexed { i, p ->
+                if (i == 0) path.moveTo(screenX(p.x), screenY(p.y))
+                else path.lineTo(screenX(p.x), screenY(p.y))
+            }
+            paint.strokeJoin = Paint.Join.ROUND
+            paint.strokeCap = Paint.Cap.ROUND
+            paint.strokeWidth = 5f * d
+            paint.color = 0xFF818CF8.toInt()
+            canvas.drawPath(path, paint)
+        }
+        paint.style = Paint.Style.FILL
+        rider?.let {
+            paint.color = Color.WHITE
+            canvas.drawCircle(screenX(it.x), screenY(it.y), 7 * d, paint)
+            paint.color = 0xFF2563EB.toInt()
+            canvas.drawCircle(screenX(it.x), screenY(it.y), 5 * d, paint)
+        }
+        paint.color = Color.WHITE
+        paint.textSize = 12 * d
+        val label = if (tiles.isEmpty()) "No downloaded tiles" else "Downloaded coverage · © OpenStreetMap / Esri"
+        canvas.drawText(label, 12 * d, height * 0.66f, paint)
+    }
+
+    private fun requestTile(tile: OfflineMapTiles.CachedTile) {
+        if (tile in failed || !loading.add(tile)) return
+        executor.execute {
+            val bitmap = BitmapFactory.decodeFile(tile.file.absolutePath)
+            post {
+                loading.remove(tile)
+                if (tile in tiles) {
+                    if (bitmap == null) failed.add(tile) else bitmaps.put(tile, bitmap)
+                    invalidate()
+                }
+            }
+        }
+    }
+
+    private companion object {
+        val executor = Executors.newSingleThreadExecutor()
+    }
+}

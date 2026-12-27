@@ -28,7 +28,7 @@ import java.util.Locale
  *
  * - Live Online / Offline network checker.
  * - Downloads OSM vector-style raster tiles (Light/Dark) and Esri Satellite tiles
- *   for offline MapLibre travel (5 km, 10 km, and active route corridor).
+ *   for offline map viewing (5 km, 10 km, and active route corridor).
  * - Manages the cached offline route snapshot and provides a shortcut to
  *   Google Maps offline areas.
  */
@@ -37,6 +37,7 @@ class OfflineMapsActivity : Activity() {
         const val EXTRA_LAT = "lat"
         const val EXTRA_LNG = "lng"
         const val EXTRA_LABEL = "label"
+        const val EXTRA_OPEN_MAP = "show_downloaded_map"
     }
 
     private lateinit var ui: Ui
@@ -48,8 +49,8 @@ class OfflineMapsActivity : Activity() {
     private lateinit var progressBar: ProgressBar
     private lateinit var savedList: LinearLayout
 
-    private var anchorLat = 19.2403
-    private var anchorLng = 72.9756
+    private var anchorLat = Double.NaN
+    private var anchorLng = Double.NaN
     private var anchorLabel = "Current area"
     private var downloading = false
 
@@ -68,9 +69,10 @@ class OfflineMapsActivity : Activity() {
         super.onCreate(savedInstanceState)
         ui = Ui(this)
 
-        anchorLat = intent.getDoubleExtra(EXTRA_LAT, 19.2403)
-        anchorLng = intent.getDoubleExtra(EXTRA_LNG, 72.9756)
-        anchorLabel = intent.getStringExtra(EXTRA_LABEL)?.takeIf { it.isNotBlank() } ?: "Current area"
+        val parked = com.mayureshraval.accessnav.trips.Parking.get(this)
+        anchorLat = intent.getDoubleExtra(EXTRA_LAT, Double.NaN).takeIf { it in -90.0..90.0 } ?: parked?.lat ?: Double.NaN
+        anchorLng = intent.getDoubleExtra(EXTRA_LNG, Double.NaN).takeIf { it in -180.0..180.0 } ?: parked?.lng ?: Double.NaN
+        anchorLabel = intent.getStringExtra(EXTRA_LABEL)?.takeIf { it.isNotBlank() } ?: parked?.place ?: "Current area"
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -95,7 +97,9 @@ class OfflineMapsActivity : Activity() {
                 ui.vstack(
                     2,
                     ui.text("Offline Maps", 20f, Palette.TEXT, Ui.Weight.BOLD),
-                    ui.text(String.format(Locale.US, "%s · %.4f, %.4f", anchorLabel, anchorLat, anchorLng), 11.5f, Palette.MUTED),
+                    ui.text(if (anchorLat.isFinite() && anchorLng.isFinite())
+                    String.format(Locale.US, "%s · %.4f, %.4f", anchorLabel, anchorLat, anchorLng)
+                    else "Choose a location in Maps to download an area", 11.5f, Palette.MUTED),
                 ),
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
             )
@@ -202,7 +206,13 @@ class OfflineMapsActivity : Activity() {
         body.addView(
             ui.card(
                 ui.text("Saved Offline Items", 14.5f, Palette.TEXT, Ui.Weight.BOLD),
-                savedList,
+                ui.button("Show downloaded coverage", Ui.Btn.SECONDARY, 46) {
+                startActivity(android.content.Intent(this, MainActivity::class.java)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    .putExtra(EXTRA_OPEN_MAP, true))
+                finish()
+            },
+            savedList,
                 ui.button("Clear All Offline Maps", Ui.Btn.SECONDARY, 44) {
                     AlertDialog.Builder(this)
                         .setTitle("Clear Offline Maps?")
@@ -283,6 +293,10 @@ class OfflineMapsActivity : Activity() {
     }
 
     private fun confirmAndDownloadRegion(radiusKm: Double, source: String) {
+        if (!anchorLat.isFinite() || !anchorLng.isFinite()) {
+            Toast.makeText(this, "Choose a location in Maps first", Toast.LENGTH_SHORT).show()
+            return
+        }
         if (downloading) {
             Toast.makeText(this, "A download is already running", Toast.LENGTH_SHORT).show()
             return
@@ -307,7 +321,7 @@ class OfflineMapsActivity : Activity() {
         }
         AlertDialog.Builder(this)
             .setTitle("Download $name?")
-            .setMessage("Estimated data: ~$estMb (${tiles.size} tiles).$note\n\nThis saves for AccessNav MapLibre offline. For Google Maps offline areas, use the Google Maps button below.")
+            .setMessage("Estimated data: ~$estMb (${tiles.size} tiles).$note\n\nThis saves for AccessNav Offline map mode. For Google Maps offline areas, use the Google Maps button below.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Download") { _, _ ->
                 runTileDownload(name, "region", tiles, source)
@@ -362,7 +376,8 @@ class OfflineMapsActivity : Activity() {
 
     private fun openGoogleMapsOffline() {
         val opened = runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("geo:$anchorLat,$anchorLng?z=13")).apply {
+            val target = if (anchorLat.isFinite() && anchorLng.isFinite()) "geo:$anchorLat,$anchorLng?z=13" else "geo:0,0"
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
                 setPackage("com.google.android.apps.maps")
             }
             startActivity(intent)

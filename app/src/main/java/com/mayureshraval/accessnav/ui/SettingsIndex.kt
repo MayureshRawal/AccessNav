@@ -37,6 +37,8 @@ object SettingsIndex {
         Entry("Speed Alert", "The dash warns above a speed", "Settings › Dash", page(SettingsKeys.DASH), "overspeed limit fast warning kmh"),
         Entry("Startup Animation", "Spins the arrow after Welcome", "Settings › Dash", page(SettingsKeys.DASH), "welcome spin intro boot"),
         Entry("Startup Greeting", "Your text on the dash at switch-on", "Settings › Dash", page(SettingsKeys.DASH), "welcome hello name caller message"),
+        Entry("Map Provider", "Choose Google Maps, MapLibre or Offline map", "Settings › Maps & Offline Downloads", page(SettingsKeys.MAPS), "switch map engine provider vector"),
+        Entry("Offline Downloads", "Manage saved tiles and show downloaded coverage in Maps", "Settings › Maps & Offline Downloads", page(SettingsKeys.MAPS), "download cache map area region airplane offline"),
         Entry("Google Maps API Key", "On-device key for 3D map & routes", "Settings › Dash", page(SettingsKeys.DASH), "maps api key demo google routes 3d"),
         Entry("Maps Daily Limit", "Soft daily limit for 3D API uses", "Settings › Dash", page(SettingsKeys.DASH), "maps quota limit daily api"),
         Entry("Google Maps API Keys", "Manage the on-device API key pool", "Settings › Dash", page(SettingsKeys.DASH), "maps api keys google credentials multiple rotate"),
@@ -131,6 +133,7 @@ object SettingsKeys {
     const val MENU = "menu"
     const val RIDER = "rider"
     const val DASH = "dash"
+    const val MAPS = "maps"
     const val CALLS = "calls"
     const val MESSAGES = "messages"
     const val APPEARANCE = "appearance"

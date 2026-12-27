@@ -53,6 +53,27 @@ object OfflineMapTiles {
         val ext = if (source == "sat") "jpg" else "png"
         return File(File(File(rootDir(ctx), source), "$z"), "$x/$y.$ext")
     }
+    internal data class CachedTile(val coord: TileCoord, val source: String, val file: File)
+
+    /** Include older downloads and only count tiles that were actually written. */
+    internal fun cachedTiles(ctx: Context): List<CachedTile> {
+        val root = rootDir(ctx)
+        return listOf("osm", "sat").flatMap { source ->
+            val directory = File(root, source)
+            val extension = if (source == "sat") "jpg" else "png"
+            directory.walkTopDown().maxDepth(3).mapNotNull { file ->
+                if (!file.isFile || file.extension != extension || file.length() <= 256L) return@mapNotNull null
+                val z = file.parentFile?.parentFile?.name?.toIntOrNull() ?: return@mapNotNull null
+                if (z !in 0..22) return@mapNotNull null
+                val x = file.parentFile?.name?.toIntOrNull() ?: return@mapNotNull null
+                val y = file.nameWithoutExtension.toIntOrNull() ?: return@mapNotNull null
+                val max = 1 shl z
+                if (x !in 0 until max || y !in 0 until max) return@mapNotNull null
+                CachedTile(TileCoord(z, x, y), source, file)
+            }.toList()
+        }.sortedWith(compareBy({ it.source }, { it.coord.z }, { it.coord.x }, { it.coord.y }))
+    }
+
     private fun regionsFile(ctx: Context): File = File(rootDir(ctx), "regions.json")
 
     private fun latLngToTile(lat: Double, lng: Double, zoom: Int): Pair<Int, Int> {

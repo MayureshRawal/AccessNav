@@ -101,6 +101,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             setupBanner,
             ui.listCard(
                 menuRow(PAGE_DASH, R.drawable.ic_turn_right, "Navigation & Voice"),
+                menuRow(PAGE_MAPS, R.drawable.ic_turn_right, "Maps & Offline Downloads"),
                 menuRow(PAGE_CALLS, R.drawable.ic_set_dialer, "Calls"),
                 menuRow(PAGE_MESSAGES, R.drawable.ic_sec_message, "Messages"),
             ),
@@ -352,6 +353,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
     fun makePage(key: String): SettingsPage = when (key) {
         PAGE_RIDER -> riderPage()
         PAGE_DASH -> dashPage()
+        PAGE_MAPS -> mapSettingsPage()
         PAGE_CALLS -> callsPage()
         PAGE_MESSAGES -> messagesPage()
         PAGE_APPEARANCE -> appearancePage()
@@ -361,6 +363,40 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         PAGE_CHECKLIST -> SetupChecklist.page(host) { onWakeTap() }
         PAGE_FAKE_ALERTS -> fakeAlertsPage?.invoke(host) ?: troubleshootingPage()
         else -> troubleshootingPage()
+    }
+
+    private fun mapSettingsPage(): SettingsPage {
+        val providers = com.mayureshraval.accessnav.util.MapProvider.entries
+        val provider = ui.row("Map provider", null, ui.text("›", 20f, Palette.MUTED)).apply {
+            isClickable = true
+            isFocusable = true
+        }
+        val value = ui.text(prefs.mapProvider.label, 13f, Palette.MUTED)
+        val select = {
+            android.app.AlertDialog.Builder(host, host.dialogTheme)
+                .setTitle("Map provider")
+                .setSingleChoiceItems(providers.map { it.label }.toTypedArray(), prefs.mapProvider.ordinal) { dialog, index ->
+                    prefs.mapProvider = providers[index]
+                    prefs.mapsView3d = true
+                    value.text = prefs.mapProvider.label
+                    dialog.dismiss()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+            Unit
+        }
+        provider.setOnClickListener { select() }
+        return SettingsPage(host, "Maps & Offline Downloads", listOf(
+            ui.card(provider, value),
+            ui.button("Manage offline downloads", Ui.Btn.SECONDARY, 48) {
+                host.startActivity(android.content.Intent(host, OfflineMapsActivity::class.java))
+            },
+            ui.button("Show downloaded coverage in Maps", Ui.Btn.SECONDARY, 48) {
+                prefs.mapProvider = com.mayureshraval.accessnav.util.MapProvider.OFFLINE
+                prefs.mapsView3d = true
+                host.showTab(MainActivity.Tab.MAPS)
+            },
+        ), showHook = { value.text = prefs.mapProvider.label })
     }
 
     private fun riderPage(): SettingsPage {
@@ -1677,6 +1713,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
     companion object {
         const val PAGE_RIDER = SettingsKeys.RIDER
         const val PAGE_DASH = SettingsKeys.DASH
+        const val PAGE_MAPS = SettingsKeys.MAPS
         const val PAGE_CALLS = SettingsKeys.CALLS
         const val PAGE_MESSAGES = SettingsKeys.MESSAGES
         const val PAGE_APPEARANCE = SettingsKeys.APPEARANCE

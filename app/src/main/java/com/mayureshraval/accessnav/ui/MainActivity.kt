@@ -129,6 +129,7 @@ class MainActivity : Activity() {
             if (savedInstanceState == null) checkForUpdateOnLaunch()
             openRefillFrom(intent)
             openMaintenanceFrom(intent)
+            openOfflineMapFrom(intent)
             com.mayureshraval.accessnav.maint.MaintNotifier.schedule(this)
             Thread { com.mayureshraval.accessnav.papers.PaperNotifier.check(applicationContext) }.start()
             // Kept for the whole time the app is open, so the Bluetooth popup also
@@ -230,7 +231,16 @@ class MainActivity : Activity() {
             ?.cancel(com.mayureshraval.accessnav.update.PostUpdate.NOTIFICATION)
         openRefillFrom(intent)
         openMaintenanceFrom(intent)
+        openOfflineMapFrom(intent)
         if (intent.getBooleanExtra(EXTRA_OPEN_RIDE, false) && setupComplete()) showTab(Tab.RIDE)
+    }
+
+    private fun openOfflineMapFrom(intent: Intent?) {
+        if (intent?.getBooleanExtra(OfflineMapsActivity.EXTRA_OPEN_MAP, false) != true || !setupComplete()) return
+        intent.removeExtra(OfflineMapsActivity.EXTRA_OPEN_MAP)
+        prefs.mapProvider = com.mayureshraval.accessnav.util.MapProvider.OFFLINE
+        prefs.mapsView3d = true
+        showTab(Tab.MAPS)
     }
 
     /** From a maintenance reminder notification: opens the Service tab. */
