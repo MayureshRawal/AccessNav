@@ -80,6 +80,7 @@ import com.mayureshraval.accessnav.nav.RoadLevelOverlay
 import com.mayureshraval.accessnav.nav.FlyoverApproach
 import com.mayureshraval.accessnav.nav.CachedRouteSnapshot
 import com.mayureshraval.accessnav.nav.CachedTurnStep
+import com.mayureshraval.accessnav.nav.OfflineMapTiles
 import com.mayureshraval.accessnav.nav.OfflineNavFallback
 import com.mayureshraval.accessnav.nav.OfflineRouteCache
 import com.mayureshraval.accessnav.nav.ReliablePosition
@@ -1949,6 +1950,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 ui.button("Test ride", Ui.Btn.SECONDARY, 44) { startPractice() },
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(44)).apply {
                     topMargin = ui.dp(8)
+                },
+            )
+            addView(
+                ui.button("Offline Maps", Ui.Btn.SECONDARY, 44) {
+                    layerPopupOpen = false
+                    updateControlPills()
+                    showOfflineMapsDialog()
+                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(44)).apply {
+                    topMargin = ui.dp(6)
                 },
             )
         }
@@ -4282,6 +4293,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                             )
                         }
                     }
+                    OfflineMapTiles.interceptTile(host, u)?.let { return it }
                     return super.shouldInterceptRequest(view, request)
                 }
 
@@ -4375,6 +4387,102 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    private fun showOfflineMapsDialog() {
+        val saved = OfflineMapTiles.listSavedRegions(host)
+        val totalKb = OfflineMapTiles.totalCacheBytes(host) / 1024L
+        val summary = if (saved.isEmpty()) {
+            "No offline map areas saved yet."
+        } else {
+            val mb = String.format(Locale.US, "%.1f MB", totalKb / 1024.0)
+            "Saved: ${saved.size} item(s) · $mb cached"
+        }
+        val hasRoute = activeRoutePoints.size >= 2
+        val options = ArrayList<String>().apply {
+            add("Save Current Area (5 km)")
+            add("Save Current Area (10 km)")
+            if (hasRoute) add("Download Route + Alternate Routes")
+            if (saved.isNotEmpty() || totalKb > 0L) add("Clear Offline Map Cache")
+        }
+        AlertDialog.Builder(host, host.dialogTheme)
+            .setTitle("Offline Maps ($summary)")
+            .setItems(options.toTypedArray()) { _, which ->
+                val choice = options[which]
+                when {
+                    choice.startsWith("Save Current Area (5") -> downloadOfflineRegion(5.0)
+                    choice.startsWith("Save Current Area (10") -> downloadOfflineRegion(10.0)
+                    choice.startsWith("Download Route") -> downloadOfflineRoutesAndAlts()
+                    choice.startsWith("Clear Offline") -> {
+                        OfflineMapTiles.clearAll(host)
+                        host.toast("Offline map cache cleared")
+                    }
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun downloadOfflineRegion(radiusKm: Double) {
+        val anchor = currentPos ?: destPos ?: GeoPoint(mapLibreLat, mapLibreLng)
+        val tiles = OfflineMapTiles.tilesForRegion(anchor.latitude, anchor.longitude, radiusKm)
+        val label = String.format(Locale.US, "Area %.0f km (%.2f, %.2f)", radiusKm, anchor.latitude, anchor.longitude)
+        setFlyoverLoader(true, "Saving offline map (0/${tiles.size})…", 0)
+        Thread {
+            val result = OfflineMapTiles.downloadTiles(host, label, "region", tiles) { done, total ->
+                val pct = if (total > 0) (done * 100 / total).coerceIn(0, 100) else 0
+                host.runOnUiThread {
+                    setFlyoverLoader(true, "Saving offline map ($done/$total)…", pct)
+                }
+            }
+            host.runOnUiThread {
+                setFlyoverLoader(false)
+                if (result.ok) {
+                    val mb = String.format(Locale.US, "%.1f MB", result.totalBytes / (1024.0 * 1024.0))
+                    host.toast("Saved ${result.downloaded + result.skipped} tiles ($mb) for offline travel")
+                } else {
+                    host.toast(result.error ?: "Offline map download failed")
+                }
+            }
+        }.start()
+    }
+
+    private fun downloadOfflineRoutesAndAlts() {
+        val allRoutes = ArrayList<List<Pair<Double, Double>>>()
+        if (activeRoutePoints.size >= 2) {
+            allRoutes += activeRoutePoints.map { it.latitude to it.longitude }
+        }
+        routeOptions.forEach { r ->
+            if (r.points.size >= 2) {
+                allRoutes += r.points.map { it.latitude to it.longitude }
+            }
+        }
+        if (allRoutes.isEmpty()) {
+            host.toast("Plan a route first to download it offline")
+            return
+        }
+        // Save the active route and turn steps for offline turn-by-turn fallback as well.
+        cacheActiveRouteForOffline()
+        val routeLabel = (destLabel ?: "Selected route") + if (routeOptions.size > 1) " + ${routeOptions.size - 1} alt" else ""
+        val tiles = OfflineMapTiles.tilesForRoutes(allRoutes, bufferKm = 0.65)
+        setFlyoverLoader(true, "Saving route + alts offline (0/${tiles.size})…", 0)
+        Thread {
+            val result = OfflineMapTiles.downloadTiles(host, routeLabel, "route", tiles) { done, total ->
+                val pct = if (total > 0) (done * 100 / total).coerceIn(0, 100) else 0
+                host.runOnUiThread {
+                    setFlyoverLoader(true, "Saving route + alts ($done/$total)…", pct)
+                }
+            }
+            host.runOnUiThread {
+                setFlyoverLoader(false)
+                if (result.ok) {
+                    val mb = String.format(Locale.US, "%.1f MB", result.totalBytes / (1024.0 * 1024.0))
+                    host.toast("Saved route & alternates offline ($mb · ${result.downloaded + result.skipped} tiles)")
+                } else {
+                    host.toast(result.error ?: "Route offline download failed")
+                }
+            }
+        }.start()
     }
 
     private fun pushLiveFlyovers() {
@@ -8477,6 +8585,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 }
             }
             cards += rowCard
+        }
+        cards += ui.button("Download Route + Alts Offline", Ui.Btn.SECONDARY, 46) {
+            dlg?.dismiss()
+            routeOptionsDialog = null
+            downloadOfflineRoutesAndAlts()
         }
         dlg = ui.sheet(*cards.toTypedArray())
         return dlg!!
