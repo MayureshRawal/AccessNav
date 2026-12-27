@@ -66,7 +66,6 @@ class OfflineMapsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Palette.init(this)
         ui = Ui(this)
 
         anchorLat = intent.getDoubleExtra(EXTRA_LAT, 19.2403)

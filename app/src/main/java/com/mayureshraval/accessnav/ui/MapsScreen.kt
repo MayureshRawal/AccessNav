@@ -1988,7 +1988,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     updateControlPills()
                     val anchor = currentPos ?: destPos ?: GeoPoint(mapLibreLat, mapLibreLng)
                     host.startActivity(
-                        Intent(host, OfflineMapsActivity::class.java)
+                        android.content.Intent(host, OfflineMapsActivity::class.java)
                             .putExtra(OfflineMapsActivity.EXTRA_LAT, anchor.latitude)
                             .putExtra(OfflineMapsActivity.EXTRA_LNG, anchor.longitude)
                             .putExtra(OfflineMapsActivity.EXTRA_LABEL, destLabel ?: "Current area"),
