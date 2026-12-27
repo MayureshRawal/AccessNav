@@ -358,7 +358,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var mapLibreZoom = 16.5
     private var mapLibreBearing = 0.0
     private var mapLibrePitch = 58.0
-    private var mapLibreTheme = "light"
+    private var mapLibreTheme = "grey"
     private var flyoverZoomAvailable: Boolean? = null
     private val flyover3dVisible get() = flyover3dOn && flyoverZoomAvailable != false
     private var flyover3dLoading = false
@@ -679,6 +679,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val layerTrafficPill: TextView
     private val layerVehiclesPill: TextView
     private val layerTiltPill: TextView
+    private val layerMapLibreSection: LinearLayout
+    private val layerMlLightPill: TextView
+    private val layerMlDarkPill: TextView
+    private val layerMlSatPill: TextView
     private val musicCircleBtn: FrameLayout
     private val locateMeBtn: LocateMeButtonView
     private val navSpeedNum: TextView
@@ -1908,6 +1912,19 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             updateControlPills()
         }
         layerTiltPill = compactPill("3D Tilt") { toggle3d() }
+        layerMlLightPill = compactPill("Light") { setMapLibreStyleFromLayer("light") }
+        layerMlDarkPill = compactPill("Dark") { setMapLibreStyleFromLayer("grey") }
+        layerMlSatPill = compactPill("Satellite") { setMapLibreStyleFromLayer("satellite") }
+        layerMapLibreSection = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            addView(View(ui.ctx).apply { setBackgroundColor(Palette.BORDER) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(1)).apply {
+                topMargin = ui.dp(8)
+                bottomMargin = ui.dp(6)
+            })
+            addView(ui.caption("MapLibre 3D Style", 11f, Palette.MUTED).apply { setPadding(ui.dp(4), 0, 0, ui.dp(6)) })
+            addView(ui.hstack(6, layerMlLightPill, layerMlDarkPill, layerMlSatPill, weighted = true))
+        }
         layerPopupCard = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.VERTICAL
             background = ui.floatingPanel(withAlpha(Palette.SHEET, 0xFA), 18, Palette.BORDER)
@@ -1916,6 +1933,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             visibility = View.GONE
             addView(ui.caption("Map Type", 11f, Palette.MUTED).apply { setPadding(ui.dp(4), 0, 0, ui.dp(6)) })
             addView(layerList)
+            addView(layerMapLibreSection)
             addView(View(ui.ctx).apply { setBackgroundColor(Palette.BORDER) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(1)).apply {
                 topMargin = ui.dp(8)
                 bottomMargin = ui.dp(8)
@@ -5415,6 +5433,32 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         host.toast("Voice: ${VoiceGuidance.modeLabel(clamped)}")
     }
 
+    private fun setMapLibreStyleFromLayer(style: String) {
+        when (style) {
+            "satellite" -> {
+                satelliteOn = true
+                jsEval("setSatellite(true);")
+                mapLibreWebView?.evaluateJavascript("if (window.setMapTheme) window.setMapTheme('satellite');", null)
+                host.toast("MapLibre: Satellite mode")
+            }
+            "light" -> {
+                satelliteOn = false
+                mapLibreTheme = "light"
+                jsEval("setSatellite(false);")
+                mapLibreWebView?.evaluateJavascript("if (window.setMapTheme) window.setMapTheme('light');", null)
+                host.toast("MapLibre: Light mode")
+            }
+            else -> {
+                satelliteOn = false
+                mapLibreTheme = "grey"
+                jsEval("setSatellite(false);")
+                mapLibreWebView?.evaluateJavascript("if (window.setMapTheme) window.setMapTheme('grey');", null)
+                host.toast("MapLibre: Dark mode")
+            }
+        }
+        updateControlPills()
+    }
+
     private fun toggleSatellite() {
         satelliteOn = !satelliteOn
         jsEval("setSatellite($satelliteOn);")
@@ -5761,6 +5805,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         voiceCircleBtn.text = voiceModeShortIcon(currentVoiceMode)
 
+        layerMapLibreSection.visibility = if (mapLibreOn) View.VISIBLE else View.GONE
+        styleCompact(layerMlLightPill, !satelliteOn && mapLibreTheme == "light")
+        styleCompact(layerMlDarkPill, !satelliteOn && mapLibreTheme != "light")
+        styleCompact(layerMlSatPill, satelliteOn)
         styleCompact(layerTrafficPill, trafficOn)
         styleCompact(layerVehiclesPill, prefs.showMapVehicles)
         layerVehiclesPill.text = if (prefs.showMapVehicles) "Map Vehicles On" else "Map Vehicles Off"

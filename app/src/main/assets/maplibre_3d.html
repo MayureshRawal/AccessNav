@@ -91,12 +91,12 @@
 </head>
 <body>
 <div id="map"></div>
-<div id="themeBar">
+<div id="themeBar" style="display:none !important;">
   <button class="tbtn" data-theme="light">Light</button>
   <button class="tbtn active" data-theme="grey">Grey</button>
   <button class="tbtn" data-theme="satellite">Sat</button>
 </div>
-<div id="badge">MapLibre 3D · OSM Matched</div>
+<div id="badge" style="display:none !important;">MapLibre 3D · OSM Matched</div>
 <div id="error"></div>
 <script>
 (function () {
@@ -122,7 +122,7 @@
     theme: 'grey', satellite: false, traffic: false,
   };
 
-  let currentTheme = init.satellite ? 'satellite' : (init.theme || 'light');
+  let currentTheme = init.satellite ? 'satellite' : (init.theme || 'grey');
   let trafficOn = !!init.traffic;
   let styleReady = false;
   let cachedPackGeo = null;
