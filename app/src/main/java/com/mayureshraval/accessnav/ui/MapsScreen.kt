@@ -3061,12 +3061,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             val tiltDeg = if (!is3dTilt) 0 else 56
             val northFlag = if (timelineNorthUp) "true" else "false"
             val durMs = if (animate) 95 else 0
-            jsEval("stepPracticeScooter(${point.point.latitude}, ${point.point.longitude}, ${point.bearing}, $recenter, $tiltDeg, $northFlag, $durMs, ${point.segment}, ${point.point.latitude}, ${point.point.longitude});")
             if (mapLibreOn && mapLibreReady) {
                 mapLibreWebView?.evaluateJavascript(
                     "if (window.setRider) window.setRider(${point.point.latitude}, ${point.point.longitude}, ${point.bearing}, $recenter, $tiltDeg, $northFlag, $durMs);",
                     null,
                 )
+            } else {
+                jsEval("stepPracticeScooter(${point.point.latitude}, ${point.point.longitude}, ${point.bearing}, $recenter, $tiltDeg, $northFlag, $durMs, ${point.segment}, ${point.point.latitude}, ${point.point.longitude});")
             }
             return
         }
@@ -3081,14 +3082,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val navFlag = if (isNav) "true" else "false"
         val northFlag = if (northUpLocked) "true" else "false"
         val offsetFraction = if (isNav && followScooter) riderCameraOffset() else 0f
-        jsEval("updateScooter(${pos.latitude}, ${pos.longitude}, $currentBearing, $lock, $tiltDeg, $navFlag, $northFlag, $offsetFraction);")
         if (mapLibreOn && mapLibreReady) {
             mapLibreWebView?.evaluateJavascript(
-                "if (window.setRider) window.setRider(${pos.latitude}, ${pos.longitude}, $currentBearing, $lock, $tiltDeg, $northFlag, ${if (animate) 280 else 0});",
+                "if (window.setRider) window.setRider(${pos.latitude}, ${pos.longitude}, $currentBearing, $lock, $tiltDeg, $northFlag, ${if (animate) 240 else 0});",
                 null,
             )
+        } else {
+            jsEval("updateScooter(${pos.latitude}, ${pos.longitude}, $currentBearing, $lock, $tiltDeg, $navFlag, $northFlag, $offsetFraction);")
+            pushRouteProgressToJs(force = false)
         }
-        pushRouteProgressToJs(force = false)
     }
 
     private fun startPractice() {
@@ -3726,7 +3728,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val heading = if (timelineNorthUp) 0f else timelineLastHeading
         val tilt = if (!is3dTilt) 0 else 56
         compassBtn.setHeading(heading, timelineNorthUp)
-        jsEval("focusMyLocation(${pos.latitude}, ${pos.longitude}, $heading, $tilt, 18.2, ${if (timelineNorthUp) "true" else "false"});")
+        if (mapLibreOn && mapLibreReady) {
+            mapLibreWebView?.evaluateJavascript(
+                "if (window.setRider) window.setRider(${pos.latitude}, ${pos.longitude}, $heading, false, $tilt, $timelineNorthUp, 0); if (window.setCamera) window.setCamera(${pos.latitude}, ${pos.longitude}, 18.2, $tilt, $heading);",
+                null,
+            )
+        } else {
+            jsEval("focusMyLocation(${pos.latitude}, ${pos.longitude}, $heading, $tilt, 18.2, ${if (timelineNorthUp) "true" else "false"});")
+        }
     }
 
     private fun checkReplayAnomalies(segIdx: Int) {
@@ -4120,6 +4129,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         } else {
             wv.evaluateJavascript("if (window.setDest) window.setDest(NaN, NaN);", null)
         }
+        drawHelpPins(fit = false)
     }
 
     @android.annotation.SuppressLint("SetJavaScriptEnabled")
@@ -4188,6 +4198,19 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                         if (practiceRide == null && idx in routeOptions.indices && idx != selectedRouteIndex) {
                             previewRouteOption(idx)
                         }
+                    }
+                }
+
+                @JavascriptInterface
+                fun onHelpPinClick(index: Int) {
+                    host.runOnUiThread {
+                        val item = helpPins.getOrNull(index) ?: return@runOnUiThread
+                        AlertDialog.Builder(host, host.dialogTheme)
+                            .setTitle(item.title)
+                            .setMessage(item.subtitle)
+                            .setNegativeButton("Close", null)
+                            .setPositiveButton("Directions") { _, _ -> routeToHelp(item) }
+                            .show()
                     }
                 }
 
@@ -6433,6 +6456,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val icon = JSONObject.quote(category?.pinPath.orEmpty())
         val color = JSONObject.quote(category?.pinColor.orEmpty())
         jsEval("setHelpPins($pins, $icon, $color, $fit);")
+        if (mapLibreOn && mapLibreReady) {
+            mapLibreWebView?.evaluateJavascript("if (window.setHelpPins) window.setHelpPins($pins, $icon, $color, $fit);", null)
+        }
     }
 
     private fun showNearbyHelp(initial: HelpPlace? = null) {

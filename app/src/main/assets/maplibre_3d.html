@@ -974,6 +974,9 @@
     riderInner.style.transform = 'rotate(' + rel.toFixed(1) + 'deg)';
   }
 
+  let silentCameraMove = false;
+  let lastCameraReportAt = 0;
+
   function stepRiderAnim(now) {
     const t = riderAnimDur > 0 ? Math.min(1, (now - riderAnimStart) / riderAnimDur) : 1;
     riderCurLat = riderStartLat + (riderTargetLat - riderStartLat) * t;
@@ -984,6 +987,7 @@
     if (riderMarker) riderMarker.setLngLat([riderCurLng, riderCurLat]);
     if (riderFollow) {
       programmaticMove = true;
+      silentCameraMove = true;
       const targetBearing = riderNorthUp ? 0 : riderCurBearing;
       map.jumpTo({
         center: [riderCurLng, riderCurLat],
@@ -991,6 +995,7 @@
         pitch: Number.isFinite(riderPitch) ? Math.max(0, Math.min(65, riderPitch)) : map.getPitch(),
       });
       lastMapBearing = map.getBearing();
+      silentCameraMove = false;
       programmaticMove = false;
     }
     updateRiderRotation();
@@ -1093,8 +1098,51 @@
     riderTargetBearing = nextBearing;
     riderAnimStart = now;
     // Match tick cadence smoothly so consecutive frames connect without pause or overshoot
-    riderAnimDur = Math.max(85, Math.min(340, dt > 20 ? dt * 1.08 : (durationMs || 120)));
+    riderAnimDur = Math.max(80, Math.min(260, dt > 20 ? dt : (durationMs || 120)));
     if (!riderRafId) riderRafId = requestAnimationFrame(stepRiderAnim);
+  };
+
+  let helpPinMarkers = [];
+  let cachedHelpPins = null;
+
+  function clearHelpPinMarkers() {
+    for (const m of helpPinMarkers) m.remove();
+    helpPinMarkers = [];
+  }
+
+  window.setHelpPins = function (places, iconPath, color, fit) {
+    cachedHelpPins = { places: Array.isArray(places) ? places : [], iconPath: iconPath || '', color: color || '#ef4444', fit: !!fit };
+    clearHelpPinMarkers();
+    const list = cachedHelpPins.places;
+    if (!list.length) return;
+    const pinColor = cachedHelpPins.color || '#ef4444';
+    const pathD = cachedHelpPins.iconPath || '';
+    const bounds = cachedHelpPins.fit ? new maplibregl.LngLatBounds() : null;
+    for (const item of list) {
+      if (!item || !Number.isFinite(item.lat) || !Number.isFinite(item.lng)) continue;
+      const el = document.createElement('div');
+      el.style.cssText = 'width:32px;height:32px;border-radius:50%;background:' + pinColor + ';border:2.5px solid #ffffff;box-shadow:0 2px 8px rgba(0,0,0,0.38);display:flex;align-items:center;justify-content:center;cursor:pointer;';
+      if (pathD) {
+        el.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16"><path fill="#ffffff" d="' + pathD + '"/></svg>';
+      } else {
+        el.innerHTML = '<span style="color:#fff;font-size:15px;font-weight:800;line-height:1;">!</span>';
+      }
+      el.title = item.name || 'Emergency service';
+      const idx = item.i;
+      el.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        if (window.MapLibreBridge && window.MapLibreBridge.onHelpPinClick && typeof idx === 'number') {
+          window.MapLibreBridge.onHelpPinClick(idx);
+        }
+      });
+      helpPinMarkers.push(new maplibregl.Marker({ element: el }).setLngLat([item.lng, item.lat]).addTo(map));
+      if (bounds) bounds.extend([item.lng, item.lat]);
+    }
+    if (bounds && !bounds.isEmpty()) {
+      programmaticMove = true;
+      map.fitBounds(bounds, { padding: { top: 140, bottom: 200, left: 56, right: 64 }, maxZoom: 16.5, duration: 450 });
+      setTimeout(() => { programmaticMove = false; }, 500);
+    }
   };
 
   window.setDest = function (lat, lng) {
@@ -1120,6 +1168,9 @@
     }
     if (cachedRoutePayload) {
       window.setRoutePayload(cachedRoutePayload);
+    }
+    if (cachedHelpPins && cachedHelpPins.places.length) {
+      window.setHelpPins(cachedHelpPins.places, cachedHelpPins.iconPath, cachedHelpPins.color, false);
     }
   });
 
@@ -1147,6 +1198,10 @@
   map.on('moveend', function () {
     lastMapBearing = map.getBearing();
     updateRiderRotation();
+    if (silentCameraMove) return;
+    const now = performance.now();
+    if (now - lastCameraReportAt < 180) return;
+    lastCameraReportAt = now;
     if (window.MapLibreBridge && window.MapLibreBridge.onCamera) {
       const c = map.getCenter();
       window.MapLibreBridge.onCamera(c.lat, c.lng, map.getZoom(), map.getBearing(), map.getPitch());
