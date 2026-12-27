@@ -22,7 +22,7 @@ object OfflineRouteCache {
                 caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             )
     } catch (_: Exception) {
-        true
+        false
     }
 
     fun saveRoute(ctx: Context, snapshot: CachedRouteSnapshot) {

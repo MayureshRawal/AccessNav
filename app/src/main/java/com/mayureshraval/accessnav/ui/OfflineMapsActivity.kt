@@ -75,6 +75,7 @@ class OfflineMapsActivity : Activity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Palette.BG)
+            fitsSystemWindows = true
         }
 
         // Top header
