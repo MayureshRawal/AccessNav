@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>AccessNav MapLibre 3D</title>
+<link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<style>
+  html, body, #map {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: #0b1018;
+    overflow: hidden;
+    touch-action: none;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  #badge {
+    position: fixed;
+    top: 10px;
+    left: 10px;
+    z-index: 10;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.82);
+    border: 1px solid rgba(103, 232, 249, 0.45);
+    color: #cffafe;
+    font-size: 11px;
+    font-weight: 600;
+    pointer-events: none;
+    display: none;
+  }
+  #error {
+    position: fixed;
+    inset: 0;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    background: #0b1018;
+    color: #e2e8f0;
+    text-align: center;
+    padding: 24px;
+    font-size: 14px;
+    z-index: 20;
+  }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="badge">MapLibre 3D · OSM Matched</div>
+<div id="error"></div>
+<script>
+(function () {
+  const errorEl = document.getElementById('error');
+  const badgeEl = document.getElementById('badge');
+  function showError(msg) {
+    errorEl.style.display = 'flex';
+    errorEl.textContent = msg;
+    if (window.MapLibreBridge && window.MapLibreBridge.onError) {
+      window.MapLibreBridge.onError(String(msg));
+    }
+  }
+  if (typeof maplibregl === 'undefined') {
+    showError('MapLibre GL JS failed to load. Check internet connection and try again.');
+    return;
+  }
+
+  const init = window.__INIT__ || { lat: 19.2403, lng: 72.9756, zoom: 16.5, pitch: 58, bearing: 0 };
+  const map = new maplibregl.Map({
+    container: 'map',
+    style: 'https://tiles.openfreemap.org/styles/dark',
+    center: [init.lng, init.lat],
+    zoom: Math.max(12, Math.min(20, init.zoom || 16.5)),
+    pitch: Math.max(0, Math.min(65, init.pitch ?? 58)),
+    bearing: init.bearing || 0,
+    maxPitch: 70,
+    antialias: true,
+    attributionControl: false,
+  });
+
+  let packLoaded = false;
+  let routeData = null;
+  let riderMarker = null;
+  let destMarker = null;
+  let styleReady = false;
+
+  function distM(a, b) {
+    const r = Math.PI / 180;
+    const dLat = (b[1] - a[1]) * 111320;
+    const dLng = (b[0] - a[0]) * 111320 * Math.cos(((a[1] + b[1]) * 0.5) * r);
+    return Math.hypot(dLat, dLng);
+  }
+
+  function offsetRibbon(coords, halfW) {
+    const n = coords.length;
+    if (n < 2) return null;
+    const left = [];
+    const right = [];
+    for (let i = 0; i < n; i++) {
+      const p = coords[i];
+      const prev = coords[Math.max(0, i - 1)];
+      const next = coords[Math.min(n - 1, i + 1)];
+      const latScale = 111320;
+      const lonScale = 111320 * Math.max(0.01, Math.cos(p[1] * Math.PI / 180));
+      const tx = (next[0] - prev[0]) * lonScale;
+      const ty = (next[1] - prev[1]) * latScale;
+      const len = Math.hypot(tx, ty) || 1;
+      const nx = -ty / len;
+      const ny = tx / len;
+      left.push([p[0] + (nx * halfW) / lonScale, p[1] + (ny * halfW) / latScale]);
+      right.push([p[0] - (nx * halfW) / lonScale, p[1] - (ny * halfW) / latScale]);
+    }
+    return left.concat(right.reverse(), [left[0]]);
+  }
+
+  function squareAt(lng, lat, halfW) {
+    const latScale = 111320;
+    const lonScale = 111320 * Math.max(0.01, Math.cos(lat * Math.PI / 180));
+    const dx = halfW / lonScale;
+    const dy = halfW / latScale;
+    return [
+      [lng - dx, lat - dy],
+      [lng + dx, lat - dy],
+      [lng + dx, lat + dy],
+      [lng - dx, lat + dy],
+      [lng - dx, lat - dy],
+    ];
+  }
+
+  function buildGeoJson(pack) {
+    const deckFeatures = [];
+    const pierFeatures = [];
+    const labelFeatures = [];
+    const lineFeatures = [];
+    const decks = Array.isArray(pack && pack.decks) ? pack.decks : [];
+
+    for (let i = 0; i < decks.length; i++) {
+      const d = decks[i];
+      if (!d || !Array.isArray(d.p) || d.p.length < 4) continue;
+      const layer = Math.max(0, d.l || 1);
+      if (layer <= 0) continue;
+      const coords = [];
+      for (let j = 0; j < d.p.length; j += 2) {
+        coords.push([d.p[j + 1], d.p[j]]);
+      }
+      if (coords.length < 2) continue;
+      const lanes = d.ln || (d.o ? 2 : 4);
+      const halfW = lanes * 1.55 + 0.55;
+      const baseH = layer * 6.0;
+      const topH = baseH + 1.25;
+      const poly = offsetRibbon(coords, halfW);
+      if (poly) {
+        deckFeatures.push({
+          type: 'Feature',
+          properties: { base: baseH, height: topH, layer, name: d.n || '' },
+          geometry: { type: 'Polygon', coordinates: [poly] },
+        });
+      }
+      lineFeatures.push({
+        type: 'Feature',
+        properties: { oneWay: !!d.o, layer },
+        geometry: { type: 'LineString', coordinates: coords },
+      });
+
+      // Open-air concrete piers spaced every ~44m, skipping crossing roads
+      const crossings = Array.isArray(d.x) ? d.x : [];
+      let cum = 0;
+      let nextPier = 44;
+      for (let k = 1; k < coords.length; k++) {
+        const segLen = distM(coords[k - 1], coords[k]);
+        while (cum + segLen >= nextPier) {
+          const t = segLen > 0 ? (nextPier - cum) / segLen : 0;
+          const pLng = coords[k - 1][0] + (coords[k][0] - coords[k - 1][0]) * t;
+          const pLat = coords[k - 1][1] + (coords[k][1] - coords[k - 1][1]) * t;
+          const blocked = crossings.some(x => Math.abs((x[0] || 0) - nextPier) < 14);
+          if (!blocked && nextPier > 28) {
+            pierFeatures.push({
+              type: 'Feature',
+              properties: { base: 0, height: baseH },
+              geometry: { type: 'Polygon', coordinates: [squareAt(pLng, pLat, d.o ? 1.1 : 1.45)] },
+            });
+          }
+          nextPier += 44;
+        }
+        cum += segLen;
+      }
+
+      if (d.n && coords.length >= 2) {
+        const mid = coords[Math.floor(coords.length / 2)];
+        labelFeatures.push({
+          type: 'Feature',
+          properties: { name: d.n },
+          geometry: { type: 'Point', coordinates: mid },
+        });
+      }
+    }
+    return {
+      decks: { type: 'FeatureCollection', features: deckFeatures },
+      piers: { type: 'FeatureCollection', features: pierFeatures },
+      lines: { type: 'FeatureCollection', features: lineFeatures },
+      labels: { type: 'FeatureCollection', features: labelFeatures },
+    };
+  }
+
+  function installLayers() {
+    if (!styleReady) return;
+    if (!map.getSource('flyover-piers')) {
+      map.addSource('flyover-piers', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      map.addLayer({
+        id: 'flyover-piers-3d',
+        type: 'fill-extrusion',
+        source: 'flyover-piers',
+        minzoom: 14.2,
+        paint: {
+          'fill-extrusion-color': '#64748b',
+          'fill-extrusion-base': ['get', 'base'],
+          'fill-extrusion-height': ['get', 'height'],
+          'fill-extrusion-opacity': 0.92,
+        },
+      });
+    }
+    if (!map.getSource('flyover-decks')) {
+      map.addSource('flyover-decks', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      map.addLayer({
+        id: 'flyover-decks-3d',
+        type: 'fill-extrusion',
+        source: 'flyover-decks',
+        minzoom: 13.5,
+        paint: {
+          'fill-extrusion-color': '#334155',
+          'fill-extrusion-base': ['get', 'base'],
+          'fill-extrusion-height': ['get', 'height'],
+          'fill-extrusion-opacity': 0.9,
+        },
+      });
+    }
+    if (!map.getSource('flyover-lines')) {
+      map.addSource('flyover-lines', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      map.addLayer({
+        id: 'flyover-centerline',
+        type: 'line',
+        source: 'flyover-lines',
+        minzoom: 15.2,
+        paint: {
+          'line-color': '#cbd5e1',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 15, 0.8, 19, 1.8],
+          'line-dasharray': [2, 2],
+          'line-opacity': 0.55,
+        },
+      });
+    }
+    if (!map.getSource('flyover-labels')) {
+      map.addSource('flyover-labels', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      map.addLayer({
+        id: 'flyover-labels-layer',
+        type: 'symbol',
+        source: 'flyover-labels',
+        minzoom: 14.8,
+        layout: {
+          'text-field': ['get', 'name'],
+          'text-size': 11,
+          'text-allow-overlap': false,
+        },
+        paint: {
+          'text-color': '#e2e8f0',
+          'text-halo-color': '#0f172a',
+          'text-halo-width': 1.4,
+        },
+      });
+    }
+    if (!map.getSource('active-route')) {
+      map.addSource('active-route', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      map.addLayer({
+        id: 'active-route-casing',
+        type: 'line',
+        source: 'active-route',
+        paint: {
+          'line-color': '#0d47a1',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 13, 6, 18, 11],
+          'line-opacity': 0.9,
+        },
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+      });
+      map.addLayer({
+        id: 'active-route-line',
+        type: 'line',
+        source: 'active-route',
+        paint: {
+          'line-color': '#1a73e8',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 13, 3.8, 18, 7.2],
+          'line-opacity': 0.96,
+        },
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+      });
+    }
+    // Add subtle 3D buildings if OpenFreeMap vector source exists.
+    if (map.getSource('openmaptiles') && !map.getLayer('accessnav-buildings-3d')) {
+      map.addLayer({
+        id: 'accessnav-buildings-3d',
+        type: 'fill-extrusion',
+        source: 'openmaptiles',
+        'source-layer': 'building',
+        minzoom: 14.5,
+        paint: {
+          'fill-extrusion-color': '#1e293b',
+          'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 12],
+          'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
+          'fill-extrusion-opacity': 0.55,
+        },
+      }, 'flyover-piers-3d');
+    }
+    if (routeData) window.setRoute(routeData);
+  }
+
+  window.loadFlyoverPack = function () {
+    if (!styleReady) return;
+    badgeEl.style.display = 'block';
+    badgeEl.textContent = 'Loading 3D OSM flyovers…';
+    fetch('https://localhost/__accessnav__/flyovers.json', { cache: 'no-store' })
+      .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(pack => {
+        const gj = buildGeoJson(pack);
+        map.getSource('flyover-piers')?.setData(gj.piers);
+        map.getSource('flyover-decks')?.setData(gj.decks);
+        map.getSource('flyover-lines')?.setData(gj.lines);
+        map.getSource('flyover-labels')?.setData(gj.labels);
+        packLoaded = true;
+        badgeEl.textContent = 'MapLibre 3D · ' + gj.decks.features.length + ' OSM flyovers';
+        if (window.MapLibreBridge && window.MapLibreBridge.onPackLoaded) {
+          window.MapLibreBridge.onPackLoaded(gj.decks.features.length);
+        }
+      })
+      .catch(err => {
+        badgeEl.textContent = 'MapLibre 3D · Download pack to show flyovers';
+        if (window.MapLibreBridge && window.MapLibreBridge.onLog) {
+          window.MapLibreBridge.onLog('MapLibre pack load failed: ' + err);
+        }
+      });
+  };
+
+  window.setCamera = function (lat, lng, zoom, pitch, bearing) {
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+    map.jumpTo({
+      center: [lng, lat],
+      zoom: Number.isFinite(zoom) ? Math.max(12, Math.min(20, zoom)) : map.getZoom(),
+      pitch: Number.isFinite(pitch) ? Math.max(0, Math.min(65, pitch)) : map.getPitch(),
+      bearing: Number.isFinite(bearing) ? bearing : map.getBearing(),
+    });
+  };
+
+  window.getCamera = function () {
+    const c = map.getCenter();
+    return JSON.stringify({ lat: c.lat, lng: c.lng, zoom: map.getZoom(), pitch: map.getPitch(), bearing: map.getBearing() });
+  };
+
+  window.setRoute = function (pts) {
+    routeData = Array.isArray(pts) ? pts : null;
+    if (!styleReady || !map.getSource('active-route')) return;
+    if (!routeData || routeData.length < 2) {
+      map.getSource('active-route').setData({ type: 'FeatureCollection', features: [] });
+      return;
+    }
+    map.getSource('active-route').setData({
+      type: 'FeatureCollection',
+      features: [{
+        type: 'Feature',
+        properties: {},
+        geometry: {
+          type: 'LineString',
+          coordinates: routeData.map(p => [p.lng, p.lat]),
+        },
+      }],
+    });
+  };
+
+  window.setRider = function (lat, lng) {
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+    if (!riderMarker) {
+      const el = document.createElement('div');
+      el.style.cssText = 'width:16px;height:16px;border-radius:50%;background:#38bdf8;border:3px solid #fff;box-shadow:0 0 10px rgba(56,189,248,0.85);';
+      riderMarker = new maplibregl.Marker({ element: el }).setLngLat([lng, lat]).addTo(map);
+    } else {
+      riderMarker.setLngLat([lng, lat]);
+    }
+  };
+
+  window.setDest = function (lat, lng) {
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      if (destMarker) { destMarker.remove(); destMarker = null; }
+      return;
+    }
+    if (!destMarker) {
+      destMarker = new maplibregl.Marker({ color: '#ef4444' }).setLngLat([lng, lat]).addTo(map);
+    } else {
+      destMarker.setLngLat([lng, lat]);
+    }
+  };
+
+  map.on('load', function () {
+    styleReady = true;
+    installLayers();
+    badgeEl.style.display = 'block';
+    if (!packLoaded) window.loadFlyoverPack();
+    if (window.MapLibreBridge && window.MapLibreBridge.onReady) {
+      window.MapLibreBridge.onReady();
+    }
+  });
+
+  map.on('moveend', function () {
+    if (window.MapLibreBridge && window.MapLibreBridge.onCamera) {
+      const c = map.getCenter();
+      window.MapLibreBridge.onCamera(c.lat, c.lng, map.getZoom(), map.getBearing(), map.getPitch());
+    }
+  });
+
+  map.on('error', function (e) {
+    if (window.MapLibreBridge && window.MapLibreBridge.onLog && e && e.error) {
+      window.MapLibreBridge.onLog('MapLibre: ' + (e.error.message || e.error));
+    }
+  });
+})();
+</script>
+</body>
+</html>

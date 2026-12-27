@@ -350,6 +350,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var sheetExpanded = false
     private var satelliteOn = false
     private var flyover3dOn = false
+    private var mapLibreOn = false
+    private var mapLibreReady = false
+    private var mapLibreWebView: WebView? = null
+    private var mapLibreLat = 19.2403
+    private var mapLibreLng = 72.9756
+    private var mapLibreZoom = 16.5
+    private var mapLibreBearing = 0.0
+    private var mapLibrePitch = 58.0
     private var flyoverZoomAvailable: Boolean? = null
     private val flyover3dVisible get() = flyover3dOn && flyoverZoomAvailable != false
     private var flyover3dLoading = false
@@ -2481,6 +2489,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         webView?.destroy()
         webView = null
         mapReady = false
+        mapLibreWebView?.destroy()
+        mapLibreWebView = null
+        mapLibreReady = false
+        mapLibreOn = false
     }
 
     fun clearRouteIfOpen(): Boolean {
@@ -3986,14 +3998,17 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     setFlyoverLoader(false)
                     AppLog.d("Flyover3D", "pack ready! streaming ${result.count} flyovers to WebView")
                     jsEval("if (window.loadFlyoverPack) window.loadFlyoverPack();")
-                    if (flyover3dOn) {
+                    if (mapLibreReady) {
+                        mapLibreWebView?.evaluateJavascript("if (window.loadFlyoverPack) window.loadFlyoverPack();", null)
+                    }
+                    if (flyover3dOn || mapLibreOn) {
                         val verb = if (isUpdate) "updated" else "saved"
                         host.toast("3D flyover pack $verb: ${result.count} flyovers (Mumbai & Thane)")
                     }
                 } else {
                     setFlyoverLoader(false)
                     AppLog.d("Flyover3D", "pack download FAILED: ${result.error}")
-                    if (flyover3dOn && !isUpdate) host.toast("Offline flyover download failed. Live search is still enabled.")
+                    if ((flyover3dOn || mapLibreOn) && !isUpdate) host.toast("Offline flyover download failed. Live search is still enabled.")
                 }
             }
         }.start()
@@ -4006,6 +4021,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             if (!bundledPackPushedToJs && mapReady) {
                 bundledPackPushedToJs = true
                 jsEval("if (window.loadFlyoverPack) window.loadFlyoverPack();")
+            }
+            if (mapLibreReady) {
+                mapLibreWebView?.evaluateJavascript("if (window.loadFlyoverPack) window.loadFlyoverPack();", null)
             }
             if (!bundledPackLoading && !packUpdateChecking) {
                 packUpdateChecking = true
@@ -4024,23 +4042,201 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         startFlyoverPackDownload(isUpdate = false)
     }
 
-    private fun toggleFlyover3d() {
-        if (!mapReady) {
-            AppLog.d("Flyover3D", "toggle ignored: map not ready")
-            host.toast("Map is still loading")
+    private fun syncMapLibreOverlays() {
+        val wv = mapLibreWebView ?: return
+        if (!mapLibreReady) return
+        val pts = activeRoutePoints
+        if (pts.size >= 2) {
+            val arr = JSONArray()
+            for (p in pts) arr.put(JSONObject().put("lat", p.lat).put("lng", p.lng))
+            wv.evaluateJavascript("if (window.setRoute) window.setRoute($arr);", null)
+        } else {
+            wv.evaluateJavascript("if (window.setRoute) window.setRoute(null);", null)
+        }
+        currentPos?.let { p ->
+            wv.evaluateJavascript("if (window.setRider) window.setRider(${p.lat}, ${p.lng});", null)
+        }
+        val d = destPos
+        if (d != null) {
+            wv.evaluateJavascript("if (window.setDest) window.setDest(${d.lat}, ${d.lng});", null)
+        } else {
+            wv.evaluateJavascript("if (window.setDest) window.setDest(NaN, NaN);", null)
+        }
+    }
+
+    @android.annotation.SuppressLint("SetJavaScriptEnabled")
+    private fun ensureMapLibreWebView(initLat: Double, initLng: Double, initZoom: Double, initPitch: Double, initBearing: Double) {
+        val existing = mapLibreWebView
+        if (existing != null) {
+            existing.visibility = View.VISIBLE
+            existing.evaluateJavascript(
+                "if (window.setCamera) window.setCamera($initLat, $initLng, $initZoom, $initPitch, $initBearing);",
+                null,
+            )
+            syncMapLibreOverlays()
             return
         }
-        flyover3dOn = !flyover3dOn
+        val wv = WebView(host).apply {
+            setBackgroundColor(0xFF0B1018.toInt())
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = true
+            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            addJavascriptInterface(object {
+                @JavascriptInterface
+                fun onReady() {
+                    host.runOnUiThread {
+                        mapLibreReady = true
+                        syncMapLibreOverlays()
+                        if (FlyoverPackStore.localStatus(host).ready) {
+                            mapLibreWebView?.evaluateJavascript("if (window.loadFlyoverPack) window.loadFlyoverPack();", null)
+                        }
+                    }
+                }
+
+                @JavascriptInterface
+                fun onPackLoaded(count: Int) {
+                    AppLog.d("Flyover3D", "MapLibre 3D loaded $count OSM flyovers")
+                }
+
+                @JavascriptInterface
+                fun onCamera(lat: Double, lng: Double, zoom: Double, bearing: Double, pitch: Double) {
+                    mapLibreLat = lat
+                    mapLibreLng = lng
+                    mapLibreZoom = zoom
+                    mapLibreBearing = bearing
+                    mapLibrePitch = pitch
+                }
+
+                @JavascriptInterface
+                fun onError(msg: String) {
+                    AppLog.d("Flyover3D", "MapLibre error: $msg")
+                    host.runOnUiThread { host.toast(msg) }
+                }
+
+                @JavascriptInterface
+                fun onLog(msg: String) {
+                    AppLog.d("Flyover3D", msg)
+                }
+            }, "MapLibreBridge")
+            webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): android.webkit.WebResourceResponse? {
+                    val u = request?.url?.toString().orEmpty()
+                    if (FlyoverPackStore.isVirtualPackUrl(u)) {
+                        val file = FlyoverPackStore.packFile(host)
+                        return if (file.exists() && file.length() > 1024L) {
+                            android.webkit.WebResourceResponse(
+                                "application/json",
+                                "UTF-8",
+                                200,
+                                "OK",
+                                mapOf("Cache-Control" to "no-store"),
+                                java.io.FileInputStream(file),
+                            )
+                        } else {
+                            android.webkit.WebResourceResponse(
+                                "application/json",
+                                "UTF-8",
+                                404,
+                                "Not Found",
+                                mapOf("Cache-Control" to "no-store"),
+                                java.io.ByteArrayInputStream("{\"decks\":[]}".toByteArray(Charsets.UTF_8)),
+                            )
+                        }
+                    }
+                    return super.shouldInterceptRequest(view, request)
+                }
+
+                override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                    AppLog.d("Flyover3D", "MapLibre renderer exited; crashed=${detail?.didCrash()}")
+                    host.runOnUiThread {
+                        if (mapLibreWebView === view) {
+                            api3dContainer.removeView(view)
+                            runCatching { view?.destroy() }
+                            mapLibreWebView = null
+                            mapLibreReady = false
+                            if (mapLibreOn) {
+                                mapLibreOn = false
+                                updateControlPills()
+                                host.toast("MapLibre 3D renderer restarted. Tap 3D to reopen.")
+                            }
+                        }
+                    }
+                    return true
+                }
+            }
+        }
+        mapLibreWebView = wv
+        val html = runCatching {
+            host.assets.open("maplibre_3d.html").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        }.getOrElse {
+            AppLog.d("Flyover3D", "Missing maplibre_3d.html: ${it.message}")
+            host.toast("MapLibre 3D asset missing")
+            mapLibreWebView = null
+            return
+        }
+        val initScript = "<script>window.__INIT__={lat:$initLat,lng:$initLng,zoom:$initZoom,pitch:$initPitch,bearing:$initBearing};</script>"
+        val injected = html.replace("</head>", "$initScript</head>")
+        api3dContainer.addView(wv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        wv.loadDataWithBaseURL("https://localhost/", injected, "text/html", "UTF-8", null)
+    }
+
+    private fun activateMapLibre3d() {
+        val anchor = currentPos ?: destPos ?: GeoPoint(mapLibreLat, mapLibreLng)
+        flyover3dOn = false
+        jsEval("if (window.setFlyover3dEnabled) window.setFlyover3dEnabled(false);")
+        mapLibreOn = true
+        ensureMapLibreWebView(anchor.lat, anchor.lng, mapLibreZoom, mapLibrePitch, mapLibreBearing)
         updateControlPills()
-        if (!flyover3dOn) {
-            AppLog.d("Flyover3D", "toggle OFF (pack stays saved in app data & memory)")
-            setFlyoverLoader(false)
-            jsEval("if (window.setFlyover3dEnabled) window.setFlyover3dEnabled(false);")
+        loadBundledFlyoverPackAsync()
+    }
+
+    private fun activateGoogle3dOverlay() {
+        if (!mapReady) {
+            host.toast("Google map is still loading")
             return
         }
+        mapLibreOn = false
+        mapLibreWebView?.visibility = View.GONE
+        flyover3dOn = true
+        updateControlPills()
         jsEval("window.setFlyover3dEnabled(true); window.requestFlyoverViewport();")
         if (flyoverZoomAvailable == false) host.toast("Zoom in to show 3D flyovers.")
         loadBundledFlyoverPackAsync()
+    }
+
+    private fun turnOffAll3d() {
+        mapLibreOn = false
+        mapLibreWebView?.visibility = View.GONE
+        flyover3dOn = false
+        setFlyoverLoader(false)
+        jsEval("if (window.setFlyover3dEnabled) window.setFlyover3dEnabled(false);")
+        updateControlPills()
+    }
+
+    private fun toggleFlyover3d() {
+        val activeTag = when {
+            mapLibreOn -> "MapLibre 3D"
+            flyover3dOn -> "Google Maps + 3D Overlay"
+            else -> "Off"
+        }
+        val items = arrayOf(
+            "MapLibre 3D (Matched OSM · Exact Snap)",
+            "Google Maps + 3D Overlay",
+            "Turn 3D Off",
+        )
+        AlertDialog.Builder(host, host.dialogTheme)
+            .setTitle("3D Flyovers ($activeTag)")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> activateMapLibre3d()
+                    1 -> activateGoogle3dOverlay()
+                    2 -> turnOffAll3d()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun pushLiveFlyovers() {
@@ -5452,14 +5648,22 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             ui.floatingPanel(withAlpha(Palette.SHEET, 0xF2), 22, Palette.BORDER)
         }
         satelliteCircleBtn.setActive(satelliteOn || layerPopupOpen)
-        flyover3dBtn.background = if (flyover3dVisible) {
-            ui.rounded(0xEE065F46.toInt(), 20, 0xFF4ADE80.toInt())
-        } else {
-            ui.floatingPanel(withAlpha(Palette.SHEET, 0xF2), 20, Palette.BORDER)
+        flyover3dBtn.text = if (mapLibreOn) "ML" else "3D"
+        flyover3dBtn.background = when {
+            mapLibreOn -> ui.rounded(0xEE0E7490.toInt(), 20, 0xFF67E8F9.toInt())
+            flyover3dVisible -> ui.rounded(0xEE065F46.toInt(), 20, 0xFF4ADE80.toInt())
+            else -> ui.floatingPanel(withAlpha(Palette.SHEET, 0xF2), 20, Palette.BORDER)
         }
-        flyover3dBtn.setTextColor(if (flyover3dVisible) 0xFFDCFCE7.toInt() else Palette.TEXT)
+        flyover3dBtn.setTextColor(
+            when {
+                mapLibreOn -> 0xFFCFFAFE.toInt()
+                flyover3dVisible -> 0xFFDCFCE7.toInt()
+                else -> Palette.TEXT
+            }
+        )
         flyover3dBtn.contentDescription = when {
-            flyover3dVisible -> "3D flyovers on"
+            mapLibreOn -> "MapLibre 3D flyovers on"
+            flyover3dVisible -> "Google 3D flyovers on"
             flyover3dOn -> "3D flyovers paused. Zoom in to resume."
             else -> "3D flyovers off"
         }
