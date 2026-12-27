@@ -220,7 +220,28 @@ object RoadLevelOverlay {
         }
     }
 
-    private fun queryRoads(query: String, maxEndpoints: Int = 4, preferredEndpoint: String? = null): QueryOutcome {
+    internal fun fetchOfflineStreets(bounds: OfflineStreetMaps.Bounds): List<OfflineStreetMaps.Road> {
+        require(bounds.supported)
+        val bbox = String.format(Locale.US, "%.5f,%.5f,%.5f,%.5f", bounds.south, bounds.west, bounds.north, bounds.east)
+        val roads = "motorway|trunk|primary|secondary|tertiary|residential|unclassified|service|living_street"
+        val query = """[out:json][timeout:15][maxsize:67108864];way[highway~"^($roads)(_link)?$"]($bbox);out tags geom;"""
+        val response = queryRoads(query, maxEndpoints = 1, preferredEndpoint = "de",
+            readTimeoutMs = 22_000, maxChars = 8_000_000).elements ?: return emptyList()
+        return (0 until response.length()).mapNotNull { index ->
+            val way = response.optJSONObject(index) ?: return@mapNotNull null
+            val tags = way.optJSONObject("tags") ?: return@mapNotNull null
+            val points = parseRoad(way) ?: return@mapNotNull null
+            val priority = when (tags.optString("highway").removeSuffix("_link")) {
+                "motorway", "trunk", "primary" -> 2
+                "secondary", "tertiary" -> 1
+                else -> 0
+            }
+            OfflineStreetMaps.Road(points, priority, tags.optString("name"))
+        }
+    }
+
+    private fun queryRoads(query: String, maxEndpoints: Int = 4, preferredEndpoint: String? = null,
+        readTimeoutMs: Int = 9_500, maxChars: Int = 12_000_000): QueryOutcome {
         val body = ("data=" + URLEncoder.encode(query, "UTF-8")).toByteArray(Charsets.UTF_8)
         val errors = ArrayList<String>()
         val endpoints = listOf(
@@ -234,7 +255,7 @@ object RoadLevelOverlay {
             try {
                 conn.requestMethod = "POST"
                 conn.connectTimeout = 3_500
-                conn.readTimeout = 9_500
+                conn.readTimeout = readTimeoutMs
                 conn.doOutput = true
                 conn.setRequestProperty("User-Agent", "MayureshAccessNav/1.0 (route road levels)")
                 conn.setRequestProperty("Accept", "application/json")
@@ -245,7 +266,17 @@ object RoadLevelOverlay {
                     errors += "$host:http$code"
                     continue
                 }
-                val raw = conn.inputStream.bufferedReader().use { it.readText() }.trimStart()
+                val raw = conn.inputStream.bufferedReader().use { reader ->
+                    val result = StringBuilder()
+                    val chars = CharArray(8_192)
+                    while (true) {
+                        val n = reader.read(chars)
+                        if (n < 0) break
+                        check(result.length + n <= maxChars) { "Map data exceeds the download limit" }
+                        result.append(chars, 0, n)
+                    }
+                    result.toString()
+                }.trimStart()
                 if (!raw.startsWith("{")) {
                     errors += "$host:nonjson(${raw.take(24).replace(Regex("\\s+"), " ")})"
                     continue

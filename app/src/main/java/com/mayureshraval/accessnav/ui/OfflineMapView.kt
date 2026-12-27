@@ -14,12 +14,16 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import com.mayureshraval.accessnav.nav.OfflineMapTiles
+import com.mayureshraval.accessnav.nav.OfflineStreetMaps
 import java.util.concurrent.Executors
 import kotlin.math.*
 
 /** Local raster viewer. It uses the same downloaded files as the offline map manager. */
 internal class OfflineMapView(context: Context, private val onPan: () -> Unit) : View(context) {
     private data class XY(val x: Double, val y: Double)
+    private data class XYBounds(val west: Double, val top: Double, val east: Double, val bottom: Double)
+    private data class Street(val path: List<XY>, val limits: XYBounds, val priority: Int, val name: String)
+    private data class StreetArea(val limits: XYBounds, val streets: List<Street>)
     private data class FrameTile(val tile: OfflineMapTiles.CachedTile, val box: RectF)
 
     private val d = resources.displayMetrics.density
@@ -30,6 +34,7 @@ internal class OfflineMapView(context: Context, private val onPan: () -> Unit) :
     private val failed = mutableSetOf<OfflineMapTiles.CachedTile>()
     private var tiles = emptyList<OfflineMapTiles.CachedTile>()
     private var overview = emptyList<OfflineMapTiles.CachedTile>()
+    private var areas = emptyList<StreetArea>()
     private var route: List<XY> = emptyList()
     private var rider: XY? = null
     private var center = XY(0.5, 0.5)
@@ -68,15 +73,28 @@ internal class OfflineMapView(context: Context, private val onPan: () -> Unit) :
         showAerial = preferSatellite
         val revision = ++scan
         executor.execute {
-            val cached = OfflineMapTiles.cachedTiles(context.applicationContext)
+            val app = context.applicationContext
+            val cached = OfflineMapTiles.cachedTiles(app)
+            val streets = OfflineStreetMaps.load(app).map { area ->
+                val b = area.bounds
+                val nw = project(b.north, b.west)
+                val se = project(b.south, b.east)
+                val limits = XYBounds(nw.x, nw.y, se.x, se.y)
+                StreetArea(limits, area.roads.map { road ->
+                    val path = road.points.map { project(it.lat, it.lng) }
+                    Street(path, XYBounds(path.minOf { it.x }, path.minOf { it.y },
+                        path.maxOf { it.x }, path.maxOf { it.y }), road.priority, road.name)
+                }.sortedBy { it.priority })
+            }
             post {
                 if (revision != scan) return@post
-                val changed = tiles != cached
+                val changed = tiles != cached || areas.map { it.limits } != streets.map { it.limits }
                 if (changed) {
                     bitmaps.evictAll()
                     failed.clear()
                 }
                 tiles = cached
+                areas = streets
                 val keys = cached.map { it.coord }.toSet()
                 overview = cached.distinctBy { it.coord }.filter { tile ->
                     val t = tile.coord
@@ -97,11 +115,15 @@ internal class OfflineMapView(context: Context, private val onPan: () -> Unit) :
             return
         }
         fitPending = false
-        if (overview.isEmpty()) return
-        val left = overview.minOf { it.coord.x / 2.0.pow(it.coord.z) }
-        val top = overview.minOf { it.coord.y / 2.0.pow(it.coord.z) }
-        val right = overview.maxOf { (it.coord.x + 1) / 2.0.pow(it.coord.z) }
-        val bottom = overview.maxOf { (it.coord.y + 1) / 2.0.pow(it.coord.z) }
+        val bounds = areas.map { it.limits } + overview.map { tile ->
+            val span = 2.0.pow(tile.coord.z)
+            XYBounds(tile.coord.x / span, tile.coord.y / span, (tile.coord.x + 1) / span, (tile.coord.y + 1) / span)
+        }
+        if (bounds.isEmpty()) return
+        val left = bounds.minOf { it.west }
+        val top = bounds.minOf { it.top }
+        val right = bounds.maxOf { it.east }
+        val bottom = bounds.maxOf { it.bottom }
         val fitting = min((width - 40 * d).coerceAtLeast(1f) / (right - left),
             (height - 240 * d).coerceAtLeast(height * 0.40f) / (bottom - top))
         center = XY((left + right) / 2, (top + bottom) / 2)
@@ -174,7 +196,9 @@ internal class OfflineMapView(context: Context, private val onPan: () -> Unit) :
             else requestTile(tile)
         }
 
+        for (area in areas) drawStreets(canvas, area)
         val coverage = Path()
+        for (area in areas) coverage.addRect(screen(area.limits), Path.Direction.CW)
         for (tile in overview) frame(tile)?.let { coverage.addRect(it.box, Path.Direction.CW) }
         paint.style = Paint.Style.FILL
         paint.color = 0x2934D399
@@ -205,8 +229,57 @@ internal class OfflineMapView(context: Context, private val onPan: () -> Unit) :
         }
         paint.color = Color.WHITE
         paint.textSize = 12 * d
-        val label = if (tiles.isEmpty()) "No downloaded tiles" else "Downloaded coverage · © OpenStreetMap / Esri"
+        val label = when {
+            tiles.isEmpty() && areas.isEmpty() -> "No offline coverage. Download a street map."
+            tiles.isNotEmpty() -> "Downloaded coverage · © OpenStreetMap contributors / Esri"
+            else -> "Downloaded coverage · © OpenStreetMap contributors"
+        }
         canvas.drawText(label, 12 * d, height * 0.66f, paint)
+    }
+
+    private fun screen(limits: XYBounds) = RectF(screenX(limits.west), screenY(limits.top),
+        screenX(limits.east), screenY(limits.bottom))
+
+    private fun drawStreets(canvas: Canvas, area: StreetArea) {
+        val box = screen(area.limits)
+        if (box.left >= width || box.right <= 0 || box.top >= height || box.bottom <= 0) return
+        canvas.save()
+        canvas.clipRect(box)
+        val path = Path()
+        val labels = HashSet<String>()
+        val cells = HashSet<Pair<Int, Int>>()
+        for (road in area.streets) {
+            if (road.priority == 0 && zoom < 13) continue
+            if (road.priority == 1 && zoom < 11) continue
+            val roadBox = screen(road.limits)
+            if (roadBox.left > width || roadBox.right < 0 || roadBox.top > height || roadBox.bottom < 0) continue
+            path.rewind()
+            road.path.forEachIndexed { i, p ->
+                if (i == 0) path.moveTo(screenX(p.x), screenY(p.y)) else path.lineTo(screenX(p.x), screenY(p.y))
+            }
+            paint.style = Paint.Style.STROKE
+            paint.strokeCap = Paint.Cap.ROUND
+            paint.strokeJoin = Paint.Join.ROUND
+            paint.strokeWidth = d * (if (road.priority == 2) 3f else if (road.priority == 1) 2f else 1f)
+            paint.color = when (road.priority) {
+                2 -> 0xFFB3C4DA.toInt()
+                1 -> 0xFF91A8C4.toInt()
+                else -> 0xFF59728D.toInt()
+            }
+            canvas.drawPath(path, paint)
+            val x = roadBox.centerX()
+            val y = roadBox.centerY()
+            if (zoom >= 15 && road.priority > 0 && road.name.isNotBlank() && labels.size < 18 &&
+                x in 0f..width.toFloat() && y in 0f..height.toFloat() && road.name !in labels &&
+                cells.add((x / (105 * d)).toInt() to (y / (35 * d)).toInt())) {
+                labels.add(road.name)
+                paint.style = Paint.Style.FILL
+                paint.color = 0xFFE2E8F0.toInt()
+                paint.textSize = 10 * d
+                canvas.drawText(road.name.take(34), x, y - 4 * d, paint)
+            }
+        }
+        canvas.restore()
     }
 
     private fun requestTile(tile: OfflineMapTiles.CachedTile) {

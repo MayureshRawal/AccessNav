@@ -18,6 +18,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.mayureshraval.accessnav.nav.OfflineMapTiles
+import com.mayureshraval.accessnav.nav.OfflineStreetMaps
 import com.mayureshraval.accessnav.nav.OfflineRouteCache
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -27,8 +28,7 @@ import java.util.Locale
  * Dedicated Offline Maps manager activity.
  *
  * - Live Online / Offline network checker.
- * - Downloads OSM vector-style raster tiles (Light/Dark) and Esri Satellite tiles
- *   for offline map viewing (5 km, 10 km, and active route corridor).
+ * - Downloads OpenStreetMap road geometry or satellite imagery for Offline map mode.
  * - Manages the cached offline route snapshot and provides a shortcut to
  *   Google Maps offline areas.
  */
@@ -154,30 +154,14 @@ class OfflineMapsActivity : Activity() {
         progressWrap = ui.card(progressLabel, progressBar).apply { visibility = View.GONE }
         body.addView(progressWrap, marginBottom(12))
 
-        // MapLibre / OSM & Satellite section
         body.addView(
             ui.card(
-                ui.text("MapLibre 3D Offline Tiles", 14.5f, Palette.TEXT, Ui.Weight.BOLD),
-                ui.text("Cached OSM and Satellite imagery works offline inside AccessNav MapLibre 3D.", 12f, Palette.MUTED),
-                ui.button("Download Current Area (5 km · OSM)", Ui.Btn.PRIMARY, 46) {
-                    confirmAndDownloadRegion(5.0, "osm")
-                },
-                ui.button("Download Current Area (10 km · OSM)", Ui.Btn.SECONDARY, 46) {
-                    confirmAndDownloadRegion(10.0, "osm")
-                },
-                ui.hstack(
-                    6,
-                    ui.button("200 km", Ui.Btn.SECONDARY, 44) { confirmAndDownloadRegion(200.0, "osm") },
-                    ui.button("400 km", Ui.Btn.SECONDARY, 44) { confirmAndDownloadRegion(400.0, "osm") },
-                    ui.button("500 km", Ui.Btn.SECONDARY, 44) { confirmAndDownloadRegion(500.0, "osm") },
-                    weighted = true,
-                ),
-                ui.button("Download Satellite Imagery (5 km)", Ui.Btn.SECONDARY, 46) {
-                    confirmAndDownloadRegion(5.0, "sat")
-                },
-                ui.button("Download Saved Route Corridor", Ui.Btn.SECONDARY, 46) {
-                    startSavedRouteDownload()
-                },
+                ui.text("Download street map", 14.5f, Palette.TEXT, Ui.Weight.BOLD),
+                ui.text("Save OpenStreetMap road geometry and street names for AccessNav Offline map.", 12f, Palette.MUTED),
+                ui.button("Download a 2 km area", Ui.Btn.PRIMARY, 46) { confirmStreetDownload(2.0) },
+                ui.button("Download a 5 km area", Ui.Btn.SECONDARY, 46) { confirmStreetDownload(5.0) },
+                ui.button("Download around the saved route", Ui.Btn.SECONDARY, 46) { startSavedRouteDownload() },
+                ui.button("Download Satellite Imagery (5 km)", Ui.Btn.SECONDARY, 46) { downloadSatellite() },
             ),
             marginBottom(12),
         )
@@ -216,7 +200,7 @@ class OfflineMapsActivity : Activity() {
                 ui.button("Clear All Offline Maps", Ui.Btn.SECONDARY, 44) {
                     AlertDialog.Builder(this)
                         .setTitle("Clear Offline Maps?")
-                        .setMessage("This deletes all saved OSM and Satellite map tiles from device storage.")
+                        .setMessage("This deletes saved street maps and satellite tiles from device storage.")
                         .setNegativeButton("Cancel", null)
                         .setPositiveButton("Clear") { _, _ ->
                             OfflineMapTiles.clearAll(this)
@@ -264,14 +248,38 @@ class OfflineMapsActivity : Activity() {
         }
     }
 
+    private var storageScan = 0
+
     private fun refreshStorageUi() {
-        val saved = OfflineMapTiles.listSavedRegions(this)
-        val bytes = OfflineMapTiles.totalCacheBytes(this)
+        val scan = ++storageScan
+        Thread {
+            val app = applicationContext
+            val saved = OfflineMapTiles.listSavedRegions(app).filter { "_sat_" in it.id }
+            val streets = OfflineStreetMaps.load(app)
+            val bytes = OfflineMapTiles.totalCacheBytes(app)
+            val legacy = OfflineMapTiles.hasLegacyStreetTiles(app)
+            runOnUiThread {
+                if (!isDestroyed && scan == storageScan) renderStorageUi(saved, streets, bytes, legacy)
+            }
+        }.start()
+    }
+
+    private fun renderStorageUi(saved: List<OfflineMapTiles.SavedRegion>, streets: List<OfflineStreetMaps.Area>,
+        bytes: Long, legacy: Boolean) {
         val mb = String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
-        storageSummary.text = "${saved.size} saved item(s) · $mb cached on device"
+        storageSummary.text = "${saved.size + streets.size} saved item(s) · $mb cached on device"
         savedList.removeAllViews()
-        if (saved.isEmpty()) {
-            savedList.addView(ui.text("No offline regions downloaded yet.", 12f, Palette.MUTED))
+        if (legacy) {
+            savedList.addView(ui.text("Older street tiles are excluded. Download a street map again to replace them.", 12f, Palette.MUTED), marginBottom(8))
+        }
+        for (area in streets) {
+            savedList.addView(ui.vstack(2,
+                ui.text(area.name, 12.5f, Palette.TEXT, Ui.Weight.BOLD),
+                ui.text("${area.roads.size} road segments", 11f, Palette.MUTED),
+            ), marginBottom(8))
+        }
+        if (saved.isEmpty() && streets.isEmpty()) {
+            savedList.addView(ui.text("No usable offline coverage saved yet.", 12f, Palette.MUTED))
             return
         }
         val fmt = SimpleDateFormat("dd MMM, h:mm a", Locale.US)
@@ -292,59 +300,81 @@ class OfflineMapsActivity : Activity() {
         }
     }
 
-    private fun confirmAndDownloadRegion(radiusKm: Double, source: String) {
-        if (!anchorLat.isFinite() || !anchorLng.isFinite()) {
-            Toast.makeText(this, "Choose a location in Maps first", Toast.LENGTH_SHORT).show()
-            return
-        }
+    private fun canDownload(): Boolean {
         if (downloading) {
             Toast.makeText(this, "A download is already running", Toast.LENGTH_SHORT).show()
-            return
+            return false
         }
         if (!OfflineRouteCache.isNetworkAvailable(this)) {
-            Toast.makeText(this, "Offline — connect to internet first", Toast.LENGTH_SHORT).show()
-            return
+            Toast.makeText(this, "Connect to the internet to download maps", Toast.LENGTH_SHORT).show()
+            return false
         }
-        val zooms = when {
-            radiusKm >= 200.0 -> 7..10
-            else -> 12..15
-        }
-        val tiles = OfflineMapTiles.tilesForRegion(anchorLat, anchorLng, radiusKm, zooms = zooms)
-        val avgKbPerTile = if (source == "sat") 28.0 else 18.0
-        val estMb = String.format(Locale.US, "%.1f MB", (tiles.size * avgKbPerTile) / 1024.0)
-        val kindLabel = if (source == "sat") "Satellite" else "OSM"
-        val name = String.format(Locale.US, "%s %.0f km · %s", anchorLabel, radiusKm, kindLabel)
-        val note = if (radiusKm >= 200.0) {
-            "\n\nCovers highways, towns & major labels (zoom ${zooms.first}–${zooms.last}) for up to ${tiles.size} tiles."
-        } else {
-            "\n\nIncludes streets, shops, hospitals & landmarks (zoom ${zooms.first}–${zooms.last})."
-        }
+        return true
+    }
+
+    private fun areaAnchorAvailable(): Boolean {
+        if (anchorLat.isFinite() && anchorLng.isFinite()) return true
+        Toast.makeText(this, "Choose a location in Maps first", Toast.LENGTH_SHORT).show()
+        return false
+    }
+
+    private fun confirmStreetDownload(radiusKm: Double) {
+        if (!areaAnchorAvailable() || !canDownload()) return
+        val bounds = OfflineStreetMaps.around(anchorLat, anchorLng, radiusKm)
+        val name = String.format(Locale.US, "%s · %.0f km street map", anchorLabel, radiusKm)
         AlertDialog.Builder(this)
             .setTitle("Download $name?")
-            .setMessage("Estimated data: ~$estMb (${tiles.size} tiles).$note\n\nThis saves for AccessNav Offline map mode. For Google Maps offline areas, use the Google Maps button below.")
+            .setMessage("This saves the roads around this location for Offline map mode.")
             .setNegativeButton("Cancel", null)
-            .setPositiveButton("Download") { _, _ ->
-                runTileDownload(name, "region", tiles, source)
-            }
+            .setPositiveButton("Download") { _, _ -> saveStreetArea(name, bounds) }
+            .show()
+    }
+
+    private fun downloadSatellite() {
+        if (!areaAnchorAvailable() || !canDownload()) return
+        val tiles = OfflineMapTiles.tilesForRegion(anchorLat, anchorLng, 5.0)
+        AlertDialog.Builder(this)
+            .setTitle("Download satellite imagery?")
+            .setMessage("Save imagery near $anchorLabel for Offline map mode.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Download") { _, _ -> runTileDownload("$anchorLabel · Satellite", "region", tiles, "sat") }
             .show()
     }
 
     private fun startSavedRouteDownload() {
-        if (downloading) {
-            Toast.makeText(this, "A download is already running", Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (!OfflineRouteCache.isNetworkAvailable(this)) {
-            Toast.makeText(this, "Offline — connect to internet first", Toast.LENGTH_SHORT).show()
-            return
-        }
+        if (!canDownload()) return
         val cached = OfflineRouteCache.loadRoute(this)
         if (cached == null || cached.points.size < 2) {
             Toast.makeText(this, "Plan a route in Maps first", Toast.LENGTH_SHORT).show()
             return
         }
-        val tiles = OfflineMapTiles.tilesForRoutes(listOf(cached.points), bufferKm = 0.65)
-        runTileDownload("Route: ${cached.destinationName}", "route", tiles, "osm")
+        val bounds = OfflineStreetMaps.aroundRoute(cached.points)
+        if (bounds == null) {
+            Toast.makeText(this, "Route is saved. Download smaller street areas along longer routes.", Toast.LENGTH_LONG).show()
+            return
+        }
+        saveStreetArea("Route: " + cached.destinationName, bounds)
+    }
+
+    private fun saveStreetArea(name: String, bounds: OfflineStreetMaps.Bounds) {
+        downloading = true
+        progressWrap.visibility = View.VISIBLE
+        progressBar.isIndeterminate = true
+        progressLabel.text = "Downloading street geometry…"
+        Thread {
+            val result = OfflineStreetMaps.download(applicationContext, name, bounds)
+            runOnUiThread {
+                downloading = false
+                if (isDestroyed) return@runOnUiThread
+                progressBar.isIndeterminate = false
+                progressWrap.visibility = View.GONE
+                refreshStorageUi()
+                Toast.makeText(this, result.fold(
+                    { "Street map saved" },
+                    { it.message ?: "Street download failed" },
+                ), Toast.LENGTH_LONG).show()
+            }
+        }.start()
     }
 
     private fun runTileDownload(name: String, kind: String, tiles: List<OfflineMapTiles.TileCoord>, source: String) {

@@ -58,11 +58,12 @@ object OfflineMapTiles {
     /** Include older downloads and only count tiles that were actually written. */
     internal fun cachedTiles(ctx: Context): List<CachedTile> {
         val root = rootDir(ctx)
-        return listOf("osm", "sat").flatMap { source ->
+        // The legacy OSM raster cache can contain access-blocked placeholder images.
+        return listOf("sat").flatMap { source ->
             val directory = File(root, source)
             val extension = if (source == "sat") "jpg" else "png"
             directory.walkTopDown().maxDepth(3).mapNotNull { file ->
-                if (!file.isFile || file.extension != extension || file.length() <= 256L) return@mapNotNull null
+                if (!file.isFile || file.extension != extension || !isSatelliteTile(file)) return@mapNotNull null
                 val z = file.parentFile?.parentFile?.name?.toIntOrNull() ?: return@mapNotNull null
                 if (z !in 0..22) return@mapNotNull null
                 val x = file.parentFile?.name?.toIntOrNull() ?: return@mapNotNull null
@@ -152,6 +153,7 @@ object OfflineMapTiles {
         source: String = "osm",
         onProgress: ((done: Int, total: Int) -> Unit)? = null,
     ): DownloadResult {
+        if (source != "sat") return DownloadResult(false, 0, 0, 0, 0, "Use Download street map for offline OSM coverage")
         if (tiles.isEmpty()) return DownloadResult(ok = false, downloaded = 0, skipped = 0, failed = 0, totalBytes = 0L, error = "No tiles in selection")
         val appCtx = ctx.applicationContext
         val total = tiles.size
@@ -166,30 +168,25 @@ object OfflineMapTiles {
             val futures = tiles.map { tile ->
                 pool.submit {
                     val f = tileFile(appCtx, tile.z, tile.x, tile.y, source)
-                    if (f.exists() && f.length() > 256L) {
+                    if (isSatelliteTile(f)) {
                         skipped.incrementAndGet()
                         bytes.addAndGet(f.length().toInt())
                     } else {
                         var conn: HttpURLConnection? = null
                         try {
-                            val urlStr = if (source == "sat") {
-                                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${tile.z}/${tile.y}/${tile.x}"
-                            } else {
-                                "https://tile.openstreetmap.org/${tile.z}/${tile.x}/${tile.y}.png"
-                            }
+                            val urlStr = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${tile.z}/${tile.y}/${tile.x}"
                             conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                                 connectTimeout = 8000
                                 readTimeout = 10000
                                 setRequestProperty("User-Agent", USER_AGENT)
                             }
-                            if (conn.responseCode in 200..299) {
+                            if (conn.responseCode == 200 && conn.contentType?.substringBefore(';')?.trim()?.equals("image/jpeg", true) == true) {
                                 f.parentFile?.mkdirs()
                                 val tmp = File(f.parentFile, f.name + ".tmp")
                                 conn.inputStream.use { input ->
                                     tmp.outputStream().use { output -> input.copyTo(output) }
                                 }
-                                if (tmp.length() > 256L) {
-                                    tmp.renameTo(f)
+                                if (isSatelliteTile(tmp) && tmp.renameTo(f)) {
                                     downloaded.incrementAndGet()
                                     bytes.addAndGet(f.length().toInt())
                                 } else {
@@ -240,42 +237,24 @@ object OfflineMapTiles {
         )
     }
 
-    /** Serves cached OSM or Esri Satellite tiles for offline WebView requests. */
+    private fun isSatelliteTile(file: File): Boolean {
+        if (!file.isFile || file.length() <= 256) return false
+        return runCatching { file.inputStream().use { it.read() == 0xff && it.read() == 0xd8 && it.read() == 0xff } }
+            .getOrDefault(false)
+    }
+
+    internal fun hasLegacyStreetTiles(ctx: Context): Boolean = File(rootDir(ctx), "osm").isDirectory
+
+    /** Serve cached satellite imagery. The legacy OSM raster cache is excluded. */
     fun interceptTile(ctx: Context, url: String): WebResourceResponse? {
-        val satMatch = Regex("World_Imagery/MapServer/tile/(\\d+)/(\\d+)/(\\d+)").find(url)
-        if (satMatch != null) {
-            val z = satMatch.groupValues[1].toIntOrNull() ?: return null
-            val y = satMatch.groupValues[2].toIntOrNull() ?: return null
-            val x = satMatch.groupValues[3].toIntOrNull() ?: return null
-            val f = tileFile(ctx, z, x, y, "sat")
-            if (!f.exists() || f.length() <= 256L) return null
-            return runCatching {
-                WebResourceResponse(
-                    "image/jpeg",
-                    null,
-                    200,
-                    "OK",
-                    mapOf("Cache-Control" to "max-age=2592000"),
-                    FileInputStream(f),
-                )
-            }.getOrNull()
-        }
-        if (!url.contains("tile.openstreetmap.org/")) return null
-        val m = Regex("tile\\.openstreetmap\\.org/(\\d+)/(\\d+)/(\\d+)\\.png").find(url) ?: return null
-        val z = m.groupValues[1].toIntOrNull() ?: return null
-        val x = m.groupValues[2].toIntOrNull() ?: return null
-        val y = m.groupValues[3].toIntOrNull() ?: return null
-        val f = tileFile(ctx, z, x, y, "osm")
-        if (!f.exists() || f.length() <= 256L) return null
+        val match = Regex("World_Imagery/MapServer/tile/(\\d+)/(\\d+)/(\\d+)").find(url) ?: return null
+        val z = match.groupValues[1].toIntOrNull() ?: return null
+        val y = match.groupValues[2].toIntOrNull() ?: return null
+        val x = match.groupValues[3].toIntOrNull() ?: return null
+        val file = tileFile(ctx, z, x, y, "sat")
+        if (!isSatelliteTile(file)) return null
         return runCatching {
-            WebResourceResponse(
-                "image/png",
-                null,
-                200,
-                "OK",
-                mapOf("Cache-Control" to "max-age=2592000"),
-                FileInputStream(f),
-            )
+            WebResourceResponse("image/jpeg", null, 200, "OK", mapOf("Cache-Control" to "max-age=2592000"), FileInputStream(file))
         }.getOrNull()
     }
 

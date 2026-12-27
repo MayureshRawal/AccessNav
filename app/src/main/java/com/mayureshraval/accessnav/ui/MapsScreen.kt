@@ -81,6 +81,7 @@ import com.mayureshraval.accessnav.nav.FlyoverApproach
 import com.mayureshraval.accessnav.nav.CachedRouteSnapshot
 import com.mayureshraval.accessnav.nav.CachedTurnStep
 import com.mayureshraval.accessnav.nav.OfflineMapTiles
+import com.mayureshraval.accessnav.nav.OfflineStreetMaps
 import com.mayureshraval.accessnav.util.MapProvider
 import com.mayureshraval.accessnav.nav.OfflineNavFallback
 import com.mayureshraval.accessnav.nav.OfflineRouteCache
@@ -412,6 +413,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var bundledPackLoading = false
     private var bundledPackPushedToJs = false
     private var layerPopupOpen = false
+    private var offlineRouteDownloadInProgress = false
     private var northUpLocked = false
     private var mapHeadingDeg = 0f
     private var voicePopupOpen = false
@@ -1976,7 +1978,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             background = ui.floatingPanel(withAlpha(Palette.SHEET, 0xFA), 18, Palette.BORDER)
             elevation = ui.dp(8).toFloat()
             setPadding(ui.dp(10), ui.dp(10), ui.dp(10), ui.dp(10))
-            addView(ui.button("Map provider", Ui.Btn.SECONDARY, 44) { showMapProviderPicker() })
+            addView(ui.hstack(8,
+                ui.button("Map provider", Ui.Btn.SECONDARY, 44) { showMapProviderPicker() },
+                ui.button("Close layers", Ui.Btn.SECONDARY, 44) {
+                    layerPopupOpen = false
+                    updateControlPills()
+                },
+                weighted = true,
+            ))
             addView(ui.caption("Map Type", 11f, Palette.MUTED).apply { setPadding(ui.dp(4), ui.dp(8), 0, ui.dp(6)) })
             addView(layerList)
             addView(layerMapLibreSection)
@@ -2450,11 +2459,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             marginEnd = ui.dp(12)
         })
         layerPopupScroll.addView(layerPopupCard)
-        layerPopupScroll.elevation = ui.dp(8).toFloat()
-        api3dContainer.addView(layerPopupScroll, FrameLayout.LayoutParams(ui.dp(236),
-            (host.resources.displayMetrics.heightPixels * 0.60f).toInt(), Gravity.END or Gravity.TOP).apply {
-            topMargin = ui.dp(170)
-            marginEnd = ui.dp(58)
+        layerPopupScroll.elevation = ui.dp(32).toFloat()
+        layerPopupScroll.isVerticalScrollBarEnabled = true
+        api3dContainer.addView(layerPopupScroll, FrameLayout.LayoutParams(
+            minOf(ui.dp(400), host.resources.displayMetrics.widthPixels - ui.dp(20)),
+            ViewGroup.LayoutParams.MATCH_PARENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL,
+        ).apply {
+            topMargin = ui.dp(8)
+            bottomMargin = ui.dp(8)
         })
         api3dContainer.addView(bottomStack, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
             setMargins(ui.dp(8), 0, ui.dp(8), ui.dp(8))
@@ -4495,98 +4507,41 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         updateControlPills()
     }
 
-    private fun showOfflineMapsDialog() {
-        val saved = OfflineMapTiles.listSavedRegions(host)
-        val totalKb = OfflineMapTiles.totalCacheBytes(host) / 1024L
-        val summary = if (saved.isEmpty()) {
-            "No offline map areas saved yet."
-        } else {
-            val mb = String.format(Locale.US, "%.1f MB", totalKb / 1024.0)
-            "Saved: ${saved.size} item(s) · $mb cached"
-        }
-        val hasRoute = activeRoutePoints.size >= 2
-        val options = ArrayList<String>().apply {
-            add("Save Current Area (5 km)")
-            add("Save Current Area (10 km)")
-            if (hasRoute) add("Download Route + Alternate Routes")
-            if (saved.isNotEmpty() || totalKb > 0L) add("Clear Offline Map Cache")
-        }
-        AlertDialog.Builder(host, host.dialogTheme)
-            .setTitle("Offline Maps ($summary)")
-            .setItems(options.toTypedArray()) { _, which ->
-                val choice = options[which]
-                when {
-                    choice.startsWith("Save Current Area (5") -> downloadOfflineRegion(5.0)
-                    choice.startsWith("Save Current Area (10") -> downloadOfflineRegion(10.0)
-                    choice.startsWith("Download Route") -> downloadOfflineRoutesAndAlts()
-                    choice.startsWith("Clear Offline") -> {
-                        OfflineMapTiles.clearAll(host)
-                        host.toast("Offline map cache cleared")
-                    }
-                }
-            }
-            .setNegativeButton("Close", null)
-            .show()
-    }
-
-    private fun downloadOfflineRegion(radiusKm: Double) {
-        val anchor = currentPos ?: destPos ?: GeoPoint(mapLibreLat, mapLibreLng)
-        val tiles = OfflineMapTiles.tilesForRegion(anchor.latitude, anchor.longitude, radiusKm)
-        val label = String.format(Locale.US, "Area %.0f km (%.2f, %.2f)", radiusKm, anchor.latitude, anchor.longitude)
-        setFlyoverLoader(true, "Saving offline map (0/${tiles.size})…", 0)
-        Thread {
-            val result = OfflineMapTiles.downloadTiles(host, label, "region", tiles) { done, total ->
-                val pct = if (total > 0) (done * 100 / total).coerceIn(0, 100) else 0
-                host.runOnUiThread {
-                    setFlyoverLoader(true, "Saving offline map ($done/$total)…", pct)
-                }
-            }
-            host.runOnUiThread {
-                setFlyoverLoader(false)
-                if (result.ok) {
-                    val mb = String.format(Locale.US, "%.1f MB", result.totalBytes / (1024.0 * 1024.0))
-                    host.toast("Saved ${result.downloaded + result.skipped} tiles ($mb) for offline travel")
-                } else {
-                    host.toast(result.error ?: "Offline map download failed")
-                }
-            }
-        }.start()
-    }
-
     private fun downloadOfflineRoutesAndAlts() {
-        val allRoutes = ArrayList<List<Pair<Double, Double>>>()
-        if (activeRoutePoints.size >= 2) {
-            allRoutes += activeRoutePoints.map { it.latitude to it.longitude }
-        }
-        routeOptions.forEach { r ->
-            if (r.points.size >= 2) {
-                allRoutes += r.points.map { it.latitude to it.longitude }
-            }
-        }
-        if (allRoutes.isEmpty()) {
-            host.toast("Plan a route first to download it offline")
+        if (activeRoutePoints.size < 2) {
+            host.toast("Plan a route first to save it offline")
             return
         }
-        // Save the active route and turn steps for offline turn-by-turn fallback as well.
+        if (offlineRouteDownloadInProgress) {
+            host.toast("An offline street download is already running")
+            return
+        }
         cacheActiveRouteForOffline()
-        val routeLabel = (destLabel ?: "Selected route") + if (routeOptions.size > 1) " + ${routeOptions.size - 1} alt" else ""
-        val tiles = OfflineMapTiles.tilesForRoutes(allRoutes, bufferKm = 0.65)
-        setFlyoverLoader(true, "Saving route + alts offline (0/${tiles.size})…", 0)
+        val points = (listOf(activeRoutePoints) + routeOptions.map { it.points }).flatten()
+            .map { it.latitude to it.longitude }
+        val bounds = OfflineStreetMaps.aroundRoute(points)
+        if (bounds == null) {
+            host.toast("Route guidance saved. Download smaller street areas along the route.")
+            return
+        }
+        if (!OfflineRouteCache.isNetworkAvailable(host)) {
+            host.toast("Route guidance saved. Connect to download the street map.")
+            return
+        }
+        val label = destLabel ?: "Selected route"
+        offlineRouteDownloadInProgress = true
+        setFlyoverLoader(true, "Downloading street geometry…")
         Thread {
-            val result = OfflineMapTiles.downloadTiles(host, routeLabel, "route", tiles) { done, total ->
-                val pct = if (total > 0) (done * 100 / total).coerceIn(0, 100) else 0
-                host.runOnUiThread {
-                    setFlyoverLoader(true, "Saving route + alts ($done/$total)…", pct)
-                }
-            }
+            val result = OfflineStreetMaps.download(host.applicationContext, label, bounds)
             host.runOnUiThread {
+                offlineRouteDownloadInProgress = false
+                if (host.isDestroyed) return@runOnUiThread
                 setFlyoverLoader(false)
-                if (result.ok) {
-                    val mb = String.format(Locale.US, "%.1f MB", result.totalBytes / (1024.0 * 1024.0))
-                    host.toast("Saved route & alternates offline ($mb · ${result.downloaded + result.skipped} tiles)")
-                } else {
-                    host.toast(result.error ?: "Route offline download failed")
-                }
+                if (result.isSuccess && offlineMode) offlineView.reload(fit = true, preferSatellite = satelliteOn)
+                host.toast(result.fold(
+                    { "Street map and route guidance saved" },
+                    { it.message ?: "Street map unavailable. Route guidance is still saved." },
+                ))
             }
         }.start()
     }
@@ -8708,7 +8663,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             }
             cards += rowCard
         }
-        cards += ui.button("Download Route + Alts Offline", Ui.Btn.SECONDARY, 46) {
+        cards += ui.button("Save route guidance and offline map", Ui.Btn.SECONDARY, 46) {
             dlg?.dismiss()
             routeOptionsDialog = null
             downloadOfflineRoutesAndAlts()
@@ -9375,13 +9330,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (lp.topMargin != targetMargin) {
             lp.topMargin = targetMargin
             rightControlsCol.layoutParams = lp
-        }
-        (layerPopupCard.layoutParams as? FrameLayout.LayoutParams)?.let { llp ->
-            val cardTop = targetMargin + ui.dp(88)
-            if (llp.topMargin != cardTop) {
-                llp.topMargin = cardTop
-                layerPopupCard.layoutParams = llp
-            }
         }
     }
 
