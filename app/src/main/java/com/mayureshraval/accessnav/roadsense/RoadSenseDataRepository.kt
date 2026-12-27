@@ -106,7 +106,6 @@ class RoadSenseDataRepository private constructor(context: Context) :
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        onCreate(db)
         if (oldVersion < 2) {
             runCatching {
                 db.execSQL(
@@ -115,6 +114,11 @@ class RoadSenseDataRepository private constructor(context: Context) :
                     WHERE id NOT IN (SELECT MIN(id) FROM sensor_samples GROUP BY at_ms, stage)
                     """.trimIndent(),
                 )
+            }
+        }
+        onCreate(db)
+        if (oldVersion < 2) {
+            runCatching {
                 db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_samples_at_stage ON sensor_samples(at_ms, stage)")
             }
         }
