@@ -71,6 +71,42 @@ object FlyoverPackStore {
         return Status(true, meta.optInt("count"), f.length(), meta.optString("region"))
     }
 
+    /**
+     * Checks GitHub metadata for a newer flyover pack (by SHA-256) compared to the local copy.
+     * Returns the new SHA-256 string if an update is available, or null if up to date / unreachable.
+     */
+    fun checkRemoteUpdate(context: Context): String? {
+        val localMeta = runCatching { JSONObject(metaFile(context).readText()) }.getOrNull()
+        val localSha = localMeta?.optString("sha256", "")?.trim().orEmpty()
+        for ((label, metaUrl) in META_URLS) {
+            val conn = runCatching { URL(metaUrl).openConnection() as HttpURLConnection }.getOrNull() ?: continue
+            try {
+                conn.useCaches = false
+                conn.connectTimeout = 3_500
+                conn.readTimeout = 4_500
+                conn.setRequestProperty("User-Agent", "AccessNav/1.0 FlyoverPack")
+                conn.setRequestProperty("Connection", "close")
+                val code = conn.responseCode
+                if (code !in 200..299) continue
+                val obj = JSONObject(conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
+                if (obj.optInt("version") != PACK_VERSION) continue
+                val remoteSha = obj.optString("sha256", "").trim()
+                if (remoteSha.isBlank()) continue
+                if (!remoteSha.equals(localSha, ignoreCase = true)) {
+                    AppLog.d("Flyover3D", "pack update found [$label]: local=${localSha.take(8)} remote=${remoteSha.take(8)}")
+                    return remoteSha
+                }
+                AppLog.d("Flyover3D", "pack up to date [$label]: sha=${localSha.take(8)}")
+                return null
+            } catch (ex: Exception) {
+                AppLog.d("Flyover3D", "pack update check [$label] failed: ${ex.javaClass.simpleName}")
+            } finally {
+                conn.disconnect()
+            }
+        }
+        return null
+    }
+
     fun downloadPack(
         context: Context,
         expectedSha256: String? = null,

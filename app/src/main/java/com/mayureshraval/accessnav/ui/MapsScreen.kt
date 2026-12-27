@@ -3956,24 +3956,18 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         flyover3dLoader.visibility = if (show) View.VISIBLE else View.GONE
     }
 
-    private fun loadBundledFlyoverPackAsync() {
-        val status = FlyoverPackStore.localStatus(host)
-        if (status.ready) {
-            AppLog.d("Flyover3D", "pack already saved in app data: count=${status.count} size=${status.sizeBytes}B region=${status.region}")
-            if (!bundledPackPushedToJs && mapReady) {
-                bundledPackPushedToJs = true
-                jsEval("if (window.loadFlyoverPack) window.loadFlyoverPack();")
-            }
-            return
-        }
+    private var packUpdateChecking = false
+
+    private fun startFlyoverPackDownload(isUpdate: Boolean, expectedSha: String? = null) {
         if (bundledPackLoading) {
             AppLog.d("Flyover3D", "pack download already in progress")
             return
         }
         bundledPackLoading = true
-        setFlyoverLoader(true, "Downloading 3D flyovers… 0%", 0)
+        val prefix = if (isUpdate) "Updating 3D flyovers… " else "Downloading 3D flyovers… "
+        setFlyoverLoader(true, "${prefix}0%", 0)
         Thread {
-            val result = FlyoverPackStore.downloadPack(host) { downloaded, total, pct, phase ->
+            val result = FlyoverPackStore.downloadPack(host, expectedSha) { downloaded, total, pct, phase ->
                 host.runOnUiThread {
                     val dlKb = downloaded / 1024L
                     val totKb = (total / 1024L).coerceAtLeast(1L)
@@ -3992,14 +3986,42 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     setFlyoverLoader(false)
                     AppLog.d("Flyover3D", "pack ready! streaming ${result.count} flyovers to WebView")
                     jsEval("if (window.loadFlyoverPack) window.loadFlyoverPack();")
-                    if (flyover3dOn) host.toast("3D flyover pack saved: ${result.count} flyovers (Mumbai & Thane)")
+                    if (flyover3dOn) {
+                        val verb = if (isUpdate) "updated" else "saved"
+                        host.toast("3D flyover pack $verb: ${result.count} flyovers (Mumbai & Thane)")
+                    }
                 } else {
                     setFlyoverLoader(false)
                     AppLog.d("Flyover3D", "pack download FAILED: ${result.error}")
-                    if (flyover3dOn) host.toast("Offline flyover download failed. Live search is still enabled.")
+                    if (flyover3dOn && !isUpdate) host.toast("Offline flyover download failed. Live search is still enabled.")
                 }
             }
         }.start()
+    }
+
+    private fun loadBundledFlyoverPackAsync() {
+        val status = FlyoverPackStore.localStatus(host)
+        if (status.ready) {
+            AppLog.d("Flyover3D", "pack already saved in app data: count=${status.count} size=${status.sizeBytes}B region=${status.region}")
+            if (!bundledPackPushedToJs && mapReady) {
+                bundledPackPushedToJs = true
+                jsEval("if (window.loadFlyoverPack) window.loadFlyoverPack();")
+            }
+            if (!bundledPackLoading && !packUpdateChecking) {
+                packUpdateChecking = true
+                Thread {
+                    val newSha = runCatching { FlyoverPackStore.checkRemoteUpdate(host) }.getOrNull()
+                    host.runOnUiThread {
+                        packUpdateChecking = false
+                        if (newSha != null && !bundledPackLoading) {
+                            startFlyoverPackDownload(isUpdate = true, expectedSha = newSha)
+                        }
+                    }
+                }.start()
+            }
+            return
+        }
+        startFlyoverPackDownload(isUpdate = false)
     }
 
     private fun toggleFlyover3d() {

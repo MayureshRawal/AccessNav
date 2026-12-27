@@ -812,140 +812,22 @@
       return { startRampM: defaultRamp, endRampM: defaultRamp };
     }
 
-    let routeSnapCacheRef = null;
-    let routeSnapLevelsRef = null;
-    let routeSnapOffsets = new Map();
-
-    function syncRouteSnapOffsets(routeState) {
-      const route = routeState?.route;
-      const levels = routeState?.levels;
-      if (!route || route.length < 2 || !levels || !levels.length) {
-        if (routeSnapOffsets.size) routeSnapOffsets.clear();
-        routeSnapCacheRef = null;
-        routeSnapLevelsRef = null;
-        return;
-      }
-      if (route === routeSnapCacheRef && levels === routeSnapLevelsRef) return;
-      routeSnapCacheRef = route;
-      routeSnapLevelsRef = levels;
-      const next = new Map();
-      const wayPts = new Map();
-      const wayLayer = new Map();
-      for (let i = 0; i < levels.length; i++) {
-        const sp = levels[i];
-        if (!sp || sp.k !== 'bridge' || !Array.isArray(sp.w)) continue;
-        for (let idx = Math.max(0, sp.s); idx <= Math.min(route.length - 1, sp.e); idx++) {
-          const wayId = sp.w[idx - sp.s];
-          if (wayId === undefined || wayId === null) continue;
-          if (!wayPts.has(wayId)) {
-            wayPts.set(wayId, []);
-            wayLayer.set(wayId, sp.l);
-          }
-          wayPts.get(wayId).push(route[idx]);
-        }
-      }
-      if (!wayPts.size) {
-        routeSnapOffsets = next;
-        return;
-      }
-      const byWayAll = new Map();
-      for (let i = 0; i < bridges.length; i++) {
-        const br = bridges[i];
-        if (!wayPts.has(br.wayId)) continue;
-        if (br.layer !== wayLayer.get(br.wayId)) continue;
-        if (!byWayAll.has(br.wayId)) byWayAll.set(br.wayId, []);
-        byWayAll.get(br.wayId).push(br);
-      }
-      const latScale = 111320;
-      const maxMatchM = 10.0;
-      const maxShiftM = 8.5;
-      for (const [wayId, pts] of wayPts) {
-        const cands = byWayAll.get(wayId);
-        if (!cands || !cands.length || !pts.length) continue;
-        const dLats = [];
-        const dLngs = [];
-        for (let pIdx = 0; pIdx < pts.length; pIdx++) {
-          const p = pts[pIdx];
-          if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lng)) continue;
-          const lonScale = 111320 * Math.cos((p.lat * Math.PI) / 180);
-          let bestDist = maxMatchM;
-          let bestDLat = 0;
-          let bestDLng = 0;
-          let found = false;
-          for (let cIdx = 0; cIdx < cands.length; cIdx++) {
-            const br = cands[cIdx];
-            ensurePrepared(br);
-            const path = br.path;
-            if (!path || path.length < 2) continue;
-            for (let i = 0; i < path.length - 1; i++) {
-              const a = path[i];
-              const b = path[i + 1];
-              const ax = (a.lng - p.lng) * lonScale;
-              const ay = (a.lat - p.lat) * latScale;
-              const bx = (b.lng - p.lng) * lonScale;
-              const by = (b.lat - p.lat) * latScale;
-              const dx = bx - ax;
-              const dy = by - ay;
-              const lenSq = dx * dx + dy * dy;
-              let t = 0;
-              if (lenSq > 0.001) t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lenSq));
-              const qx = ax + dx * t;
-              const qy = ay + dy * t;
-              const d = Math.hypot(qx, qy);
-              if (d < bestDist) {
-                bestDist = d;
-                // Offset that moves OSM bridge point onto Google's route point.
-                bestDLat = -qy / latScale;
-                bestDLng = -qx / lonScale;
-                found = true;
-              }
-            }
-          }
-          if (found) {
-            dLats.push(bestDLat);
-            dLngs.push(bestDLng);
-          }
-        }
-        if (!dLats.length) continue;
-        dLats.sort((a, b) => a - b);
-        dLngs.sort((a, b) => a - b);
-        const mid = Math.floor(dLats.length / 2);
-        let dLat = dLats[mid];
-        let dLng = dLngs[mid];
-        const refLat = pts[0].lat;
-        const lonScale = 111320 * Math.cos((refLat * Math.PI) / 180);
-        const shiftM = Math.hypot(dLat * latScale, dLng * lonScale);
-        if (shiftM > maxShiftM) {
-          const k = maxShiftM / shiftM;
-          dLat *= k;
-          dLng *= k;
-        }
-        if (Number.isFinite(dLat) && Number.isFinite(dLng)) {
-          next.set(wayId, { dLat, dLng });
-        }
-      }
-      routeSnapOffsets = next;
-    }
-
     // Nearest point on a bridge centerline + heading alignment cos.
     function projectOntoBridge(bridge, lat, lng, headingDeg) {
       ensurePrepared(bridge);
       if (!bridge.path || bridge.path.length < 2) return null;
-      const snap = routeSnapOffsets.get(bridge.wayId);
-      const qLat = snap ? lat - snap.dLat : lat;
-      const qLng = snap ? lng - snap.dLng : lng;
       const latScale = 111320;
-      const lonScale = 111320 * Math.cos((qLat * Math.PI) / 180);
+      const lonScale = 111320 * Math.cos((lat * Math.PI) / 180);
       let bestDist = Infinity;
       let bestDistAlong = 0;
       let bestAlign = 1;
       for (let i = 0; i < bridge.path.length - 1; i++) {
         const a = bridge.path[i];
         const b = bridge.path[i + 1];
-        const ax = (a.lng - qLng) * lonScale;
-        const ay = (a.lat - qLat) * latScale;
-        const bx = (b.lng - qLng) * lonScale;
-        const by = (b.lat - qLat) * latScale;
+        const ax = (a.lng - lng) * lonScale;
+        const ay = (a.lat - lat) * latScale;
+        const bx = (b.lng - lng) * lonScale;
+        const by = (b.lat - lat) * latScale;
         const dx = bx - ax;
         const dy = by - ay;
         const lenSq = dx * dx + dy * dy;
@@ -1826,14 +1708,11 @@
         return edge;
       };
 
-      const snap = routeSnapOffsets.get(bridge.wayId);
-      const sLat = snap ? snap.dLat : 0;
-      const sLng = snap ? snap.dLng : 0;
       const validRuns = [];
       let currentRun = [];
       for (let i = 0; i < bridge.path.length; i++) {
         const pt = bridge.path[i];
-        const cp = projection.fromLatLngToContainerPixel(new google.maps.LatLng(pt.lat + sLat, pt.lng + sLng));
+        const cp = projection.fromLatLngToContainerPixel(new google.maps.LatLng(pt.lat, pt.lng));
         if (!safePt(cp)) {
           if (currentRun.length >= 2) validRuns.push(currentRun);
           currentRun = [];
@@ -1844,7 +1723,7 @@
         }
         const level = deckLayerAt(bridge, bridge.cum[i], startRampM, endRampM);
         const [rawLeft, rawRight] = bridge.edges[i].map(edge =>
-          projection.fromLatLngToContainerPixel(new google.maps.LatLng(edge.lat + sLat, edge.lng + sLng)));
+          projection.fromLatLngToContainerPixel(new google.maps.LatLng(edge.lat, edge.lng)));
         let left = safeEdge(rawLeft, cp);
         let right = safeEdge(rawRight, cp);
         // Reject asymmetric perspective flips where one edge shoots away behind the horizon.
@@ -2231,7 +2110,6 @@
       if (routeProvider) {
         try { routeState = routeProvider(); } catch (_) {}
       }
-      syncRouteSnapOffsets(routeState);
       let visible = [];
       for (let i = 0; showDecks && i < bridges.length; i++) {
         const br = bridges[i];
