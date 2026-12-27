@@ -423,17 +423,17 @@
 
       // Stepped fading on-ramp (start)
       if (startRampLen > 6) {
-        const steps = 9;
+        const steps = 12;
         for (let s = 0; s < steps; s++) {
           const t0 = s / steps;
           const t1 = (s + 1) / steps;
           const tm = (t0 + t1) * 0.5;
-          const slice = sliceCoords(coords, cum, startRampLen * t0, startRampLen * t1 + 0.5);
-          const poly = offsetRibbon(slice, halfW * (0.86 + 0.14 * tm));
+          const slice = sliceCoords(coords, cum, startRampLen * t0, startRampLen * t1 + 0.6);
+          const poly = offsetRibbon(slice, halfW * (0.88 + 0.12 * tm));
           if (!poly) continue;
-          const hTop = Math.max(0.45, topH * tm);
+          const hTop = Math.max(0.25, topH * tm);
           // Lower 55% of ramp is solid retaining abutment down to ground; upper part opens up
-          const hBase = tm < 0.55 ? 0 : Math.max(0, baseH * ((tm - 0.55) / 0.45) * 0.9);
+          const hBase = tm < 0.55 ? 0 : Math.max(0, baseH * ((tm - 0.55) / 0.45) * 0.92);
           rampFeatures.push({
             type: 'Feature',
             properties: { base: hBase, height: hTop, fade: tm },
@@ -444,7 +444,7 @@
 
       // Elevated hollow middle span
       if (midEnd - midStart > 1) {
-        const midSlice = sliceCoords(coords, cum, Math.max(0, midStart - 0.5), Math.min(total, midEnd + 0.5));
+        const midSlice = sliceCoords(coords, cum, Math.max(0, midStart - 0.6), Math.min(total, midEnd + 0.6));
         const poly = offsetRibbon(midSlice, halfW);
         if (poly) {
           deckFeatures.push({
@@ -457,16 +457,16 @@
 
       // Stepped fading off-ramp (end)
       if (endRampLen > 6) {
-        const steps = 9;
+        const steps = 12;
         for (let s = 0; s < steps; s++) {
           const t0 = s / steps;
           const t1 = (s + 1) / steps;
           const tm = 1 - (t0 + t1) * 0.5;
-          const slice = sliceCoords(coords, cum, midEnd + endRampLen * t0 - 0.5, midEnd + endRampLen * t1);
-          const poly = offsetRibbon(slice, halfW * (0.86 + 0.14 * tm));
+          const slice = sliceCoords(coords, cum, midEnd + endRampLen * t0 - 0.6, midEnd + endRampLen * t1);
+          const poly = offsetRibbon(slice, halfW * (0.88 + 0.12 * tm));
           if (!poly) continue;
-          const hTop = Math.max(0.45, topH * tm);
-          const hBase = tm < 0.55 ? 0 : Math.max(0, baseH * ((tm - 0.55) / 0.45) * 0.9);
+          const hTop = Math.max(0.25, topH * tm);
+          const hBase = tm < 0.55 ? 0 : Math.max(0, baseH * ((tm - 0.55) / 0.45) * 0.92);
           rampFeatures.push({
             type: 'Feature',
             properties: { base: hBase, height: hTop, fade: tm },
@@ -555,7 +555,13 @@
   function installLayers() {
     if (!styleReady) return;
     const pal = paletteFor(currentTheme);
-    registerArrowImage(currentTheme);
+    try {
+      registerArrowImage(currentTheme);
+    } catch (e) {
+      if (window.MapLibreBridge && window.MapLibreBridge.onLog) {
+        window.MapLibreBridge.onLog('arrow image skipped: ' + e);
+      }
+    }
 
     if (!map.getSource('flyover-piers')) {
       map.addSource('flyover-piers', { type: 'geojson', data: cachedPackGeo ? cachedPackGeo.piers : { type: 'FeatureCollection', features: [] } });
@@ -580,10 +586,10 @@
         source: 'flyover-ramps',
         minzoom: 13.5,
         paint: {
-          'fill-extrusion-color': pal.deckRamp,
+          'fill-extrusion-color': ['interpolate', ['linear'], ['get', 'fade'], 0, '#cbd5e1', 0.45, pal.deckRamp, 1, pal.deck],
           'fill-extrusion-base': ['get', 'base'],
           'fill-extrusion-height': ['get', 'height'],
-          'fill-extrusion-opacity': ['interpolate', ['linear'], ['get', 'fade'], 0, 0.3, 0.35, 0.72, 1, pal.deckOpacity],
+          'fill-extrusion-opacity': pal.deckOpacity,
         },
       });
     }
@@ -784,12 +790,39 @@
     }
   }
 
+  let restoreTimer = null;
+  function scheduleLayerRestore() {
+    if (restoreTimer) { clearInterval(restoreTimer); restoreTimer = null; }
+    let attempts = 0;
+    restoreTimer = setInterval(() => {
+      attempts++;
+      if (map.isStyleLoaded() || attempts >= 8) {
+        styleReady = true;
+        try {
+          installLayers();
+          applyPackToMap();
+          if (cachedRoutePayload) window.setRoutePayload(cachedRoutePayload);
+        } catch (_) {}
+      }
+      const ok = map.getLayer('flyover-decks-3d') && map.getLayer('flyover-ramps-3d') && map.getLayer('active-route-line');
+      if (ok && cachedPackGeo) {
+        clearInterval(restoreTimer);
+        restoreTimer = null;
+      } else if (attempts >= 20) {
+        clearInterval(restoreTimer);
+        restoreTimer = null;
+      }
+    }, 180);
+  }
+
   function applyTheme(theme, notify) {
-    currentTheme = (theme === 'light' || theme === 'satellite') ? theme : 'grey';
+    const next = (theme === 'light' || theme === 'satellite') ? theme : 'grey';
+    currentTheme = next;
     updateThemeUi(currentTheme);
     resolveStyle(currentTheme).then(styleObj => {
       styleReady = false;
-      map.setStyle(styleObj);
+      map.setStyle(styleObj, { diff: false });
+      scheduleLayerRestore();
     });
     if (notify && window.MapLibreBridge && window.MapLibreBridge.onThemeChanged) {
       window.MapLibreBridge.onThemeChanged(currentTheme);
@@ -1000,9 +1033,13 @@
     styleReady = true;
     installLayers();
     badgeEl.style.display = 'block';
-    if (!cachedPackGeo) window.loadFlyoverPack();
-    else {
-      badgeEl.textContent = 'MapLibre 3D · ' + cachedPackGeo.decks.features.length + ' flyovers';
+    if (!cachedPackGeo) {
+      window.loadFlyoverPack();
+    } else {
+      applyPackToMap();
+    }
+    if (cachedRoutePayload) {
+      window.setRoutePayload(cachedRoutePayload);
     }
   });
 
