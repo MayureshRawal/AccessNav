@@ -358,6 +358,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var mapLibreZoom = 16.5
     private var mapLibreBearing = 0.0
     private var mapLibrePitch = 58.0
+    private var mapLibreTheme = "light"
     private var flyoverZoomAvailable: Boolean? = null
     private val flyover3dVisible get() = flyover3dOn && flyoverZoomAvailable != false
     private var flyover3dLoading = false
@@ -3061,6 +3062,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             val northFlag = if (timelineNorthUp) "true" else "false"
             val durMs = if (animate) 95 else 0
             jsEval("stepPracticeScooter(${point.point.latitude}, ${point.point.longitude}, ${point.bearing}, $recenter, $tiltDeg, $northFlag, $durMs, ${point.segment}, ${point.point.latitude}, ${point.point.longitude});")
+            if (mapLibreOn && mapLibreReady) {
+                mapLibreWebView?.evaluateJavascript(
+                    "if (window.setRider) window.setRider(${point.point.latitude}, ${point.point.longitude}, ${point.bearing}, $recenter, $tiltDeg, $northFlag, $durMs);",
+                    null,
+                )
+            }
             return
         }
         val pos = currentPos ?: return
@@ -3075,6 +3082,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val northFlag = if (northUpLocked) "true" else "false"
         val offsetFraction = if (isNav && followScooter) riderCameraOffset() else 0f
         jsEval("updateScooter(${pos.latitude}, ${pos.longitude}, $currentBearing, $lock, $tiltDeg, $navFlag, $northFlag, $offsetFraction);")
+        if (mapLibreOn && mapLibreReady) {
+            mapLibreWebView?.evaluateJavascript(
+                "if (window.setRider) window.setRider(${pos.latitude}, ${pos.longitude}, $currentBearing, $lock, $tiltDeg, $northFlag, ${if (animate) 280 else 0});",
+                null,
+            )
+        }
         pushRouteProgressToJs(force = false)
     }
 
@@ -3918,6 +3931,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val trafficKnown = trafficIntervals.isNotEmpty() || routeOptions.getOrNull(chosenIndex)?.trafficAware == true
         val fuelsArr = buildFuelMarkersJsonArray()
         jsEval("setRoute(${arr}, ${spansArr}, ${altsArr}, ${fuelsArr}, ${dest.latitude}, ${dest.longitude}, $escaped, $fitFlag, $lastProgressSegIdx, ${lastProgressPoint?.latitude ?: "null"}, ${lastProgressPoint?.longitude ?: "null"}, ${activeLabelObj}, $showRouteVehicles, $trafficKnown);")
+        if (mapLibreOn && mapLibreReady) {
+            val mlPayload = JSONObject()
+                .put("pts", arr)
+                .put("spans", spansArr)
+                .put("alts", altsArr)
+                .put("dest", JSONObject().put("lat", dest.latitude).put("lng", dest.longitude))
+                .put("fit", fitCamera)
+            mapLibreWebView?.evaluateJavascript("if (window.setRoutePayload) window.setRoutePayload($mlPayload);", null)
+        }
         pushBikeRestrictions(points, alts)
         fetchRoadLevels(points)
     }
@@ -4045,18 +4067,54 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun syncMapLibreOverlays() {
         val wv = mapLibreWebView ?: return
         if (!mapLibreReady) return
+        wv.evaluateJavascript("if (window.setTraffic) window.setTraffic($trafficOn);", null)
         val pts = activeRoutePoints
+        val d = destPos
         if (pts.size >= 2) {
             val arr = JSONArray()
             for (p in pts) arr.put(JSONObject().put("lat", p.latitude).put("lng", p.longitude))
-            wv.evaluateJavascript("if (window.setRoute) window.setRoute($arr);", null)
+            val spansArr = JSONArray()
+            for (sp in RouteTrafficLogic.buildColoredSpans(pts.size, activeTrafficIntervals)) {
+                val code = when (sp.speed) {
+                    RouteTrafficLogic.TrafficSpeed.SLOW -> 1
+                    RouteTrafficLogic.TrafficSpeed.TRAFFIC_JAM -> 2
+                    else -> 3
+                }
+                spansArr.put(JSONObject().put("s", sp.startIdx).put("e", sp.endIdx).put("c", code))
+            }
+            val altsArr = JSONArray()
+            routeOptions.forEachIndexed { idx, r ->
+                if (idx != selectedRouteIndex && r.points.size >= 2) {
+                    val rPts = JSONArray()
+                    for (p in r.points) rPts.put(JSONObject().put("lat", p.latitude).put("lng", p.longitude))
+                    val otherRoutePoints = routeOptions.filterIndexed { otherIdx, _ -> otherIdx != idx }.map { it.points }
+                    val altMid = firstRouteDivergencePoint(r.points, otherRoutePoints)
+                    altsArr.put(
+                        JSONObject()
+                            .put("idx", idx)
+                            .put("pts", rPts)
+                            .put("midLat", altMid.latitude)
+                            .put("midLng", altMid.longitude)
+                            .put("l2", formatDist(r.distanceMeters.toDouble())),
+                    )
+                }
+            }
+            val payload = JSONObject()
+                .put("pts", arr)
+                .put("spans", spansArr)
+                .put("alts", altsArr)
+                .put("fit", false)
+            if (d != null) payload.put("dest", JSONObject().put("lat", d.latitude).put("lng", d.longitude))
+            wv.evaluateJavascript("if (window.setRoutePayload) window.setRoutePayload($payload);", null)
         } else {
             wv.evaluateJavascript("if (window.setRoute) window.setRoute(null);", null)
         }
         currentPos?.let { p ->
-            wv.evaluateJavascript("if (window.setRider) window.setRider(${p.latitude}, ${p.longitude});", null)
+            wv.evaluateJavascript(
+                "if (window.setRider) window.setRider(${p.latitude}, ${p.longitude}, $currentBearing, false, $mapLibrePitch, $northUpLocked, 0);",
+                null,
+            )
         }
-        val d = destPos
         if (d != null) {
             wv.evaluateJavascript("if (window.setDest) window.setDest(${d.latitude}, ${d.longitude});", null)
         } else {
@@ -4069,15 +4127,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val existing = mapLibreWebView
         if (existing != null) {
             existing.visibility = View.VISIBLE
+            val effTheme = if (satelliteOn) "satellite" else mapLibreTheme
             existing.evaluateJavascript(
-                "if (window.setCamera) window.setCamera($initLat, $initLng, $initZoom, $initPitch, $initBearing);",
+                "if (window.setMapTheme) window.setMapTheme('$effTheme'); if (window.setCamera) window.setCamera($initLat, $initLng, $initZoom, $initPitch, $initBearing);",
                 null,
             )
             syncMapLibreOverlays()
             return
         }
         val wv = WebView(host).apply {
-            setBackgroundColor(0xFF0B1018.toInt())
+            setBackgroundColor(0xFF1E2430.toInt())
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.useWideViewPort = true
@@ -4107,6 +4166,43 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     mapLibreZoom = zoom
                     mapLibreBearing = bearing
                     mapLibrePitch = pitch
+                    host.runOnUiThread {
+                        mapHeadingDeg = (((bearing % 360.0) + 360.0) % 360.0).toFloat()
+                        compassBtn.setHeading(mapHeadingDeg, northUpLocked)
+                    }
+                }
+
+                @JavascriptInterface
+                fun onUserPan() {
+                    host.runOnUiThread {
+                        if (followScooter) {
+                            followScooter = false
+                            updateControlPills()
+                        }
+                    }
+                }
+
+                @JavascriptInterface
+                fun onSelectAltRoute(idx: Int) {
+                    host.runOnUiThread {
+                        if (practiceRide == null && idx in routeOptions.indices && idx != selectedRouteIndex) {
+                            previewRouteOption(idx)
+                        }
+                    }
+                }
+
+                @JavascriptInterface
+                fun onThemeChanged(theme: String) {
+                    host.runOnUiThread {
+                        if (theme == "satellite") {
+                            satelliteOn = true
+                        } else {
+                            satelliteOn = false
+                            mapLibreTheme = if (theme == "light") "light" else "grey"
+                        }
+                        jsEval("setSatellite($satelliteOn);")
+                        updateControlPills()
+                    }
                 }
 
                 @JavascriptInterface
@@ -4176,7 +4272,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             mapLibreWebView = null
             return
         }
-        val initScript = "<script>window.__INIT__={lat:$initLat,lng:$initLng,zoom:$initZoom,pitch:$initPitch,bearing:$initBearing};</script>"
+        val initScript = "<script>window.__INIT__={lat:$initLat,lng:$initLng,zoom:$initZoom,pitch:$initPitch,bearing:$initBearing,theme:'$mapLibreTheme',satellite:$satelliteOn,traffic:$trafficOn};</script>"
         val injected = html.replace("</head>", "$initScript</head>")
         api3dContainer.addView(wv, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         wv.loadDataWithBaseURL("https://localhost/", injected, "text/html", "UTF-8", null)
@@ -5218,6 +5314,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         northUpLocked = !northUpLocked
         if (northUpLocked) {
             jsEval("setCameraHeading(0);")
+            if (mapLibreOn && mapLibreReady) {
+                mapLibreWebView?.evaluateJavascript("if (window.setHeading) window.setHeading(0);", null)
+            }
             mapHeadingDeg = 0f
             compassBtn.setHeading(0f, true)
             host.toast("Compass: North-up (tap again to follow)")
@@ -5295,6 +5394,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun toggleSatellite() {
         satelliteOn = !satelliteOn
         jsEval("setSatellite($satelliteOn);")
+        if (mapLibreOn && mapLibreReady) {
+            val effTheme = if (satelliteOn) "satellite" else mapLibreTheme
+            mapLibreWebView?.evaluateJavascript("if (window.setMapTheme) window.setMapTheme('$effTheme');", null)
+        }
         updateControlPills()
         host.toast(if (satelliteOn) "Satellite view ON" else "Standard vector map")
     }
@@ -5307,6 +5410,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     satelliteOn = false
                     jsEval("setSatellite(false);")
                 }
+                if (mapLibreOn && mapLibreReady) {
+                    mapLibreWebView?.evaluateJavascript("if (window.setMapTheme) window.setMapTheme('$mapLibreTheme');", null)
+                }
                 if (mode != Mode.API_3D) confirmAndEnter3dMode() else updateControlPills()
                 host.toast("3D Vector Map")
             }
@@ -5314,6 +5420,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 if (!satelliteOn) {
                     satelliteOn = true
                     jsEval("setSatellite(true);")
+                }
+                if (mapLibreOn && mapLibreReady) {
+                    mapLibreWebView?.evaluateJavascript("if (window.setMapTheme) window.setMapTheme('satellite');", null)
                 }
                 if (mode != Mode.API_3D) confirmAndEnter3dMode() else updateControlPills()
                 host.toast("Satellite Hybrid Map")
@@ -5545,6 +5654,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun toggleTraffic() {
         trafficOn = !trafficOn
         jsEval("setTraffic($trafficOn);")
+        if (mapLibreOn && mapLibreReady) {
+            mapLibreWebView?.evaluateJavascript("if (window.setTraffic) window.setTraffic($trafficOn);", null)
+        }
         updateControlPills()
     }
 
@@ -5586,6 +5698,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             val tilt = if (!is3dTilt) 0 else if (isNav) 56 else 46
             val zoom = if (isNav) 18.2 else 17.5
             jsEval("focusMyLocation(${pos.latitude}, ${pos.longitude}, $currentBearing, $tilt, $zoom, ${if (northUpLocked) "true" else "false"});")
+            if (mapLibreOn && mapLibreReady) {
+                val targetBearing = if (northUpLocked) 0f else currentBearing
+                mapLibreWebView?.evaluateJavascript(
+                    "if (window.setRider) window.setRider(${pos.latitude}, ${pos.longitude}, $currentBearing, false, $tilt, $northUpLocked, 0); if (window.setCamera) window.setCamera(${pos.latitude}, ${pos.longitude}, $zoom, $tilt, $targetBearing);",
+                    null,
+                )
+            }
             host.toast("Your location · ${String.format(Locale.US, "%.4f, %.4f", pos.latitude, pos.longitude)}")
         } else {
             host.toast("Acquiring GPS location…")

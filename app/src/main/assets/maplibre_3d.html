@@ -12,25 +12,67 @@
     padding: 0;
     width: 100%;
     height: 100%;
-    background: #0b1018;
+    background: #1e2430;
     overflow: hidden;
     touch-action: none;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   }
+  #themeBar {
+    position: fixed;
+    top: 70px;
+    left: 12px;
+    z-index: 12;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 999px;
+    background: rgba(30, 36, 48, 0.84);
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    backdrop-filter: blur(8px);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+  }
+  #themeBar.light {
+    background: rgba(255, 255, 255, 0.9);
+    border-color: rgba(15, 23, 42, 0.16);
+  }
+  .tbtn {
+    border: 0;
+    background: transparent;
+    color: #e2e8f0;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 5px 10px;
+    border-radius: 999px;
+    cursor: pointer;
+    letter-spacing: 0.2px;
+  }
+  #themeBar.light .tbtn {
+    color: #334155;
+  }
+  .tbtn.active {
+    background: #0ea5e9;
+    color: #ffffff !important;
+  }
   #badge {
     position: fixed;
-    top: 10px;
-    left: 10px;
+    top: 108px;
+    left: 12px;
     z-index: 10;
-    padding: 4px 10px;
+    padding: 3px 9px;
     border-radius: 999px;
-    background: rgba(15, 23, 42, 0.82);
-    border: 1px solid rgba(103, 232, 249, 0.45);
+    background: rgba(30, 36, 48, 0.78);
+    border: 1px solid rgba(103, 232, 249, 0.38);
     color: #cffafe;
-    font-size: 11px;
+    font-size: 10px;
     font-weight: 600;
     pointer-events: none;
     display: none;
+  }
+  #badge.light {
+    background: rgba(255, 255, 255, 0.88);
+    border-color: rgba(14, 165, 233, 0.45);
+    color: #0f172a;
   }
   #error {
     position: fixed;
@@ -38,7 +80,7 @@
     display: none;
     align-items: center;
     justify-content: center;
-    background: #0b1018;
+    background: #1e2430;
     color: #e2e8f0;
     text-align: center;
     padding: 24px;
@@ -49,12 +91,20 @@
 </head>
 <body>
 <div id="map"></div>
+<div id="themeBar">
+  <button class="tbtn" data-theme="light">Light</button>
+  <button class="tbtn active" data-theme="grey">Grey</button>
+  <button class="tbtn" data-theme="satellite">Sat</button>
+</div>
 <div id="badge">MapLibre 3D · OSM Matched</div>
 <div id="error"></div>
 <script>
 (function () {
   const errorEl = document.getElementById('error');
   const badgeEl = document.getElementById('badge');
+  const themeBarEl = document.getElementById('themeBar');
+  const themeButtons = Array.from(document.querySelectorAll('.tbtn'));
+
   function showError(msg) {
     errorEl.style.display = 'flex';
     errorEl.textContent = msg;
@@ -67,10 +117,170 @@
     return;
   }
 
-  const init = window.__INIT__ || { lat: 19.2403, lng: 72.9756, zoom: 16.5, pitch: 58, bearing: 0 };
+  const init = window.__INIT__ || {
+    lat: 19.2403, lng: 72.9756, zoom: 16.5, pitch: 58, bearing: 0,
+    theme: 'grey', satellite: false, traffic: false,
+  };
+
+  let currentTheme = init.satellite ? 'satellite' : (init.theme || 'light');
+  let trafficOn = !!init.traffic;
+  let styleReady = false;
+  let cachedPackGeo = null;
+  let cachedPackCount = 0;
+  let cachedRoutePayload = null;
+  let riderMarker = null;
+  let riderEl = null;
+  let destMarker = null;
+  let altMarkers = [];
+  let lastRiderBearing = 0;
+  let lastMapBearing = init.bearing || 0;
+  let programmaticMove = false;
+  let darkStyleCache = null;
+
+  function paletteFor(theme) {
+    if (theme === 'light') {
+      return {
+        deck: '#64748b',
+        deckRamp: '#94a3b8',
+        deckOpacity: 0.9,
+        pier: '#94a3b8',
+        line: '#f8fafc',
+        arrowFill: '#ffffff',
+        arrowStroke: '#0f172a',
+        labelText: '#0f172a',
+        labelHalo: '#ffffff',
+        building: '#cbd5e1',
+        buildingOpacity: 0.55,
+      };
+    }
+    if (theme === 'satellite') {
+      return {
+        deck: '#475569',
+        deckRamp: '#64748b',
+        deckOpacity: 0.86,
+        pier: '#94a3b8',
+        line: '#e2e8f0',
+        arrowFill: '#38bdf8',
+        arrowStroke: '#0f172a',
+        labelText: '#f8fafc',
+        labelHalo: '#0f172a',
+        building: '#334155',
+        buildingOpacity: 0.35,
+      };
+    }
+    // Soft grey-dark theme (less harsh than pitch black)
+    return {
+      deck: '#5b6b82',
+      deckRamp: '#73859e',
+      deckOpacity: 0.92,
+      pier: '#94a3b8',
+      line: '#e2e8f0',
+      arrowFill: '#7dd3fc',
+      arrowStroke: '#0f172a',
+      labelText: '#f1f5f9',
+      labelHalo: '#1e2430',
+      building: '#475569',
+      buildingOpacity: 0.55,
+    };
+  }
+
+  function updateThemeUi(theme) {
+    const isLight = theme === 'light';
+    themeBarEl.classList.toggle('light', isLight);
+    badgeEl.classList.toggle('light', isLight);
+    themeButtons.forEach(b => b.classList.toggle('active', b.dataset.theme === theme));
+  }
+
+  function satelliteStyle() {
+    return {
+      version: 8,
+      glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
+      sources: {
+        esri: {
+          type: 'raster',
+          tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
+          tileSize: 256,
+          maxzoom: 19,
+        },
+        openmaptiles: {
+          type: 'vector',
+          url: 'https://tiles.openfreemap.org/planet',
+        },
+      },
+      layers: [
+        { id: 'bg', type: 'background', paint: { 'background-color': '#1e2430' } },
+        { id: 'satellite-tiles', type: 'raster', source: 'esri', minzoom: 0, maxzoom: 22 },
+        {
+          id: 'sat-road-labels',
+          type: 'symbol',
+          source: 'openmaptiles',
+          'source-layer': 'transportation_name',
+          minzoom: 13,
+          layout: {
+            'symbol-placement': 'line',
+            'text-field': ['coalesce', ['get', 'name:en'], ['get', 'name']],
+            'text-size': 11,
+            'text-font': ['Noto Sans Regular'],
+          },
+          paint: {
+            'text-color': '#f8fafc',
+            'text-halo-color': 'rgba(15,23,42,0.85)',
+            'text-halo-width': 1.4,
+          },
+        },
+      ],
+    };
+  }
+
+  function softenDarkStyle(style) {
+    const copy = JSON.parse(JSON.stringify(style));
+    if (!Array.isArray(copy.layers)) return copy;
+    for (const l of copy.layers) {
+      const id = String(l.id || '').toLowerCase();
+      l.paint = l.paint || {};
+      if (l.type === 'background') {
+        l.paint['background-color'] = '#2a313e';
+      } else if (l.type === 'fill') {
+        if (id.includes('water')) l.paint['fill-color'] = '#244563';
+        else if (id.includes('park') || id.includes('wood') || id.includes('grass') || id.includes('green')) l.paint['fill-color'] = '#2b4238';
+        else if (id.includes('building')) l.paint['fill-color'] = '#404b5e';
+        else if (id.includes('residential') || id.includes('landuse') || id.includes('landcover') || id.includes('industrial')) l.paint['fill-color'] = '#313947';
+      } else if (l.type === 'line') {
+        if (id.includes('motorway') || id.includes('trunk')) {
+          if (l.paint['line-color']) l.paint['line-color'] = '#5c6b82';
+        } else if (id.includes('primary') || id.includes('secondary')) {
+          if (l.paint['line-color']) l.paint['line-color'] = '#505e73';
+        } else if (id.includes('road') || id.includes('street') || id.includes('minor') || id.includes('service')) {
+          if (l.paint['line-color']) l.paint['line-color'] = '#434f61';
+        }
+      } else if (l.type === 'symbol') {
+        if (l.paint['text-color']) l.paint['text-color'] = '#e2e8f0';
+        if (l.paint['text-halo-color']) l.paint['text-halo-color'] = '#1f2633';
+      }
+    }
+    return copy;
+  }
+
+  function resolveStyle(theme) {
+    if (theme === 'light') {
+      return Promise.resolve('https://tiles.openfreemap.org/styles/liberty');
+    }
+    if (theme === 'satellite') {
+      return Promise.resolve(satelliteStyle());
+    }
+    if (darkStyleCache) return Promise.resolve(darkStyleCache);
+    return fetch('https://tiles.openfreemap.org/styles/dark')
+      .then(r => r.json())
+      .then(s => {
+        darkStyleCache = softenDarkStyle(s);
+        return darkStyleCache;
+      })
+      .catch(() => 'https://tiles.openfreemap.org/styles/dark');
+  }
+
   const map = new maplibregl.Map({
     container: 'map',
-    style: 'https://tiles.openfreemap.org/styles/dark',
+    style: 'https://tiles.openfreemap.org/styles/liberty',
     center: [init.lng, init.lat],
     zoom: Math.max(12, Math.min(20, init.zoom || 16.5)),
     pitch: Math.max(0, Math.min(65, init.pitch ?? 58)),
@@ -80,17 +290,45 @@
     attributionControl: false,
   });
 
-  let packLoaded = false;
-  let routeData = null;
-  let riderMarker = null;
-  let destMarker = null;
-  let styleReady = false;
-
   function distM(a, b) {
     const r = Math.PI / 180;
     const dLat = (b[1] - a[1]) * 111320;
     const dLng = (b[0] - a[0]) * 111320 * Math.cos(((a[1] + b[1]) * 0.5) * r);
     return Math.hypot(dLat, dLng);
+  }
+
+  function cumDistances(coords) {
+    const cum = [0];
+    for (let i = 1; i < coords.length; i++) {
+      cum.push(cum[i - 1] + distM(coords[i - 1], coords[i]));
+    }
+    return cum;
+  }
+
+  function sliceCoords(coords, cum, d0, d1) {
+    const total = cum[cum.length - 1];
+    const start = Math.max(0, Math.min(total, d0));
+    const end = Math.max(start, Math.min(total, d1));
+    if (end - start < 0.4) return [];
+    const out = [];
+    for (let i = 0; i < coords.length - 1; i++) {
+      const a = cum[i], b = cum[i + 1];
+      if (b < start || a > end) continue;
+      const seg = b - a;
+      const t0 = seg > 0 ? Math.max(0, (start - a) / seg) : 0;
+      const t1 = seg > 0 ? Math.min(1, (end - a) / seg) : 1;
+      const p0 = [
+        coords[i][0] + (coords[i + 1][0] - coords[i][0]) * t0,
+        coords[i][1] + (coords[i + 1][1] - coords[i][1]) * t0,
+      ];
+      const p1 = [
+        coords[i][0] + (coords[i + 1][0] - coords[i][0]) * t1,
+        coords[i][1] + (coords[i + 1][1] - coords[i][1]) * t1,
+      ];
+      if (out.length === 0) out.push(p0);
+      out.push(p1);
+    }
+    return out;
   }
 
   function offsetRibbon(coords, halfW) {
@@ -131,128 +369,278 @@
 
   function buildGeoJson(pack) {
     const deckFeatures = [];
+    const rampFeatures = [];
     const pierFeatures = [];
     const labelFeatures = [];
-    const lineFeatures = [];
-    const decks = Array.isArray(pack && pack.decks) ? pack.decks : [];
+    const oneWayLines = [];
+    const twoWayLines = [];
+    const rawDecks = Array.isArray(pack && pack.decks) ? pack.decks : [];
 
-    for (let i = 0; i < decks.length; i++) {
-      const d = decks[i];
+    // Count endpoint OSM node IDs so connected flyover joints stay flush at full height
+    const nodeCount = new Map();
+    for (let i = 0; i < rawDecks.length; i++) {
+      const d = rawDecks[i];
+      if (!d || !Array.isArray(d.nd) || d.nd.length < 2) continue;
+      const first = d.nd[0];
+      const last = d.nd[d.nd.length - 1];
+      nodeCount.set(first, (nodeCount.get(first) || 0) + 1);
+      nodeCount.set(last, (nodeCount.get(last) || 0) + 1);
+    }
+
+    for (let i = 0; i < rawDecks.length; i++) {
+      const d = rawDecks[i];
       if (!d || !Array.isArray(d.p) || d.p.length < 4) continue;
-      const layer = Math.max(0, d.l || 1);
+      // Pack schema: y = layer, l = lanes, o = 1 (oneWay), nd = OSM node IDs, x = crossings, n = name
+      const layer = Math.max(0, d.y != null ? d.y : (d.layer || 1));
       if (layer <= 0) continue;
+      const oneWay = d.o === 1 || d.o === true;
+      const lanes = d.l != null ? d.l : (oneWay ? 2 : 4);
+      const name = d.n || '';
+
       const coords = [];
       for (let j = 0; j < d.p.length; j += 2) {
         coords.push([d.p[j + 1], d.p[j]]);
       }
       if (coords.length < 2) continue;
-      const lanes = d.ln || (d.o ? 2 : 4);
-      const halfW = lanes * 1.55 + 0.55;
+
+      const cum = cumDistances(coords);
+      const total = cum[cum.length - 1];
+      if (total < 6) continue;
+
+      const nd = Array.isArray(d.nd) ? d.nd : [];
+      const startOpen = nd.length < 2 || (nodeCount.get(nd[0]) || 0) <= 1;
+      const endOpen = nd.length < 2 || (nodeCount.get(nd[nd.length - 1]) || 0) <= 1;
+
+      const halfW = Math.min(7.5, Math.max(2.6, lanes * 1.45 + 0.45));
       const baseH = layer * 6.0;
       const topH = baseH + 1.25;
-      const poly = offsetRibbon(coords, halfW);
-      if (poly) {
-        deckFeatures.push({
-          type: 'Feature',
-          properties: { base: baseH, height: topH, layer, name: d.n || '' },
-          geometry: { type: 'Polygon', coordinates: [poly] },
-        });
-      }
-      lineFeatures.push({
-        type: 'Feature',
-        properties: { oneWay: !!d.o, layer },
-        geometry: { type: 'LineString', coordinates: coords },
-      });
 
-      // Open-air concrete piers spaced every ~44m, skipping crossing roads
+      const maxRamp = Math.min(68, total * 0.42);
+      const startRampLen = startOpen && total > 35 ? maxRamp : 0;
+      const endRampLen = endOpen && total > 35 ? maxRamp : 0;
+      const midStart = startRampLen;
+      const midEnd = total - endRampLen;
+
+      // Stepped fading on-ramp (start)
+      if (startRampLen > 6) {
+        const steps = 9;
+        for (let s = 0; s < steps; s++) {
+          const t0 = s / steps;
+          const t1 = (s + 1) / steps;
+          const tm = (t0 + t1) * 0.5;
+          const slice = sliceCoords(coords, cum, startRampLen * t0, startRampLen * t1 + 0.5);
+          const poly = offsetRibbon(slice, halfW * (0.86 + 0.14 * tm));
+          if (!poly) continue;
+          const hTop = Math.max(0.45, topH * tm);
+          // Lower 55% of ramp is solid retaining abutment down to ground; upper part opens up
+          const hBase = tm < 0.55 ? 0 : Math.max(0, baseH * ((tm - 0.55) / 0.45) * 0.9);
+          rampFeatures.push({
+            type: 'Feature',
+            properties: { base: hBase, height: hTop, fade: tm },
+            geometry: { type: 'Polygon', coordinates: [poly] },
+          });
+        }
+      }
+
+      // Elevated hollow middle span
+      if (midEnd - midStart > 1) {
+        const midSlice = sliceCoords(coords, cum, Math.max(0, midStart - 0.5), Math.min(total, midEnd + 0.5));
+        const poly = offsetRibbon(midSlice, halfW);
+        if (poly) {
+          deckFeatures.push({
+            type: 'Feature',
+            properties: { base: baseH, height: topH, layer, name },
+            geometry: { type: 'Polygon', coordinates: [poly] },
+          });
+        }
+      }
+
+      // Stepped fading off-ramp (end)
+      if (endRampLen > 6) {
+        const steps = 9;
+        for (let s = 0; s < steps; s++) {
+          const t0 = s / steps;
+          const t1 = (s + 1) / steps;
+          const tm = 1 - (t0 + t1) * 0.5;
+          const slice = sliceCoords(coords, cum, midEnd + endRampLen * t0 - 0.5, midEnd + endRampLen * t1);
+          const poly = offsetRibbon(slice, halfW * (0.86 + 0.14 * tm));
+          if (!poly) continue;
+          const hTop = Math.max(0.45, topH * tm);
+          const hBase = tm < 0.55 ? 0 : Math.max(0, baseH * ((tm - 0.55) / 0.45) * 0.9);
+          rampFeatures.push({
+            type: 'Feature',
+            properties: { base: hBase, height: hTop, fade: tm },
+            geometry: { type: 'Polygon', coordinates: [poly] },
+          });
+        }
+      }
+
+      const lineFeat = {
+        type: 'Feature',
+        properties: { oneWay, layer },
+        geometry: { type: 'LineString', coordinates: coords },
+      };
+      if (oneWay) oneWayLines.push(lineFeat);
+      else twoWayLines.push(lineFeat);
+
+      // Open-air concrete piers strictly along elevated middle span, skipping crossing roads
       const crossings = Array.isArray(d.x) ? d.x : [];
-      let cum = 0;
-      let nextPier = 44;
+      let nextPier = Math.max(midStart + 18, 28);
       for (let k = 1; k < coords.length; k++) {
-        const segLen = distM(coords[k - 1], coords[k]);
-        while (cum + segLen >= nextPier) {
-          const t = segLen > 0 ? (nextPier - cum) / segLen : 0;
+        const segA = cum[k - 1];
+        const segB = cum[k];
+        const segLen = segB - segA;
+        while (nextPier <= midEnd - 14 && segB >= nextPier) {
+          const t = segLen > 0 ? (nextPier - segA) / segLen : 0;
           const pLng = coords[k - 1][0] + (coords[k][0] - coords[k - 1][0]) * t;
           const pLat = coords[k - 1][1] + (coords[k][1] - coords[k - 1][1]) * t;
           const blocked = crossings.some(x => Math.abs((x[0] || 0) - nextPier) < 14);
-          if (!blocked && nextPier > 28) {
+          if (!blocked) {
             pierFeatures.push({
               type: 'Feature',
               properties: { base: 0, height: baseH },
-              geometry: { type: 'Polygon', coordinates: [squareAt(pLng, pLat, d.o ? 1.1 : 1.45)] },
+              geometry: { type: 'Polygon', coordinates: [squareAt(pLng, pLat, oneWay ? 1.0 : 1.35)] },
             });
           }
-          nextPier += 44;
+          nextPier += 42;
         }
-        cum += segLen;
       }
 
-      if (d.n && coords.length >= 2) {
+      if (name && coords.length >= 2) {
         const mid = coords[Math.floor(coords.length / 2)];
         labelFeatures.push({
           type: 'Feature',
-          properties: { name: d.n },
+          properties: { name },
           geometry: { type: 'Point', coordinates: mid },
         });
       }
     }
+
     return {
       decks: { type: 'FeatureCollection', features: deckFeatures },
+      ramps: { type: 'FeatureCollection', features: rampFeatures },
       piers: { type: 'FeatureCollection', features: pierFeatures },
-      lines: { type: 'FeatureCollection', features: lineFeatures },
+      oneWayLines: { type: 'FeatureCollection', features: oneWayLines },
+      twoWayLines: { type: 'FeatureCollection', features: twoWayLines },
+      allLines: { type: 'FeatureCollection', features: oneWayLines.concat(twoWayLines) },
       labels: { type: 'FeatureCollection', features: labelFeatures },
     };
   }
 
+  function registerArrowImage(theme) {
+    const pal = paletteFor(theme);
+    const size = 28;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, size, size);
+    ctx.beginPath();
+    // Pointing RIGHT (+X) so MapLibre symbol-placement:'line' aligns it with road direction
+    ctx.moveTo(6, 6);
+    ctx.lineTo(22, 14);
+    ctx.lineTo(6, 22);
+    ctx.lineTo(10, 14);
+    ctx.closePath();
+    ctx.fillStyle = pal.arrowFill;
+    ctx.fill();
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = pal.arrowStroke;
+    ctx.stroke();
+    const imgData = ctx.getImageData(0, 0, size, size);
+    if (map.hasImage('accessnav-arrow')) map.removeImage('accessnav-arrow');
+    map.addImage('accessnav-arrow', { width: size, height: size, data: new Uint8Array(imgData.data.buffer) });
+  }
+
   function installLayers() {
     if (!styleReady) return;
+    const pal = paletteFor(currentTheme);
+    registerArrowImage(currentTheme);
+
     if (!map.getSource('flyover-piers')) {
-      map.addSource('flyover-piers', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      map.addSource('flyover-piers', { type: 'geojson', data: cachedPackGeo ? cachedPackGeo.piers : { type: 'FeatureCollection', features: [] } });
       map.addLayer({
         id: 'flyover-piers-3d',
         type: 'fill-extrusion',
         source: 'flyover-piers',
-        minzoom: 14.2,
+        minzoom: 14.0,
         paint: {
-          'fill-extrusion-color': '#64748b',
+          'fill-extrusion-color': pal.pier,
           'fill-extrusion-base': ['get', 'base'],
           'fill-extrusion-height': ['get', 'height'],
           'fill-extrusion-opacity': 0.92,
         },
       });
     }
+    if (!map.getSource('flyover-ramps')) {
+      map.addSource('flyover-ramps', { type: 'geojson', data: cachedPackGeo ? cachedPackGeo.ramps : { type: 'FeatureCollection', features: [] } });
+      map.addLayer({
+        id: 'flyover-ramps-3d',
+        type: 'fill-extrusion',
+        source: 'flyover-ramps',
+        minzoom: 13.5,
+        paint: {
+          'fill-extrusion-color': pal.deckRamp,
+          'fill-extrusion-base': ['get', 'base'],
+          'fill-extrusion-height': ['get', 'height'],
+          'fill-extrusion-opacity': ['interpolate', ['linear'], ['get', 'fade'], 0, 0.3, 0.35, 0.72, 1, pal.deckOpacity],
+        },
+      });
+    }
     if (!map.getSource('flyover-decks')) {
-      map.addSource('flyover-decks', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      map.addSource('flyover-decks', { type: 'geojson', data: cachedPackGeo ? cachedPackGeo.decks : { type: 'FeatureCollection', features: [] } });
       map.addLayer({
         id: 'flyover-decks-3d',
         type: 'fill-extrusion',
         source: 'flyover-decks',
         minzoom: 13.5,
         paint: {
-          'fill-extrusion-color': '#334155',
+          'fill-extrusion-color': pal.deck,
           'fill-extrusion-base': ['get', 'base'],
           'fill-extrusion-height': ['get', 'height'],
-          'fill-extrusion-opacity': 0.9,
+          'fill-extrusion-opacity': pal.deckOpacity,
         },
       });
     }
     if (!map.getSource('flyover-lines')) {
-      map.addSource('flyover-lines', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      map.addSource('flyover-lines', { type: 'geojson', data: cachedPackGeo ? cachedPackGeo.allLines : { type: 'FeatureCollection', features: [] } });
       map.addLayer({
         id: 'flyover-centerline',
         type: 'line',
         source: 'flyover-lines',
-        minzoom: 15.2,
+        minzoom: 15.0,
         paint: {
-          'line-color': '#cbd5e1',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 15, 0.8, 19, 1.8],
-          'line-dasharray': [2, 2],
-          'line-opacity': 0.55,
+          'line-color': pal.line,
+          'line-width': ['interpolate', ['linear'], ['zoom'], 15, 0.9, 19, 1.9],
+          'line-dasharray': [2, 2.2],
+          'line-opacity': 0.65,
+        },
+      });
+    }
+    if (!map.getSource('flyover-oneway')) {
+      map.addSource('flyover-oneway', { type: 'geojson', data: cachedPackGeo ? cachedPackGeo.oneWayLines : { type: 'FeatureCollection', features: [] } });
+      map.addLayer({
+        id: 'flyover-direction-arrows',
+        type: 'symbol',
+        source: 'flyover-oneway',
+        minzoom: 14.8,
+        layout: {
+          'symbol-placement': 'line',
+          'symbol-spacing': 58,
+          'icon-image': 'accessnav-arrow',
+          'icon-size': ['interpolate', ['linear'], ['zoom'], 14.8, 0.48, 18.5, 0.78],
+          'icon-rotation-alignment': 'map',
+          'icon-keep-upright': false,
+          'icon-allow-overlap': true,
+          'icon-ignore-placement': true,
+        },
+        paint: {
+          'icon-opacity': 0.92,
         },
       });
     }
     if (!map.getSource('flyover-labels')) {
-      map.addSource('flyover-labels', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      map.addSource('flyover-labels', { type: 'geojson', data: cachedPackGeo ? cachedPackGeo.labels : { type: 'FeatureCollection', features: [] } });
       map.addLayer({
         id: 'flyover-labels-layer',
         type: 'symbol',
@@ -261,15 +649,53 @@
         layout: {
           'text-field': ['get', 'name'],
           'text-size': 11,
+          'text-font': ['Noto Sans Regular'],
           'text-allow-overlap': false,
         },
         paint: {
-          'text-color': '#e2e8f0',
-          'text-halo-color': '#0f172a',
-          'text-halo-width': 1.4,
+          'text-color': pal.labelText,
+          'text-halo-color': pal.labelHalo,
+          'text-halo-width': 1.5,
         },
       });
     }
+
+    // Alternate routes
+    if (!map.getSource('alt-routes')) {
+      map.addSource('alt-routes', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      map.addLayer({
+        id: 'alt-routes-casing',
+        type: 'line',
+        source: 'alt-routes',
+        paint: {
+          'line-color': '#334155',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 12, 6, 18, 10],
+          'line-opacity': 0.75,
+        },
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+      });
+      map.addLayer({
+        id: 'alt-routes-line',
+        type: 'line',
+        source: 'alt-routes',
+        paint: {
+          'line-color': '#94a3b8',
+          'line-width': ['interpolate', ['linear'], ['zoom'], 12, 3.8, 18, 6.8],
+          'line-opacity': 0.92,
+        },
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+      });
+      map.on('click', 'alt-routes-line', function (e) {
+        const feat = e.features && e.features[0];
+        if (feat && feat.properties && typeof feat.properties.idx === 'number') {
+          if (window.MapLibreBridge && window.MapLibreBridge.onSelectAltRoute) {
+            window.MapLibreBridge.onSelectAltRoute(feat.properties.idx);
+          }
+        }
+      });
+    }
+
+    // Active best route (Google Maps blue)
     if (!map.getSource('active-route')) {
       map.addSource('active-route', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
       map.addLayer({
@@ -278,8 +704,8 @@
         source: 'active-route',
         paint: {
           'line-color': '#0d47a1',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 13, 6, 18, 11],
-          'line-opacity': 0.9,
+          'line-width': ['interpolate', ['linear'], ['zoom'], 12, 7.5, 18, 13],
+          'line-opacity': 0.94,
         },
         layout: { 'line-cap': 'round', 'line-join': 'round' },
       });
@@ -289,14 +715,31 @@
         source: 'active-route',
         paint: {
           'line-color': '#1a73e8',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 13, 3.8, 18, 7.2],
-          'line-opacity': 0.96,
+          'line-width': ['interpolate', ['linear'], ['zoom'], 12, 4.8, 18, 8.6],
+          'line-opacity': 0.98,
         },
         layout: { 'line-cap': 'round', 'line-join': 'round' },
       });
     }
-    // Add subtle 3D buildings if OpenFreeMap vector source exists.
-    if (map.getSource('openmaptiles') && !map.getLayer('accessnav-buildings-3d')) {
+
+    // Traffic spans overlaid on the active route (amber slow / red jam / green clear)
+    if (!map.getSource('route-traffic')) {
+      map.addSource('route-traffic', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      map.addLayer({
+        id: 'route-traffic-line',
+        type: 'line',
+        source: 'route-traffic',
+        paint: {
+          'line-color': ['match', ['get', 'c'], 1, '#f59e0b', 2, '#ef4444', 3, '#22c55e', '#1a73e8'],
+          'line-width': ['interpolate', ['linear'], ['zoom'], 12, 5.0, 18, 8.8],
+          'line-opacity': 0.98,
+        },
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+      });
+    }
+
+    // Subtle 3D buildings underneath flyovers
+    if (currentTheme !== 'satellite' && map.getSource('openmaptiles') && !map.getLayer('accessnav-buildings-3d')) {
       map.addLayer({
         id: 'accessnav-buildings-3d',
         type: 'fill-extrusion',
@@ -304,15 +747,41 @@
         'source-layer': 'building',
         minzoom: 14.5,
         paint: {
-          'fill-extrusion-color': '#1e293b',
+          'fill-extrusion-color': pal.building,
           'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 12],
           'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
-          'fill-extrusion-opacity': 0.55,
+          'fill-extrusion-opacity': pal.buildingOpacity,
         },
       }, 'flyover-piers-3d');
     }
-    if (routeData) window.setRoute(routeData);
+
+    if (cachedRoutePayload) window.setRoutePayload(cachedRoutePayload);
   }
+
+  function applyTheme(theme, notify) {
+    currentTheme = (theme === 'light' || theme === 'satellite') ? theme : 'grey';
+    updateThemeUi(currentTheme);
+    resolveStyle(currentTheme).then(styleObj => {
+      styleReady = false;
+      map.setStyle(styleObj);
+    });
+    if (notify && window.MapLibreBridge && window.MapLibreBridge.onThemeChanged) {
+      window.MapLibreBridge.onThemeChanged(currentTheme);
+    }
+  }
+
+  themeButtons.forEach(btn => {
+    btn.addEventListener('click', () => applyTheme(btn.dataset.theme, true));
+  });
+
+  window.setMapTheme = function (theme) {
+    applyTheme(theme, false);
+  };
+
+  window.setTraffic = function (on) {
+    trafficOn = !!on;
+    if (cachedRoutePayload) window.setRoutePayload(cachedRoutePayload);
+  };
 
   window.loadFlyoverPack = function () {
     if (!styleReady) return;
@@ -321,19 +790,22 @@
     fetch('https://localhost/__accessnav__/flyovers.json', { cache: 'no-store' })
       .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
       .then(pack => {
-        const gj = buildGeoJson(pack);
-        map.getSource('flyover-piers')?.setData(gj.piers);
-        map.getSource('flyover-decks')?.setData(gj.decks);
-        map.getSource('flyover-lines')?.setData(gj.lines);
-        map.getSource('flyover-labels')?.setData(gj.labels);
-        packLoaded = true;
-        badgeEl.textContent = 'MapLibre 3D · ' + gj.decks.features.length + ' OSM flyovers';
+        cachedPackGeo = buildGeoJson(pack);
+        cachedPackCount = cachedPackGeo.decks.features.length + cachedPackGeo.ramps.features.length;
+        map.getSource('flyover-piers')?.setData(cachedPackGeo.piers);
+        map.getSource('flyover-ramps')?.setData(cachedPackGeo.ramps);
+        map.getSource('flyover-decks')?.setData(cachedPackGeo.decks);
+        map.getSource('flyover-lines')?.setData(cachedPackGeo.allLines);
+        map.getSource('flyover-oneway')?.setData(cachedPackGeo.oneWayLines);
+        map.getSource('flyover-labels')?.setData(cachedPackGeo.labels);
+        const totalDecks = cachedPackGeo.decks.features.length;
+        badgeEl.textContent = 'MapLibre 3D · ' + totalDecks + ' flyovers';
         if (window.MapLibreBridge && window.MapLibreBridge.onPackLoaded) {
-          window.MapLibreBridge.onPackLoaded(gj.decks.features.length);
+          window.MapLibreBridge.onPackLoaded(totalDecks);
         }
       })
       .catch(err => {
-        badgeEl.textContent = 'MapLibre 3D · Download pack to show flyovers';
+        badgeEl.textContent = 'MapLibre 3D · Pack unavailable';
         if (window.MapLibreBridge && window.MapLibreBridge.onLog) {
           window.MapLibreBridge.onLog('MapLibre pack load failed: ' + err);
         }
@@ -342,12 +814,21 @@
 
   window.setCamera = function (lat, lng, zoom, pitch, bearing) {
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+    programmaticMove = true;
     map.jumpTo({
       center: [lng, lat],
       zoom: Number.isFinite(zoom) ? Math.max(12, Math.min(20, zoom)) : map.getZoom(),
       pitch: Number.isFinite(pitch) ? Math.max(0, Math.min(65, pitch)) : map.getPitch(),
       bearing: Number.isFinite(bearing) ? bearing : map.getBearing(),
     });
+    setTimeout(() => { programmaticMove = false; }, 120);
+  };
+
+  window.setHeading = function (bearing) {
+    if (!Number.isFinite(bearing)) return;
+    programmaticMove = true;
+    map.easeTo({ bearing, duration: 280 });
+    setTimeout(() => { programmaticMove = false; }, 320);
   };
 
   window.getCamera = function () {
@@ -355,34 +836,127 @@
     return JSON.stringify({ lat: c.lat, lng: c.lng, zoom: map.getZoom(), pitch: map.getPitch(), bearing: map.getBearing() });
   };
 
+  function clearAltMarkers() {
+    for (const m of altMarkers) m.remove();
+    altMarkers = [];
+  }
+
   window.setRoute = function (pts) {
-    routeData = Array.isArray(pts) ? pts : null;
-    if (!styleReady || !map.getSource('active-route')) return;
-    if (!routeData || routeData.length < 2) {
-      map.getSource('active-route').setData({ type: 'FeatureCollection', features: [] });
-      return;
-    }
-    map.getSource('active-route').setData({
-      type: 'FeatureCollection',
-      features: [{
-        type: 'Feature',
-        properties: {},
-        geometry: {
-          type: 'LineString',
-          coordinates: routeData.map(p => [p.lng, p.lat]),
-        },
-      }],
-    });
+    window.setRoutePayload({ pts: Array.isArray(pts) ? pts : [], spans: [], alts: [], fit: false });
   };
 
-  window.setRider = function (lat, lng) {
+  window.setRoutePayload = function (payload) {
+    cachedRoutePayload = payload || null;
+    if (!styleReady || !map.getSource('active-route')) return;
+    const pts = (payload && Array.isArray(payload.pts)) ? payload.pts : [];
+    const spans = (payload && Array.isArray(payload.spans)) ? payload.spans : [];
+    const alts = (payload && Array.isArray(payload.alts)) ? payload.alts : [];
+
+    // Active route
+    if (pts.length >= 2) {
+      map.getSource('active-route').setData({
+        type: 'FeatureCollection',
+        features: [{
+          type: 'Feature',
+          properties: {},
+          geometry: { type: 'LineString', coordinates: pts.map(p => [p.lng, p.lat]) },
+        }],
+      });
+    } else {
+      map.getSource('active-route').setData({ type: 'FeatureCollection', features: [] });
+    }
+
+    // Traffic spans on active route (always show jam/slow on route preview or when traffic is ON)
+    const trafficFeats = [];
+    if (pts.length >= 2 && spans.length > 0) {
+      for (const sp of spans) {
+        if (!sp || (sp.c !== 1 && sp.c !== 2 && !(trafficOn && sp.c === 3))) continue;
+        const sIdx = Math.max(0, Math.min(pts.length - 1, sp.s || 0));
+        const eIdx = Math.max(sIdx, Math.min(pts.length - 1, sp.e || 0));
+        if (eIdx <= sIdx) continue;
+        trafficFeats.push({
+          type: 'Feature',
+          properties: { c: sp.c },
+          geometry: { type: 'LineString', coordinates: pts.slice(sIdx, eIdx + 1).map(p => [p.lng, p.lat]) },
+        });
+      }
+    }
+    map.getSource('route-traffic')?.setData({ type: 'FeatureCollection', features: trafficFeats });
+
+    // Alternate routes + clickable distance pills
+    clearAltMarkers();
+    const altFeats = [];
+    for (const a of alts) {
+      if (!a || !Array.isArray(a.pts) || a.pts.length < 2) continue;
+      altFeats.push({
+        type: 'Feature',
+        properties: { idx: a.idx },
+        geometry: { type: 'LineString', coordinates: a.pts.map(p => [p.lng, p.lat]) },
+      });
+      if (Number.isFinite(a.midLat) && Number.isFinite(a.midLng) && a.l2) {
+        const el = document.createElement('div');
+        el.style.cssText = 'background:rgba(15,23,42,0.88);color:#f1f5f9;border:1px solid rgba(148,163,184,0.6);border-radius:10px;padding:3px 7px;font-size:11px;font-weight:700;cursor:pointer;white-space:nowrap;';
+        el.textContent = a.l2;
+        el.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          if (window.MapLibreBridge && window.MapLibreBridge.onSelectAltRoute) {
+            window.MapLibreBridge.onSelectAltRoute(a.idx);
+          }
+        });
+        altMarkers.push(new maplibregl.Marker({ element: el }).setLngLat([a.midLng, a.midLat]).addTo(map));
+      }
+    }
+    map.getSource('alt-routes')?.setData({ type: 'FeatureCollection', features: altFeats });
+
+    if (payload && payload.dest && Number.isFinite(payload.dest.lat) && Number.isFinite(payload.dest.lng)) {
+      window.setDest(payload.dest.lat, payload.dest.lng);
+    }
+
+    if (payload && payload.fit && pts.length >= 2) {
+      const bounds = new maplibregl.LngLatBounds();
+      for (const p of pts) bounds.extend([p.lng, p.lat]);
+      if (payload.dest && Number.isFinite(payload.dest.lat) && Number.isFinite(payload.dest.lng)) {
+        bounds.extend([payload.dest.lng, payload.dest.lat]);
+      }
+      programmaticMove = true;
+      map.fitBounds(bounds, { padding: { top: 140, bottom: 220, left: 56, right: 72 }, maxZoom: 17.2, duration: 500 });
+      setTimeout(() => { programmaticMove = false; }, 550);
+    }
+  };
+
+  function updateRiderRotation() {
+    if (!riderEl) return;
+    const rel = lastRiderBearing - lastMapBearing;
+    riderEl.style.transform = 'rotate(' + rel.toFixed(1) + 'deg)';
+  }
+
+  window.setRider = function (lat, lng, bearing, follow, pitch, northUp, durationMs) {
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+    if (Number.isFinite(bearing)) lastRiderBearing = bearing;
     if (!riderMarker) {
-      const el = document.createElement('div');
-      el.style.cssText = 'width:16px;height:16px;border-radius:50%;background:#38bdf8;border:3px solid #fff;box-shadow:0 0 10px rgba(56,189,248,0.85);';
-      riderMarker = new maplibregl.Marker({ element: el }).setLngLat([lng, lat]).addTo(map);
+      riderEl = document.createElement('div');
+      riderEl.style.cssText = 'width:34px;height:34px;display:flex;align-items:center;justify-content:center;pointer-events:none;transition:transform 0.1s linear;';
+      riderEl.innerHTML =
+        '<svg viewBox="0 0 36 36" width="32" height="32">' +
+        '<circle cx="18" cy="18" r="14" fill="rgba(26,115,232,0.22)"/>' +
+        '<path d="M18 4 L28 28 L18 22 L8 28 Z" fill="#1a73e8" stroke="#ffffff" stroke-width="2.4" stroke-linejoin="round"/>' +
+        '</svg>';
+      riderMarker = new maplibregl.Marker({ element: riderEl, alignment: 'map' }).setLngLat([lng, lat]).addTo(map);
     } else {
       riderMarker.setLngLat([lng, lat]);
+    }
+    updateRiderRotation();
+    if (follow) {
+      programmaticMove = true;
+      const targetBearing = northUp ? 0 : lastRiderBearing;
+      map.easeTo({
+        center: [lng, lat],
+        bearing: targetBearing,
+        pitch: Number.isFinite(pitch) ? Math.max(0, Math.min(65, pitch)) : map.getPitch(),
+        duration: Number.isFinite(durationMs) ? Math.max(0, Math.min(800, durationMs)) : 260,
+        easing: t => t,
+      });
+      setTimeout(() => { programmaticMove = false; }, 320);
     }
   };
 
@@ -392,23 +966,46 @@
       return;
     }
     if (!destMarker) {
-      destMarker = new maplibregl.Marker({ color: '#ef4444' }).setLngLat([lng, lat]).addTo(map);
+      destMarker = new maplibregl.Marker({ color: '#ea4335' }).setLngLat([lng, lat]).addTo(map);
     } else {
       destMarker.setLngLat([lng, lat]);
     }
   };
 
-  map.on('load', function () {
+  map.on('style.load', function () {
     styleReady = true;
     installLayers();
     badgeEl.style.display = 'block';
-    if (!packLoaded) window.loadFlyoverPack();
+    if (!cachedPackGeo) window.loadFlyoverPack();
+    else {
+      badgeEl.textContent = 'MapLibre 3D · ' + cachedPackGeo.decks.features.length + ' flyovers';
+    }
+  });
+
+  map.on('load', function () {
+    styleReady = true;
+    if (currentTheme !== 'light') {
+      applyTheme(currentTheme, false);
+    }
     if (window.MapLibreBridge && window.MapLibreBridge.onReady) {
       window.MapLibreBridge.onReady();
     }
   });
 
+  map.on('rotate', function () {
+    lastMapBearing = map.getBearing();
+    updateRiderRotation();
+  });
+
+  map.on('dragstart', function () {
+    if (!programmaticMove && window.MapLibreBridge && window.MapLibreBridge.onUserPan) {
+      window.MapLibreBridge.onUserPan();
+    }
+  });
+
   map.on('moveend', function () {
+    lastMapBearing = map.getBearing();
+    updateRiderRotation();
     if (window.MapLibreBridge && window.MapLibreBridge.onCamera) {
       const c = map.getCenter();
       window.MapLibreBridge.onCamera(c.lat, c.lng, map.getZoom(), map.getBearing(), map.getPitch());
@@ -420,6 +1017,8 @@
       window.MapLibreBridge.onLog('MapLibre: ' + (e.error.message || e.error));
     }
   });
+
+  updateThemeUi(currentTheme);
 })();
 </script>
 </body>
