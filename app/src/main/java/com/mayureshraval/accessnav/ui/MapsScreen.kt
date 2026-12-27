@@ -11237,6 +11237,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   const durMs = 360;
                   if (scooterAnim) cancelAnimationFrame(scooterAnim);
 
+                  let lastUpdTilt = -1;
+                  let lastUpdZoom = -1;
+                  let lastUpdRefreshMs = 0;
                   function tick(now) {
                     const p = Math.min(1, (now - startMs) / durMs);
                     const e = 1 - Math.pow(1 - p, 2); // smooth ease-out
@@ -11248,7 +11251,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     const pos = { lat: curMarkerLat, lng: curMarkerLng };
                     scooterMarker.setPosition(pos);
                     const relDeg = (curMarkerHead - curCamHead + 360) % 360;
-                    if (Math.abs(relDeg - lastRelDeg) >= 1.5 || p === 1) {
+                    if (Math.abs(relDeg - lastRelDeg) >= 2.0 || p === 1) {
                       lastRelDeg = relDeg;
                       scooterMarker.setIcon({
                         url: riderSvg(relDeg, currentTravelMode),
@@ -11257,16 +11260,28 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       });
                     }
                     if (recenter) {
-                      const cam = { center: pos, tilt: tiltDeg, heading: curCamHead };
+                      const cam = { center: pos };
+                      if (Math.abs(((curCamHead - (map.getHeading() || 0) + 540) % 360) - 180) >= 0.25 || p === 1) {
+                        cam.heading = curCamHead;
+                      }
+                      if (tiltDeg !== lastUpdTilt) {
+                        cam.tilt = tiltDeg;
+                        lastUpdTilt = tiltDeg;
+                      }
                       if (navMode) {
-                        cam.zoom = 18.2;
+                        const targetZoom = 18.2;
+                        if (Math.abs(targetZoom - lastUpdZoom) >= 0.05) {
+                          cam.zoom = targetZoom;
+                          lastUpdZoom = targetZoom;
+                        }
                         const projection = map.getProjection();
                         if (projection && offsetFraction) {
                           const center = projection.fromLatLngToPoint(new google.maps.LatLng(pos));
                           if (center) {
                             const rad = Math.PI / 180;
+                            const effZoom = map.getZoom() || targetZoom;
                             const offset = map.getDiv().clientHeight * offsetFraction /
-                              (Math.pow(2, cam.zoom) * Math.max(0.5, Math.cos(tiltDeg * rad)));
+                              (Math.pow(2, effZoom) * Math.max(0.5, Math.cos(tiltDeg * rad)));
                             cam.center = projection.fromPointToLatLng(new google.maps.Point(
                               center.x + offset * Math.sin(curCamHead * rad),
                               center.y - offset * Math.cos(curCamHead * rad)
@@ -11277,7 +11292,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       map.moveCamera(cam);
                       if (p === 1) AccessBridge.onCameraHeading(targetHeading);
                     }
-                    if (flyoverDeck && typeof flyoverDeck.refreshRider === 'function') {
+                    if ((p === 1 || now - lastUpdRefreshMs >= 120) && flyoverDeck && typeof flyoverDeck.refreshRider === 'function') {
+                      lastUpdRefreshMs = now;
                       flyoverDeck.refreshRider();
                     }
                     if (p < 1) scooterAnim = requestAnimationFrame(tick);
@@ -11310,10 +11326,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 let lastPracticeHeadingNotifyMs = 0;
                 let lastPracticeProgressSeg = -99;
                 let lastPracticeProgressAtMs = 0;
+                let lastPracZoom = -1;
+                let lastPracTilt = -1;
                 window.stepPracticeScooter = function(lat, lng, heading, recenter, tiltDeg, northUp, durMs, seg, pLat, pLng) {
                   if (!map || !scooterMarker) return;
                   const targetHdg = heading || 0;
                   const targetCamHead = recenter ? (northUp ? 0 : targetHdg) : (map.getHeading() || 0);
+                  const effTilt = tiltDeg || 0;
                   if (curMarkerLat === null || curMarkerLng === null || !durMs || durMs <= 0) {
                     if (scooterAnim) { cancelAnimationFrame(scooterAnim); scooterAnim = null; }
                     curMarkerLat = lat; curMarkerLng = lng;
@@ -11330,7 +11349,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       });
                     }
                     if (recenter) {
-                      map.moveCamera({ center: pos, zoom: 18.2, tilt: tiltDeg || 0, heading: curCamHead });
+                      lastPracZoom = 18.2;
+                      lastPracTilt = effTilt;
+                      map.moveCamera({ center: pos, zoom: 18.2, tilt: effTilt, heading: curCamHead });
                     }
                     if (seg !== lastPracticeProgressSeg || Math.abs(pLat - (progressPt?.lat || 0)) > 0.00005 || Math.abs(pLng - (progressPt?.lng || 0)) > 0.00005) {
                       lastPracticeProgressSeg = seg;
@@ -11359,7 +11380,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     const pos = { lat: curMarkerLat, lng: curMarkerLng };
                     scooterMarker.setPosition(pos);
                     const relDeg = (curMarkerHead - curCamHead + 360) % 360;
-                    const iconStep = (tiltDeg > 0) ? 6.0 : 3.5;
+                    const iconStep = (effTilt > 0) ? 6.0 : 3.5;
                     if (Math.abs(relDeg - lastRelDeg) >= iconStep || p === 1) {
                       lastRelDeg = relDeg;
                       scooterMarker.setIcon({
@@ -11369,7 +11390,19 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       });
                     }
                     if (recenter) {
-                      map.moveCamera({ center: pos, zoom: 18.2, tilt: tiltDeg || 0, heading: curCamHead });
+                      const cam = { center: pos };
+                      if (Math.abs(((curCamHead - (map.getHeading() || 0) + 540) % 360) - 180) >= 0.25 || p === 1) {
+                        cam.heading = curCamHead;
+                      }
+                      if (effTilt !== lastPracTilt) {
+                        cam.tilt = effTilt;
+                        lastPracTilt = effTilt;
+                      }
+                      if (Math.abs(18.2 - lastPracZoom) >= 0.05) {
+                        cam.zoom = 18.2;
+                        lastPracZoom = 18.2;
+                      }
+                      map.moveCamera(cam);
                     }
                     if (now - lastPracticeHeadingNotifyMs >= 300 || p === 1) {
                       lastPracticeHeadingNotifyMs = now;
