@@ -16,6 +16,7 @@ internal class RegionMap(ctx: Context) : WebView(ctx) {
     private var ready = false
     private var closed = false
     private var pending: String? = null
+    private var generation = 0
     @Volatile private var regions = emptyList<VectorRegions.Saved>()
 
     init {
@@ -24,16 +25,16 @@ internal class RegionMap(ctx: Context) : WebView(ctx) {
         settings.allowFileAccess = false
         setBackgroundColor(0xff192333.toInt())
         addJavascriptInterface(object {
-            @JavascriptInterface fun ready() { post {
-                if (!closed) {
+            @JavascriptInterface fun ready(page: Int) { post {
+                if (!closed && generation == page) {
                     ready = true
                     pending?.let { evaluateJavascript(it, null) }
                     pending = null
                 }
             } }
-            @JavascriptInterface fun position(mode: String, lat: Double, lng: Double,
+            @JavascriptInterface fun position(page: Int, mode: String, lat: Double, lng: Double,
                 south: Double, west: Double, north: Double, east: Double) {
-                post { if (!closed) onPosition(mode, lat, lng, south, west, north, east) }
+                post { if (!closed && generation == page) onPosition(mode, lat, lng, south, west, north, east) }
             }
         }, "Bridge")
         webViewClient = object : WebViewClient() {
@@ -41,7 +42,7 @@ internal class RegionMap(ctx: Context) : WebView(ctx) {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val url = request.url
                 if (url.scheme == "https" && url.host == "tiles.openfreemap.org" &&
-                    (url.path?.startsWith("/planet/") == true || url.path?.startsWith("/fonts/") == true)) return null
+                    (url.path == "/planet" || url.path?.startsWith("/planet/") == true || url.path?.startsWith("/fonts/") == true)) return null
                 val path = url.path.orEmpty().removePrefix("/")
                 val empty = WebResourceResponse("application/octet-stream", null, byteArrayOf().inputStream())
                 if (url.host != "offline.local") return empty
@@ -60,10 +61,11 @@ internal class RegionMap(ctx: Context) : WebView(ctx) {
         }
     }
 
-    fun start(lat: Double, lng: Double, template: String?, saved: List<VectorRegions.Saved>) {
+    fun start(lat: Double, lng: Double, online: Boolean, saved: List<VectorRegions.Saved>) {
         regions = saved
+        ready = false
         val config = JSONObject().put("light",Palette.isLight)
-            .put("template", template).put("center", JSONArray().put(lng).put(lat))
+            .put("online", online).put("page", ++generation).put("saved", saved.isNotEmpty()).put("center", JSONArray().put(lng).put(lat))
         val html = context.assets.open("libre/region.html").bufferedReader().use { it.readText() }
             .replace("</body>", "<script>start(${config.toString().replace("<", "\\u003c")})</script></body>")
         loadDataWithBaseURL("https://offline.local/", html, "text/html", "UTF-8", null)

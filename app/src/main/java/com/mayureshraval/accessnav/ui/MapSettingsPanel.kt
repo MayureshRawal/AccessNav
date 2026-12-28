@@ -19,6 +19,7 @@ internal class MapSettingsPanel(
     manage: () -> Unit,
     minimal: () -> Unit,
     close: (() -> Unit)? = null,
+    private val coverageVisible: () -> Boolean = { false },
 ) {
     private val status = label("",14f)
     private val storage = label("",12f)
@@ -74,12 +75,18 @@ internal class MapSettingsPanel(
     }
     private val manual = label("",14f).apply {
         clickable {
-            prefs.mapProvider = if (prefs.mapProvider==MapProvider.OFFLINE) prefs.onlineProvider else MapProvider.OFFLINE
+            prefs.mapProvider = if (prefs.mapProvider==MapProvider.OFFLINE || coverageVisible()) prefs.onlineProvider else MapProvider.OFFLINE
             prefs.mapsView3d=true
             prefs.minimalExplicit=false
             applyChange("provider")
         }
-        refreshers += { text = if (prefs.mapProvider==MapProvider.OFFLINE) "☑   Force offline mode" else "☐   Force offline mode" }
+        gravity = Gravity.CENTER
+        background = ui.pressable(Palette.INSET, 12, Palette.BORDER)
+        refreshers += {
+            val forced = prefs.mapProvider == MapProvider.OFFLINE
+            text = if (forced || coverageVisible()) "Use online map" else "Use downloaded map"
+            isSelected = forced
+        }
     }
     private val manager = ui.vstack(3,label("⇩   Manage offline maps    ›",15f),storage).apply {
         background=ui.pressable(Palette.INSET,14,Palette.BORDER)
@@ -111,6 +118,7 @@ internal class MapSettingsPanel(
             background=ui.rounded(Palette.INSET,12)
             setPadding(ui.dp(12),ui.dp(10),ui.dp(12),ui.dp(10))
         })
+        addView(manual)
         addView(section("Preferred online provider"))
         buttons.forEach { addView(it) }
         addView(divider())
@@ -124,7 +132,6 @@ internal class MapSettingsPanel(
         addView(divider())
         addView(section("Offline behaviour"))
         addView(toggle("Automatically switch to offline maps","auto",{prefs.autoOffline}) { prefs.autoOffline=it })
-        addView(manual)
         addView(manager)
         addView(label("⌖   Show downloaded coverage",14f).apply {
             clickable {
@@ -164,6 +171,6 @@ internal class MapSettingsPanel(
     }
     companion object {
         fun appearance(prefs: Prefs) = prefs.mapAppearance.takeUnless { it=="system" }
-            ?: if (Palette.isLight) "light" else "grey"
+            ?: "grey"
     }
 }

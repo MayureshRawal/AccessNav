@@ -1,4 +1,5 @@
 'use strict';
+let page = 0;
 const box = document.getElementById('box'), grip = document.getElementById('grip');
 let map, selection, custom, loaded = false;
 const geo = (type, coordinates) => ({type:'Feature', properties:{}, geometry:{type,coordinates}});
@@ -26,7 +27,7 @@ function report() {
     if (!loaded || !selection || selection.mode === 'ROUTE') return;
     const b=box.getBoundingClientRect(), a=map.unproject([b.left,b.bottom]), c=map.unproject([b.right,b.top]);
     const center=map.getCenter();
-    Bridge.position(selection.mode,center.lat,center.lng,a.lat,a.lng,c.lat,c.lng);
+    Bridge.position(page, selection.mode,center.lat,center.lng,a.lat,a.lng,c.lat,c.lng);
 }
 grip.onpointerdown = e => grip.setPointerCapture(e.pointerId);
 grip.onpointermove = e => {
@@ -51,9 +52,11 @@ function widthFor(r) {
     return ['interpolate',['exponential',2],['zoom'],0,pixels,20,pixels*1048576];
 }
 function start(config) {
+    page = config.page;
     const light=config.light;
     const empty={type:'FeatureCollection',features:[]};
-    const tiles=config.template || 'https://offline.local/tile/{z}/{x}/{y}';
+    const message = document.getElementById('msg');
+    message.textContent = config.online ? 'Loading streets…' : config.saved ? 'Downloaded streets' : 'Offline · No saved streets';
     const text=light?'#273653':'#f1f5ff', bg=light?'#e4e8eb':'#1b2534';
     const base=(id,layer,type,paint,extra={})=>({id,type,source:'base','source-layer':layer,paint,...extra});
     const label=(id,layer,minzoom,line)=>base(id,layer,'symbol',{'text-color':text,'text-halo-color':bg,'text-halo-width':1.5},{
@@ -77,14 +80,34 @@ function start(config) {
         {id:'corridor',type:'line',source:'areas',filter:lineFilter,layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':'#97b7ff','line-opacity':0.22,'line-width':12}},
         {id:'axis',type:'line',source:'areas',filter:lineFilter,paint:{'line-color':'#a2b3ff','line-width':3}},
         {id:'dot',type:'circle',source:'center',paint:{'circle-radius':6,'circle-color':'#5588ff','circle-stroke-width':2,'circle-stroke-color':'#fff'}});
-    const sources={base:{type:'vector',tiles:[tiles],maxzoom:14}};
+    const sources={base: config.online
+        ? {type:'vector',url:'https://tiles.openfreemap.org/planet'}
+        : {type:'vector',tiles:['https://offline.local/tile/{z}/{x}/{y}'],maxzoom:14}};
     for(const key of ['areas','center']) sources[key]={type:'geojson',data:empty};
-    map=new maplibregl.Map({container:'map',center:config.center,zoom:12,maxZoom:20,renderWorldCopies:false,
-        pitch:0,attributionControl:false,style:{version:8,sources,layers,
-            glyphs:config.template?'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf':'https://offline.local/font/{fontstack}/{range}'}});
-    map.addControl(new maplibregl.NavigationControl({showCompass:false}));
-    map.dragRotate.disable(); map.touchZoomRotate.disableRotation(); map.touchPitch.disable();
-    map.on('moveend',report);
-    map.on('click',e=>{if (!selection || selection.mode!=='ROUTE') map.jumpTo({center:e.lngLat});});
-    map.once('style.load',()=>{ loaded=true; Bridge.ready(); });
+    try {
+        map=new maplibregl.Map({container:'map',center:config.center,zoom:12,maxZoom:20,renderWorldCopies:false,
+            pitch:0,attributionControl:false,style:{version:8,sources,layers,
+                glyphs:config.online?'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf':'https://offline.local/font/{fontstack}/{range}'}});
+        map.addControl(new maplibregl.NavigationControl({showCompass:false}));
+        map.dragRotate.disable(); map.touchZoomRotate.disableRotation(); map.touchPitch.disable();
+        map.on('moveend',report);
+        map.on('click',e=>{if (!selection || selection.mode!=='ROUTE') map.jumpTo({center:e.lngLat});});
+    } catch (error) {
+        message.textContent = 'Map preview could not start';
+        return;
+    }
+    map.on('error', e => {
+        if (!config.online) return;
+        if (config.saved && map.getSource('base')?.setTiles) {
+            map.getSource('base').setTiles(['https://offline.local/tile/{z}/{x}/{y}']);
+            config.online = false;
+            message.textContent = 'Showing downloaded streets';
+        } else {
+            message.textContent = 'Streets unavailable · Check connection';
+        }
+    });
+    map.on('sourcedata', e => {
+        if (config.online && e.sourceId === 'base' && e.tile && e.isSourceLoaded) message.textContent = '';
+    });
+    map.once('style.load',()=>{ loaded=true; Bridge.ready(page); });
 }

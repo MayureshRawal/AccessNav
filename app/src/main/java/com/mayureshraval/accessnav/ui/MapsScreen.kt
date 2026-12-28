@@ -372,7 +372,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var googleScheme = ""
     private fun needsFallback() = MapAvailability.automatic(OfflineRouteCache.isNetworkAvailable(host),
         prefs.autoOffline, prefs.mapProvider == MapProvider.OFFLINE) { VectorRegions.hasMaps(host) }
-    private fun showFullMap() = MapAvailability.showMap(prefs.mapsView3d, prefs.minimalExplicit,
+    private fun showFullMap() = MapAvailability.showMap(!prefs.minimalExplicit, prefs.minimalExplicit,
         automaticFallback, showingCoverage, !hasApiKey && prefs.mapProvider == MapProvider.GOOGLE)
     private var mapLibreReady = false
     private var mapLibreWebView: WebView? = null
@@ -384,9 +384,15 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var mapLibreTheme = if (MapSettingsPanel.appearance(prefs) == "light") "light" else "grey"
     private var wasMapOffline = false
     private val networkChanged = Runnable {
-        if (!screenVisible || host.isDestroyed || mode != Mode.API_3D) return@Runnable
+        if (!screenVisible || host.isDestroyed) return@Runnable
         val offline = !OfflineRouteCache.isNetworkAvailable(host)
         val fallback = needsFallback()
+        if (mode != Mode.API_3D) {
+            wasMapOffline = offline
+            automaticFallback = fallback
+            if (showFullMap()) enter3dMode()
+            return@Runnable
+        }
         if (fallback != automaticFallback) {
             automaticFallback = fallback
             if (!showFullMap()) {
@@ -639,7 +645,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         minimumHeight=ui.dp(32)
         setPadding(ui.dp(7),ui.dp(4),ui.dp(7),ui.dp(4))
         isFocusable=true
-        setOnClickListener { toggleCoverage() }
+        setOnClickListener { if (offlineMode) toggleCoverage() else openMapStyle() }
     }
     private val offlineStyleButton = ui.text("Change map style",11.5f,Palette.ACCENT_SOFT,Ui.Weight.MEDIUM).apply {
         background=ui.pressable(Palette.SHEET,13,Palette.BORDER)
@@ -648,7 +654,19 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         isFocusable=true
         setOnClickListener { openMapStyle() }
     }
-    private fun openMapStyle() { satelliteCircleBtn.performClick() }
+    private fun openMapStyle() {
+        searchInput.clearFocus()
+        hideSuggestions()
+        (host.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+            ?.hideSoftInputFromWindow(searchInput.windowToken, 0)
+        if (!layerPopupOpen) satelliteCircleBtn.performClick()
+    }
+    private val searchLayersButton = ui.text("Layers", 13f, Palette.TEXT, Ui.Weight.MEDIUM).apply {
+        gravity = Gravity.CENTER
+        background = ui.pressable(Palette.SHEET, 13, Palette.BORDER)
+        visibility = View.GONE
+        setOnClickListener { openMapStyle() }
+    }
     private val layerPopupScroll = android.widget.ScrollView(ui.ctx).apply {
         visibility = View.GONE
         isFillViewport = false
@@ -1959,7 +1977,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
         mapPanel = MapSettingsPanel(ui, prefs, changed = { key ->
             when (key) {
-                "provider" -> { showingCoverage=false; selectMapProvider(prefs.mapProvider) }
+                "provider" -> {
+                    val provider = prefs.mapProvider
+                    if (showingCoverage) toggleCoverage()
+                    selectMapProvider(provider)
+                }
                 "coverage" -> {
                     prefs.coverageRequested = false
                     layerPopupOpen = false
@@ -1987,7 +2009,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }, close = {
             layerPopupOpen = false
             updateControlPills()
-        })
+        }, coverageVisible = { showingCoverage })
         layerPopupCard = ui.vstack(8, mapPanel.view,
             ui.button("Test ride", Ui.Btn.SECONDARY, 46) { startPractice() }
         ).apply {
@@ -2422,6 +2444,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         topStack.addView(LinearLayout(ui.ctx).apply {
             orientation=LinearLayout.HORIZONTAL
             addView(offlineCoverageButton,LinearLayout.LayoutParams(0,-2,1f))
+            addView(searchLayersButton,LinearLayout.LayoutParams(ui.dp(60),-1))
             addView(offlineStyleButton,LinearLayout.LayoutParams(ui.dp(84),-1).apply { marginStart=ui.dp(4) })
         })
         api3dContainer.addView(pinOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -2471,6 +2494,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             api3dContainer.visibility = View.VISIBLE
             promptedThisSession = true
         }
+        rootContainer.isFocusableInTouchMode = true
+        rootContainer.requestFocus()
         view = rootContainer
     }
 
@@ -4452,7 +4477,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         is3dTilt = prefs.mapTilt
         val style = MapSettingsPanel.appearance(prefs)
         satelliteOn = style == "satellite"
-        if (!satelliteOn) mapLibreTheme = style
+        mapLibreTheme = if (satelliteOn) prefs.lastVectorAppearance else style
         flyover3dOn = prefs.elevatedMap
         libreFlyovers = prefs.elevatedMap
         trafficOn = prefs.liveTraffic
@@ -7364,6 +7389,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             recenterPill.text = "⌖ Re-centre"
         }
         // Keep rightControlsCol (Compass, Layers/Traffic, 3D, Locate) in their original positions during Test Ride / Replay, hidden in immersive Ride mode.
+        searchLayersButton.visibility = if (hideForEditing) View.VISIBLE else View.GONE
         rightControlsCol.visibility = if (hideForEditing || hideAllPractice || (isRiding && prefs.ridingHideSideControls)) View.GONE else View.VISIBLE
         // Keep bottomStack visible (carrying circular speedometer + Re-centre pill) floating cleanly above Ride Player.
         bottomStack.visibility = if (hideForEditing) View.GONE else View.VISIBLE

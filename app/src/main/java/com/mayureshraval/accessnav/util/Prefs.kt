@@ -28,17 +28,21 @@ class Prefs(context: Context) {
         }
     }
 
+    // The manual override lasts for this app session. Cold starts use connectivity again.
+    private var manualOffline = false
     var mapProvider: MapProvider
-        get() = MapProvider.entries.firstOrNull { it.name == sp.getString("map_provider", null) } ?: MapProvider.GOOGLE
+        get() = if (manualOffline) MapProvider.OFFLINE else onlineProvider
         set(value) {
-            val edit = sp.edit().putString("map_provider", value.name)
-            if (value != MapProvider.OFFLINE) edit.putString("online_provider", value.name)
-            edit.apply()
+            manualOffline = value == MapProvider.OFFLINE
+            if (!manualOffline) sp.edit().putString("map_provider", value.name).apply()
         }
 
     val onlineProvider: MapProvider
-        get() = if (mapProvider != MapProvider.OFFLINE) mapProvider
-            else if (sp.getString("online_provider", null) == "MAPLIBRE") MapProvider.MAPLIBRE else MapProvider.GOOGLE
+        get() {
+            val stored = sp.getString("map_provider", null)
+            val provider = if (stored == "OFFLINE") sp.getString("online_provider", null) else stored
+            return if (provider == "MAPLIBRE") MapProvider.MAPLIBRE else MapProvider.GOOGLE
+        }
 
     var coverageRequested: Boolean
         get() = sp.getBoolean("show_map_coverage", false)
@@ -58,7 +62,14 @@ class Prefs(context: Context) {
 
     var mapAppearance: String
         get() = sp.getString("map_appearance", null) ?: "system"
-        set(value) = sp.edit().putString("map_appearance", value).apply()
+        set(value) {
+            val edit = sp.edit().putString("map_appearance", value)
+            if (value == "light" || value == "grey") edit.putString("map_vector_appearance", value)
+            edit.apply()
+        }
+
+    val lastVectorAppearance: String
+        get() = if (sp.getString("map_vector_appearance", null) == "light") "light" else "grey"
 
     var elevatedMap: Boolean
         get() = sp.getBoolean("map_elevated", false)

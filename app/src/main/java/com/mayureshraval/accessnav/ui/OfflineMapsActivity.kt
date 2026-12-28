@@ -75,8 +75,9 @@ class OfflineMapsActivity : Activity() {
     private var revision = 0
     private var scan = 0
     private val planner = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private var previewOnline: Boolean? = null
     private val network = object : ConnectivityManager.NetworkCallback() {
-        private fun refresh() = runOnUiThread { if (!isDestroyed) updateStatus() }
+        private fun refresh() = runOnUiThread { if (!isDestroyed) { updateStatus(); loadPreview() } }
         override fun onLost(network: Network) = refresh()
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = refresh()
     }
@@ -211,14 +212,19 @@ class OfflineMapsActivity : Activity() {
         refreshStorageUi()
         refresh(true)
         if (intent.getBooleanExtra(EXTRA_ROUTE,false)) changeMode(MapRegion.Mode.ROUTE)
+        loadPreview()
+    }
+
+    private fun loadPreview() {
+        val online = OfflineRouteCache.isNetworkAvailable(this)
+        if (previewOnline == online) return
+        previewOnline = online
         thread {
             val saved = VectorRegions.list(applicationContext)
-            val template = if (OfflineRouteCache.isNetworkAvailable(applicationContext)) runCatching { VectorRegions.template() }.getOrNull() else null
             runOnUiThread {
-                if (!isDestroyed) {
-                    preview.start(anchor.first,anchor.second,template=template,saved=saved)
-                    if (template == null && saved.isEmpty()) toast("Map preview unavailable. Check your connection.")
-                }
+                if (isDestroyed || previewOnline != online) return@runOnUiThread
+                preview.start(anchor.first, anchor.second, online, saved)
+                preview.select(selection, fit = true)
             }
         }
     }
