@@ -101,7 +101,7 @@
 <div id="badge" style="display:none !important;">MapLibre 3D · OSM Matched</div>
 <div id="error"></div>
 <script>
-(function () {
+(async function () {
   const errorEl = document.getElementById('error');
   const badgeEl = document.getElementById('badge');
   const themeBarEl = document.getElementById('themeBar');
@@ -263,9 +263,19 @@
       .catch(() => 'https://tiles.openfreemap.org/styles/dark');
   }
 
+  // Apply the same contrast adjustments on an offline cold start as on a theme switch.
+  let initialStyle = 'https://tiles.openfreemap.org/styles/liberty';
+  if (init.local) {
+    try {
+      initialStyle = await resolveStyle(currentTheme);
+    } catch (err) {
+      showError('Saved style unavailable. Update this region in Manage offline maps.');
+      return;
+    }
+  }
   const map = new maplibregl.Map({
     container: 'map',
-    style: init.local ? 'https://localhost/local/' + (currentTheme==='light'?'light':'dark')+'.json' : 'https://tiles.openfreemap.org/styles/liberty',
+    style: initialStyle,
     center: [init.lng, init.lat],
     zoom: Math.max(0, Math.min(20, init.zoom || 16.5)),
     pitch: Math.max(0, Math.min(65, init.pitch ?? 58)),
@@ -851,7 +861,8 @@
     resolveStyle(currentTheme).then(styleObj => {
       styleReady = false;
       map.setStyle(styleObj, { diff: false });
-      scheduleLayerRestore();
+      // Local JSON emits style.load directly. Avoid rebuilding the deck pack twice.
+      if (!init.local) scheduleLayerRestore();
     });
     if (notify && window.MapLibreBridge && window.MapLibreBridge.onThemeChanged) {
       window.MapLibreBridge.onThemeChanged(currentTheme);
