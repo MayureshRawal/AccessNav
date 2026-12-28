@@ -641,6 +641,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         isFocusable=true
         setOnClickListener { toggleCoverage() }
     }
+    private val offlineStyleButton = ui.text("Change map style",11.5f,Palette.ACCENT_SOFT,Ui.Weight.MEDIUM).apply {
+        background=ui.pressable(Palette.SHEET,13,Palette.BORDER)
+        gravity=Gravity.CENTER
+        visibility=View.GONE
+        isFocusable=true
+        setOnClickListener { openMapStyle() }
+    }
+    private fun openMapStyle() { satelliteCircleBtn.performClick() }
     private val layerPopupScroll = android.widget.ScrollView(ui.ctx).apply {
         visibility = View.GONE
         isFillViewport = false
@@ -2411,7 +2419,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             addView(bottomSheet, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         api3dContainer.addView(offlineView, FrameLayout.LayoutParams(-1, -1))
-        topStack.addView(offlineCoverageButton)
+        topStack.addView(LinearLayout(ui.ctx).apply {
+            orientation=LinearLayout.HORIZONTAL
+            addView(offlineCoverageButton,LinearLayout.LayoutParams(0,-2,1f))
+            addView(offlineStyleButton,LinearLayout.LayoutParams(ui.dp(84),-1).apply { marginStart=ui.dp(4) })
+        })
         api3dContainer.addView(pinOverlay, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         topStack.elevation = ui.dp(24).toFloat()
         topStack.bringToFront()
@@ -4259,6 +4271,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     host.runOnUiThread {
                         if (mapLibreWebView !== this@apply) return@runOnUiThread
                         mapLibreReady = true
+                        updateMapStatus()
                         syncMapLibreOverlays()
                         updateCoverage(fitWhenReady)
                         fitWhenReady=false
@@ -4497,7 +4510,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             lastReliableFix?.let { mapLibreLat=it.lat; mapLibreLng=it.lng; cameraKnown=true }
         }
         val previous = localMaps.regions.map { it.dir }
-        localMaps.regions = if (offlineMode) VectorRegions.list(host) else emptyList()
+        val oldRegions = localMaps.regions.associateBy { it.dir }
+        localMaps.regions = if (offlineMode) VectorRegions.list(host).map { fresh ->
+            oldRegions[fresh.dir]?.takeIf { it.name == fresh.name } ?: fresh
+        } else emptyList()
         legacyAvailable = offlineMode && localMaps.regions.isEmpty() && VectorRegions.hasMaps(host)
         val useLocal = offlineMode && localMaps.regions.isNotEmpty()
         if (localRenderer != useLocal || (useLocal && previous != localMaps.regions.map { it.dir })) {
@@ -4515,7 +4531,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             val saved=localMaps.regions
             kotlin.concurrent.thread {
                 saved.forEach { it.checkResources() }
-                host.runOnUiThread { if (screenVisible && !host.isDestroyed) updateMapStatus() }
+                host.runOnUiThread {
+                    if (screenVisible && !host.isDestroyed) {
+                        updateMapStatus()
+                        if (showingCoverage) updateCoverage(false)
+                    }
+                }
             }
         }
         if (offlineMode) {
@@ -4603,7 +4624,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun updateCoverage(fit:Boolean) {
         if (!mapLibreReady || !localRenderer) return
-        val areas=JSONArray().apply { localMaps.regions.forEach { put(it.info) } }
+        val areas=JSONArray().apply { localMaps.regions.forEach { put(it.info.put("partial",it.incomplete)) } }
         mapLibreWebView?.evaluateJavascript("window.setCoverage($areas,$showingCoverage,$fit)",null)
     }
 
@@ -4617,14 +4638,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             !offlineMode -> (if(wasMapOffline) "No internet" else "Online") + " · " + prefs.onlineProvider.label
             !localRenderer -> if (legacyAvailable) "Offline · Legacy coverage" else "Offline · No saved maps"
             localMaps.missing || area?.incomplete == true -> "Offline · Partial coverage"
+            !mapLibreReady -> "Offline · Loading MapLibre"
             pos==null -> "Offline · MapLibre"
             area==null -> "Offline · Outside coverage"
             else -> "Offline · MapLibre · Within coverage"
         }
-        offlineCoverageButton.text = "$state · $gps" + when {
+        offlineStyleButton.visibility=if(localRenderer && !showingCoverage) View.VISIBLE else View.GONE
+        offlineCoverageButton.text = state + (if (localRenderer && !showingCoverage) "\n$gps · " else " · $gps") + when {
             showingCoverage -> "  ·  Hide coverage"
             offlineMode && !localRenderer -> " · View coverage"
-            offlineMode -> "\n" + (area?.name?.take(22) ?: "Local map") + "  ·  View coverage" +
+            offlineMode -> (area?.name?.take(22) ?: "Local map") + "  ·  View coverage" +
                 if (satelliteOn) " · Satellite online only" else ""
             else -> ""
         }

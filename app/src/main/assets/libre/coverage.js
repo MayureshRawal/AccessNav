@@ -4,7 +4,7 @@ function installCoverage(map, regions) {
     const line = (id,type,paint,filter,layout={})=>map.addLayer({id,type,source:'coverage',paint,filter,layout});
     regions.forEach((r,i)=>{
         const [w,s,e,n]=r.bounds;
-        const add=(type,coordinates)=>features.push({type:'Feature',properties:{i,name:r.name},geometry:{type,coordinates}});
+        const add=(type,coordinates)=>features.push({type:'Feature',properties:{i,name:r.name+(r.partial?' · Partial':''),color:r.partial?'#fbbf24':'#5eead4'},geometry:{type,coordinates}});
         if(r.mode==='ROUTE') add('LineString',r.points);
         else if(r.mode==='CUSTOM') add('Polygon',[[[w,s],[e,s],[e,n],[w,n],[w,s]]]);
         else {
@@ -19,12 +19,12 @@ function installCoverage(map, regions) {
             r.points[Math.floor(r.points.length/2)] : [(w+e)/2,(n+s)/2]);
     });
     map.addSource('coverage',{type:'geojson',data:{type:'FeatureCollection',features}});
-    line('areas','fill',{'fill-color':'#5eead4','fill-opacity':0.15,'fill-outline-color':'#5eead4'},['==','$type','Polygon']);
+    line('areas','fill',{'fill-color':['get','color'],'fill-opacity':0.15,'fill-outline-color':['get','color']},['==','$type','Polygon']);
     regions.forEach((r,i)=>{
         if(r.mode!=='ROUTE') return;
         const px=r.km*2000/(78271.52*Math.cos(r.points[0][1]*Math.PI/180));
         line('buffer'+i,'line',{'line-width':['interpolate',['exponential',2],['zoom'],0,px,20,px*1048576],
-            'line-color':'#5eead4','line-opacity':0.18},['all',['==','$type','LineString'],['==','i',i]],
+            'line-color':['get','color'],'line-opacity':0.18},['all',['==','$type','LineString'],['==','i',i]],
             {'line-cap':'round','line-join':'round'});
     });
     line('areaNames','symbol',{'text-color':'#ffffff','text-halo-color':'#101820','text-halo-width':2},['==','$type','Point'],

@@ -113,11 +113,12 @@ internal object VectorRegions {
     fun partial(ctx: Context, region: MapRegion) = File(root(ctx), "partial-" +
         java.util.UUID.nameUUIDFromBytes(metadata(region).toString().toByteArray()))
 
-    private fun validate(key: String, data: ByteArray) {
+    internal fun validate(path: String, data: ByteArray) {
+        val key = path.replace('/', '_') // Download keys and staged filenames must use the same checks.
         when {
             key.endsWith(".json") -> JSONObject(String(data, Charsets.UTF_8))
             key.endsWith(".png") -> require(data.size > 24 && data[1].toInt() == 80)
-            key.startsWith("font/") -> require(data.firstOrNull()?.toInt() == 10)
+            key.startsWith("font_") -> require(data.firstOrNull()?.toInt() == 10)
             else -> require(data.isEmpty() || data.first().toInt() == 26)
         }
     }
