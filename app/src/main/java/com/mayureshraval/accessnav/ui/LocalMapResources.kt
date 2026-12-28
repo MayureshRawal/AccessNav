@@ -6,7 +6,6 @@ import android.webkit.WebResourceResponse
 import com.mayureshraval.accessnav.nav.VectorRegions
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.zip.GZIPInputStream
 
 /** Local resources for the normal MapLibre renderer. Never send a cache miss to a remote host. */
 internal class LocalMapResources(private val ctx: Context) {
@@ -19,7 +18,7 @@ internal class LocalMapResources(private val ctx: Context) {
         val path = uri.path.orEmpty().removePrefix("/")
         if (path == "maplibre-gl.css" || path=="maplibre-gl.js") {
             return WebResourceResponse(if(path.endsWith("js")) "application/javascript" else "text/css",
-                "UTF-8",GZIPInputStream(ctx.assets.open("libre/$path.gz")))
+                "UTF-8",ctx.assets.open("libre/$path"))
         }
         if (path=="coverage.js") return WebResourceResponse("application/javascript","UTF-8",ctx.assets.open("libre/coverage.js"))
         if (!path.startsWith("local/")) return if (offline) empty else null

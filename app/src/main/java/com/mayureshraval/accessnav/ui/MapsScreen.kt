@@ -4387,7 +4387,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                         val file = FlyoverPackStore.packFile(host)
                         if (localRenderer && !FlyoverPackStore.localStatus(host).ready) {
                             return android.webkit.WebResourceResponse("application/json", "UTF-8",
-                                java.util.zip.GZIPInputStream(host.assets.open("mumbai_thane_150km_v5.json.gz")))
+                                host.assets.open("mumbai_thane_150km_v5.json"))
                         }
                         return if (file.exists() && file.length() > 1024L) {
                             android.webkit.WebResourceResponse(

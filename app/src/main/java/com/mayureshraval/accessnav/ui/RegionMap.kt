@@ -7,7 +7,6 @@ import android.webkit.*
 import com.mayureshraval.accessnav.nav.*
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.zip.GZIPInputStream
 
 /** Only packaged scripts execute here. The preview can request OpenFreeMap data.
  * The saved map intercepts every request and never needs a network connection. */
@@ -47,8 +46,7 @@ internal class RegionMap(ctx: Context) : WebView(ctx) {
                 val empty = WebResourceResponse("application/octet-stream", null, byteArrayOf().inputStream())
                 if (url.host != "offline.local") return empty
                 if (path in listOf("region.js","maplibre-gl.js","maplibre-gl.css")) {
-                    val data = if (path == "region.js") ctx.assets.open("libre/$path")
-                        else GZIPInputStream(ctx.assets.open("libre/$path.gz"))
+                    val data = ctx.assets.open("libre/$path")
                     return WebResourceResponse(if (path.endsWith("css")) "text/css" else "application/javascript", "UTF-8", data)
                 }
                 val key = when {
