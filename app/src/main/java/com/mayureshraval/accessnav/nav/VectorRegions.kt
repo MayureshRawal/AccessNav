@@ -22,6 +22,15 @@ internal object VectorRegions {
     data class Saved(val dir: File, val info: JSONObject) {
         val name get() = info.getString("name")
         val shape by lazy { decode(info) }
+        @Volatile var incomplete=false
+        val tileKeys by lazy { shape.tiles() }
+        fun checkResources():Boolean {
+            incomplete = !File(dir,"places.idx").exists() ||
+                resources.any { !File(dir,it).exists() } ||
+                ranges.any { !File(dir,"font_$it").exists() } ||
+                tileKeys.any { !File(dir,"tile_"+it.replace('/','_')).exists() }
+            return !incomplete
+        }
         fun contains(lat: Double,lng: Double) = shape.contains(lat,lng)
     }
 
@@ -33,7 +42,7 @@ internal object VectorRegions {
             runCatching {
                 val json = JSONObject(File(dir, "region.json").readText())
                 require(json.getJSONArray("bounds").length() == 4 && json.getString("name").isNotBlank())
-                Saved(dir, json)
+                Saved(dir, json).also { it.shape }
             }.getOrNull()
         }
 
@@ -145,7 +154,8 @@ internal object VectorRegions {
                 if (!file.exists()) {
                     require(dir.usableSpace > 10_000_000) { "Low storage. Free space and resume." }
                     val duplicate = existing.asSequence().map { File(it.dir,file.name) }.firstOrNull { it.exists() }
-                    if (duplicate != null && key.startsWith("tile/")) {
+                    if (duplicate != null && key.startsWith("tile/") && duplicate.parentFile != dir &&
+                        runCatching { GZIPInputStream(duplicate.inputStream()).use { validate(key,it.readBytes()) } }.isSuccess) {
                         runCatching { android.system.Os.link(duplicate.path, file.path) }
                     }
                     if (!file.exists()) {
@@ -189,6 +199,8 @@ internal object VectorRegions {
                 GZIPInputStream(file.inputStream().buffered()).use { validate(file.name,it.readBytes()) }
             progress("Indexing places",count,total,bytes)
             RegionPlaces.index(dir,region)
+            check(!cancelled()) { "Download paused" }
+            bytes += File(dir,"places.idx").length()
             meta.put("name",name).put("source",template).put("count",count).put("bytes",bytes)
             File(dir,"region.json").writeText(meta.toString())
             val final = File(root(ctx),"map-${System.currentTimeMillis()}")

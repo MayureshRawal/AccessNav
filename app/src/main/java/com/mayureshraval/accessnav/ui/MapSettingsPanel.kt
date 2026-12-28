@@ -30,6 +30,7 @@ internal class MapSettingsPanel(
             clickable {
                 prefs.mapProvider = provider
                 prefs.mapsView3d = true
+                prefs.minimalExplicit=false
                 applyChange("provider")
             }
             refreshers += { text = (if (prefs.onlineProvider==provider) "◉   " else "○   ") + provider.label }
@@ -75,6 +76,7 @@ internal class MapSettingsPanel(
         clickable {
             prefs.mapProvider = if (prefs.mapProvider==MapProvider.OFFLINE) prefs.onlineProvider else MapProvider.OFFLINE
             prefs.mapsView3d=true
+            prefs.minimalExplicit=false
             applyChange("provider")
         }
         refreshers += { text = if (prefs.mapProvider==MapProvider.OFFLINE) "☑   Force offline mode" else "☐   Force offline mode" }
@@ -128,6 +130,7 @@ internal class MapSettingsPanel(
             clickable {
                 prefs.coverageRequested=true
                 prefs.mapsView3d=true
+                prefs.minimalExplicit=false
                 applyChange("coverage")
             }
         })
@@ -135,7 +138,7 @@ internal class MapSettingsPanel(
     }
     private fun applyChange(key: String) {
         changed(key)
-        sync()
+        if(key=="provider" || key=="auto") refresh() else sync()
     }
     fun sync() = refreshers.forEach { it() }
     fun refresh() {
@@ -151,7 +154,7 @@ internal class MapSettingsPanel(
             val bytes=OfflineMapTiles.totalCacheBytes(ctx)
             view.post {
                 status.text=(if(online) "◉  Online" else "○  Offline") + when {
-                    prefs.mapProvider==MapProvider.OFFLINE -> " · Viewing downloads"
+                    prefs.mapProvider==MapProvider.OFFLINE && ready -> " · Viewing downloads"
                     ready -> " · Offline maps ready"
                     else -> " · No saved maps"
                 }

@@ -82,6 +82,7 @@ import com.mayureshraval.accessnav.nav.CachedRouteSnapshot
 import com.mayureshraval.accessnav.nav.CachedTurnStep
 import com.mayureshraval.accessnav.nav.OfflineMapTiles
 import com.mayureshraval.accessnav.nav.VectorRegions
+import com.mayureshraval.accessnav.nav.MapAvailability
 import com.mayureshraval.accessnav.nav.OfflineStreetMaps
 import com.mayureshraval.accessnav.util.MapProvider
 import com.mayureshraval.accessnav.nav.OfflineNavFallback
@@ -360,13 +361,19 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var automaticFallback = false
     private val localMaps = LocalMapResources(host)
     private var cameraKnown = false
+    private var applyTiltChange = false
     private var restoreGoogleCamera = false
+    private var legacyAvailable = false
+    private var savedCamera: DoubleArray? = null
+    private var followedBeforeCoverage = false
     @Volatile private var localRenderer = false
     private var fitWhenReady = false
     private val offlineMode get() = mode == Mode.API_3D && (showingCoverage || prefs.mapProvider == MapProvider.OFFLINE || automaticFallback)
     private var googleScheme = ""
-    private fun needsFallback() = prefs.autoOffline && prefs.mapProvider != MapProvider.OFFLINE &&
-        !OfflineRouteCache.isNetworkAvailable(host) && VectorRegions.hasMaps(host)
+    private fun needsFallback() = MapAvailability.automatic(OfflineRouteCache.isNetworkAvailable(host),
+        prefs.autoOffline, prefs.mapProvider == MapProvider.OFFLINE) { VectorRegions.hasMaps(host) }
+    private fun showFullMap() = MapAvailability.showMap(prefs.mapsView3d, prefs.minimalExplicit,
+        automaticFallback, showingCoverage, !hasApiKey && prefs.mapProvider == MapProvider.GOOGLE)
     private var mapLibreReady = false
     private var mapLibreWebView: WebView? = null
     private var mapLibreLat = 19.2403
@@ -382,14 +389,19 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val fallback = needsFallback()
         if (fallback != automaticFallback) {
             automaticFallback = fallback
+            if (!showFullMap()) {
+                switchToMinimal()
+                return@Runnable
+            }
             if (!fallback) restoreGoogleCamera = true
             applyMapProvider(fitOffline = false)
+            syncMapPreferences()
             resume3dMap()
             host.toast(if (fallback) "Offline · Using saved maps" else "Online · ${prefs.onlineProvider.label}")
         }
-        if (wasMapOffline && !offline && !offlineMode && !mapLibreOn) {
+        if (wasMapOffline && !offline && !offlineMode) {
             mapLibreWebView?.evaluateJavascript("if(window.onNetworkRestored) window.onNetworkRestored();", null)
-            if (mapReady) jsEval("setSatellite($satelliteOn);") else if (!mapLibreOn) webView?.reload()
+            if (mapReady) jsEval("setSatellite($satelliteOn);") else if (!mapLibreOn && webView?.progress==100) webView?.reload()
         }
         wasMapOffline = offline
         updateMapStatus()
@@ -398,7 +410,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val mapNetCallback = object : android.net.ConnectivityManager.NetworkCallback() {
         private fun schedule() {
             uiHandler.removeCallbacks(networkChanged)
-            uiHandler.postDelayed(networkChanged, 700)
+            uiHandler.postDelayed(networkChanged, if (wasMapOffline) 2200 else 700)
         }
         override fun onLost(network: android.net.Network) = schedule()
         override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) = schedule()
@@ -1949,7 +1961,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 "3d", "auto", "style" -> {
                     automaticFallback = needsFallback()
                     readMapPreferences()
-                    applyMapProvider(fitOffline = offlineMode && !followScooter)
+                    applyMapProvider(fitOffline = showingCoverage)
                     syncMapPreferences()
                 }
                 "vehicles" -> jsEval("window.setMapVehicles(${prefs.showMapVehicles});")
@@ -2441,7 +2453,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         viewsReady = true
         runCatching { mapConnectivityManager?.registerDefaultNetworkCallback(mapNetCallback) }
         restoreSavedNavSession()
-        if ((prefs.mapsView3d || (automaticFallback && !prefs.minimalExplicit)) && (hasApiKey || showingCoverage || automaticFallback || prefs.mapProvider != MapProvider.GOOGLE)) {
+        if (showFullMap()) {
             mode = Mode.API_3D
             minimalPage.visibility = View.GONE
             api3dContainer.visibility = View.VISIBLE
@@ -2460,13 +2472,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     override fun onShow() {
         screenVisible = true
         if (prefs.coverageRequested) {
+            rememberCoverageCamera()
             showingCoverage = true
             prefs.coverageRequested = false
         }
         wasMapOffline = !OfflineRouteCache.isNetworkAvailable(host)
         automaticFallback = needsFallback()
         readMapPreferences()
-        if (!prefs.mapsView3d && !automaticFallback && mode == Mode.API_3D) switchToMinimal()
+        if (!showFullMap() && mode == Mode.API_3D) switchToMinimal()
         NavRepository.setAppForeground(true)
         NavRepository.addListener(navListener)
         NavRepository.addExternalListener(externalNavListener)
@@ -2478,7 +2491,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         MusicControl.startListening(host, minMusicStrip.listener)
         MapsNavListener.refreshActive(host)
         voice.mode = prefs.voiceMode
-        if ((prefs.mapsView3d || (automaticFallback && !prefs.minimalExplicit)) && (hasApiKey || showingCoverage || automaticFallback || prefs.mapProvider != MapProvider.GOOGLE) && mode != Mode.API_3D) {
+        if (showFullMap() && mode != Mode.API_3D) {
             mode = Mode.API_3D
             minimalPage.visibility = View.GONE
             api3dContainer.visibility = View.VISIBLE
@@ -4359,6 +4372,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     val u = request?.url?.toString().orEmpty()
                     if (FlyoverPackStore.isVirtualPackUrl(u)) {
                         val file = FlyoverPackStore.packFile(host)
+                        if (localRenderer && !FlyoverPackStore.localStatus(host).ready) {
+                            return android.webkit.WebResourceResponse("application/json", "UTF-8",
+                                java.util.zip.GZIPInputStream(host.assets.open("mumbai_thane_150km_v5.json.gz")))
+                        }
                         return if (file.exists() && file.length() > 1024L) {
                             android.webkit.WebResourceResponse(
                                 "application/json",
@@ -4418,6 +4435,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun readMapPreferences() {
+        applyTiltChange = is3dTilt != prefs.mapTilt
         is3dTilt = prefs.mapTilt
         val style = MapSettingsPanel.appearance(prefs)
         satelliteOn = style == "satellite"
@@ -4428,11 +4446,20 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun syncMapPreferences() {
-        if (offlineMode) return
+        if (offlineMode) {
+            if (applyTiltChange && localRenderer && mapLibreReady)
+                mapLibreWebView?.evaluateJavascript("window.setMapPitch(${if (is3dTilt) 48 else 0})",null)
+            return
+        }
         jsEval("setTraffic($trafficOn);setSatellite($satelliteOn);window.setMapVehicles(${prefs.showMapVehicles});window.setFlyover3dEnabled($flyover3dOn);")
         if (mapLibreOn && mapLibreReady) {
             val theme = if (satelliteOn) "satellite" else mapLibreTheme
             mapLibreWebView?.evaluateJavascript("window.setMapTheme('$theme');window.setFlyoversVisible($libreFlyovers);", null)
+        }
+        if (applyTiltChange) {
+            val pitch = if(is3dTilt) 48 else 0
+            jsEval("setTilt($pitch);")
+            if (mapLibreOn && mapLibreReady) mapLibreWebView?.evaluateJavascript("window.setMapPitch($pitch)",null)
         }
         if (prefs.elevatedMap) loadBundledFlyoverPackAsync()
     }
@@ -4466,9 +4493,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun applyMapProvider(fitOffline: Boolean) {
         val provider = prefs.mapProvider
+        if (offlineMode && !showingCoverage && currentPos == null && !cameraKnown) {
+            lastReliableFix?.let { mapLibreLat=it.lat; mapLibreLng=it.lng; cameraKnown=true }
+        }
+        val previous = localMaps.regions.map { it.dir }
         localMaps.regions = if (offlineMode) VectorRegions.list(host) else emptyList()
+        legacyAvailable = offlineMode && localMaps.regions.isEmpty() && VectorRegions.hasMaps(host)
         val useLocal = offlineMode && localMaps.regions.isNotEmpty()
-        if (localRenderer != useLocal) {
+        if (localRenderer != useLocal || (useLocal && previous != localMaps.regions.map { it.dir })) {
             if (localRenderer && !showingCoverage) restoreGoogleCamera = true
             mapLibreWebView?.let { api3dContainer.removeView(it); it.destroy() }
             mapLibreWebView=null
@@ -4479,6 +4511,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         mapLibreOn = useLocal || (!offlineMode && provider == MapProvider.MAPLIBRE)
         offlineView.visibility = if (offlineMode && !useLocal) View.VISIBLE else View.GONE
         if (fitOffline) followScooter=false
+        if (useLocal && (previous != localMaps.regions.map { it.dir })) {
+            val saved=localMaps.regions
+            kotlin.concurrent.thread {
+                saved.forEach { it.checkResources() }
+                host.runOnUiThread { if (screenVisible && !host.isDestroyed) updateMapStatus() }
+            }
+        }
         if (offlineMode) {
             webView?.evaluateJavascript("if(window.setTrafficMapVisible)window.setTrafficMapVisible(false);",null)
             webView?.visibility=View.GONE
@@ -4486,13 +4525,14 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             if (!useLocal) {
                 mapLibreWebView?.visibility=View.GONE
                 mapLibreWebView?.onPause()
+                offlineView.highlight=showingCoverage
                 offlineView.reload(fitOffline || currentPos == null, satelliteOn)
                 syncOfflineMap()
                 return
             }
         } else {
-            if (hasApiKey) ensureWebMapCreated()
-            webView?.onResume()
+            if (hasApiKey && !mapLibreOn) ensureWebMapCreated()
+            if(mapLibreOn) webView?.onPause() else webView?.onResume()
             webView?.visibility = if (mapLibreOn) View.INVISIBLE else View.VISIBLE
         }
         if (mapLibreOn) {
@@ -4531,14 +4571,31 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         if (cameraKnown) jsEval("if(window.restoreCamera)window.restoreCamera($mapLibreLat,$mapLibreLng,${mapLibreZoom+1},$mapLibreBearing,$mapLibrePitch);")
     }
 
+    private fun rememberCoverageCamera() {
+        if (showingCoverage) return
+        followedBeforeCoverage=followScooter
+        if (cameraKnown) savedCamera=doubleArrayOf(mapLibreLat,mapLibreLng,mapLibreZoom,mapLibreBearing,mapLibrePitch)
+    }
+
     private fun toggleCoverage() {
+        if (!showingCoverage) rememberCoverageCamera()
         showingCoverage=!showingCoverage
         if (showingCoverage) {
             followScooter=false
             applyMapProvider(true)
         } else {
+            followScooter=followedBeforeCoverage
+            val camera=savedCamera
+            savedCamera=null
+            if(camera!=null) {
+                mapLibreLat=camera[0]; mapLibreLng=camera[1]; mapLibreZoom=camera[2]
+                mapLibreBearing=camera[3]; mapLibrePitch=camera[4]
+            }
             automaticFallback=needsFallback()
             applyMapProvider(false)
+            if(camera!=null && localRenderer) {
+                mapLibreWebView?.evaluateJavascript("window.setCamera($mapLibreLat,$mapLibreLng,$mapLibreZoom,$mapLibrePitch,$mapLibreBearing)",null)
+            }
             resume3dMap()
         }
         updateControlPills()
@@ -4551,21 +4608,22 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun updateMapStatus() {
-        val gps=if (lastReliableFix?.let { System.currentTimeMillis()-it.atMs in 0..15000 }==true) "GPS active" else "GPS waiting"
+        val gps=if (hasLocationPermission() && lastReliableFix?.let { System.currentTimeMillis()-it.atMs in 0..15000 }==true) "GPS active" else "GPS waiting"
         val pos=currentPos
         val area=localMaps.regions.firstOrNull {
             if(pos==null) false else it.contains(pos.latitude,pos.longitude)
         }
         val state=when {
             !offlineMode -> (if(wasMapOffline) "No internet" else "Online") + " · " + prefs.onlineProvider.label
-            !localRenderer -> if (VectorRegions.hasMaps(host)) "Offline · Legacy coverage" else "Offline · No saved maps"
-            localMaps.missing -> "Offline · Partial coverage"
+            !localRenderer -> if (legacyAvailable) "Offline · Legacy coverage" else "Offline · No saved maps"
+            localMaps.missing || area?.incomplete == true -> "Offline · Partial coverage"
             pos==null -> "Offline · MapLibre"
             area==null -> "Offline · Outside coverage"
             else -> "Offline · MapLibre · Within coverage"
         }
         offlineCoverageButton.text = "$state · $gps" + when {
             showingCoverage -> "  ·  Hide coverage"
+            offlineMode && !localRenderer -> " · View coverage"
             offlineMode -> "\n" + (area?.name?.take(22) ?: "Local map") + "  ·  View coverage" +
                 if (satelliteOn) " · Satellite online only" else ""
             else -> ""
@@ -5037,7 +5095,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun resume3dMap() {
-        if (!offlineMode) webView?.onResume()
+        if (!offlineMode && !mapLibreOn) webView?.onResume()
         if (mapReady) jsEval("window.setTrafficMapVisible(${!mapLibreOn && !offlineMode});")
         startCompassUpdates()
         val hasLoc = hasLocationPermission()
@@ -8836,7 +8894,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val canUseGoogleRest = hasApiKey && !prefs.isMapsManualLimitReached() && !prefs.allMapsKeysExhaustedToday()
 
         // Query Google Maps JS PlacesService inside the WebView (works with Maps JS / Demo Keys and pulls up to 10 Google Maps photos!)
-        if (mode == Mode.API_3D && mapReady && (hasNamedFallback || !placeId.isNullOrBlank())) {
+        if (!offlineMode && mode == Mode.API_3D && mapReady && (hasNamedFallback || !placeId.isNullOrBlank())) {
             val pidArg = JSONObject.quote(placeId.orEmpty())
             val qArg = JSONObject.quote(label.orEmpty())
             jsEval("fetchJsPlaceDetailsAndPhotos($gen, -1, $pidArg, $qArg, ${target.latitude}, ${target.longitude}, false);")

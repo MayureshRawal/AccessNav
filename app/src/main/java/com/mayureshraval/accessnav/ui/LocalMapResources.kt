@@ -31,7 +31,9 @@ internal class LocalMapResources(private val ctx: Context) {
             else -> return empty
         }
         val input = VectorRegions.input(regions,safe) ?: run {
-            if (!safe.startsWith("font/") && !safe.startsWith("tile/")) missing=true
+            if (safe.startsWith("tile/")) {
+                if (regions.any { safe.removePrefix("tile/") in it.tileKeys }) missing=true
+            } else if (!safe.startsWith("font/")) missing=true
             return empty
         }
         if (key=="light.json" || key=="dark.json") {

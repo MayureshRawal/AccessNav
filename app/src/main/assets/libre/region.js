@@ -1,6 +1,6 @@
 'use strict';
 const box = document.getElementById('box'), grip = document.getElementById('grip');
-let map, selection, preview, saved, custom, route, marker, loaded = false;
+let map, selection, custom, loaded = false;
 const geo = (type, coordinates) => ({type:'Feature', properties:{}, geometry:{type,coordinates}});
 function drawRegion(r) {
     const [w,s,e,n] = r.bounds;
@@ -20,10 +20,10 @@ function fit(regions) {
         const [w,s,e,n] = r.bounds;
         bounds.extend([w,s]); bounds.extend([e,n]);
     }
-    map.fitBounds(bounds, {duration:0,padding:preview?32:{left:28,right:28,top:125,bottom:165},maxZoom:16});
+    map.fitBounds(bounds, {duration:0,padding:32,maxZoom:16});
 }
 function report() {
-    if (!loaded || !preview || !selection || selection.mode === 'ROUTE') return;
+    if (!loaded || !selection || selection.mode === 'ROUTE') return;
     const b=box.getBoundingClientRect(), a=map.unproject([b.left,b.bottom]), c=map.unproject([b.right,b.top]);
     const center=map.getCenter();
     Bridge.position(selection.mode,center.lat,center.lng,a.lat,a.lng,c.lat,c.lng);
@@ -43,23 +43,14 @@ function select(r,reset) {
     if (reset && !custom) fit([r]);
     if (reset && custom) report();
     map.getSource('areas').setData({type:'FeatureCollection',features:custom?[]:[drawRegion(r)]});
-    map.getSource('center').setData(geo('Point',r.mode==='RADIUS'?r.points[0]:[]));
+    map.getSource('center').setData({type:'FeatureCollection',features:r.mode==='RADIUS'?[geo('Point',r.points[0])]:[]});
     map.setPaintProperty('corridor','line-width',widthFor(r));
 }
 function widthFor(r) {
     const pixels = r.km*2000/(78271.52*Math.cos(r.points[0][1]*Math.PI/180));
     return ['interpolate',['exponential',2],['zoom'],0,pixels,20,pixels*1048576];
 }
-function navigate(line,pos,follow) {
-    if (line) map.getSource('ride').setData({type:'FeatureCollection',features:line.length>1?[geo('LineString',line)]:[]});
-    if (!pos) return;
-    if (!marker) marker = new maplibregl.Marker({color:'#537eff',scale:0.75}).setLngLat(pos).addTo(map);
-    else marker.setLngLat(pos);
-    if (follow) map.jumpTo({center:pos,zoom:Math.max(map.getZoom(),15)});
-}
 function start(config) {
-    preview=config.preview;
-    saved=config.saved;
     const light=config.light;
     const empty={type:'FeatureCollection',features:[]};
     const tiles=config.template || 'https://offline.local/tile/{z}/{x}/{y}';
@@ -80,37 +71,20 @@ function start(config) {
             {filter:['==','brunnel','bridge']}),
         label('cities','place',6,false),label('streets','transportation_name',12,true),label('places','poi',15,false)
     ];
-    if (config.three) layers.splice(7,0,base('buildings','building','fill-extrusion',{
-        'fill-extrusion-color':light?'#bcc7d6':'#435269','fill-extrusion-height':['coalesce',['get','render_height'],5],
-        'fill-extrusion-opacity':0.72},{minzoom:14}));
     const lineFilter=['==','$type','LineString'];
     layers.push({id:'shade',type:'fill',source:'areas',filter:['==','$type','Polygon'],paint:{'fill-color':'#99afff','fill-opacity':0.17}},
         {id:'edge',type:'line',source:'areas',filter:['==','$type','Polygon'],paint:{'line-color':'#b9c8ff','line-width':2,'line-dasharray':[3,2]}},
         {id:'corridor',type:'line',source:'areas',filter:lineFilter,layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':'#97b7ff','line-opacity':0.22,'line-width':12}},
         {id:'axis',type:'line',source:'areas',filter:lineFilter,paint:{'line-color':'#a2b3ff','line-width':3}},
-        {id:'route',type:'line',source:'ride',paint:{'line-color':'#527cff','line-width':6}},
         {id:'dot',type:'circle',source:'center',paint:{'circle-radius':6,'circle-color':'#5588ff','circle-stroke-width':2,'circle-stroke-color':'#fff'}});
     const sources={base:{type:'vector',tiles:[tiles],maxzoom:14}};
-    for(const key of ['areas','center','ride']) sources[key]={type:'geojson',data:empty};
+    for(const key of ['areas','center']) sources[key]={type:'geojson',data:empty};
     map=new maplibregl.Map({container:'map',center:config.center,zoom:12,maxZoom:20,renderWorldCopies:false,
-        pitch:config.three?38:0,attributionControl:false,style:{version:8,sources,layers,
+        pitch:0,attributionControl:false,style:{version:8,sources,layers,
             glyphs:config.template?'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf':'https://offline.local/font/{fontstack}/{range}'}});
-    if(preview) {
-        map.addControl(new maplibregl.NavigationControl({showCompass:false}));
-        map.dragRotate.disable(); map.touchZoomRotate.disableRotation(); map.touchPitch.disable();
-        map.on('moveend',report);
-        map.on('click',e=>{if (!selection || selection.mode!=='ROUTE') map.jumpTo({center:e.lngLat});});
-    } else {
-        if(config.fit) fit(saved);
-        map.on('dragstart',()=>Bridge.pan());
-        map.on('zoomstart',e=>{if(e.originalEvent) Bridge.pan();});
-    }
-    map.once('style.load',()=>{
-        loaded=true;
-        if (!preview) {
-            map.getSource('areas').setData({type:'FeatureCollection',features:saved.map(drawRegion)});
-            if (saved.length===1) map.setPaintProperty('corridor','line-width',widthFor(saved[0]));
-        }
-        Bridge.ready();
-    });
+    map.addControl(new maplibregl.NavigationControl({showCompass:false}));
+    map.dragRotate.disable(); map.touchZoomRotate.disableRotation(); map.touchPitch.disable();
+    map.on('moveend',report);
+    map.on('click',e=>{if (!selection || selection.mode!=='ROUTE') map.jumpTo({center:e.lngLat});});
+    map.once('style.load',()=>{ loaded=true; Bridge.ready(); });
 }

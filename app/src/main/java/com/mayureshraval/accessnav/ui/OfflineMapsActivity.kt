@@ -29,7 +29,7 @@ class OfflineMapsActivity : Activity() {
     private val netBadge by lazy { title("", 14f) }
     private val storageSummary by lazy { caption("") }
     private val savedList by lazy { ui.vstack(8) }
-    private val preview by lazy { RegionMap(this, true) }
+    private val preview by lazy { RegionMap(this) }
     private val hint by lazy { caption("") }
     private val rangeLabel by lazy { title("", 14f) }
     private val estimate by lazy { caption("") }
@@ -108,8 +108,15 @@ class OfflineMapsActivity : Activity() {
         val fix = OfflineRouteCache.loadReliableFix(this)
         val lat = intent.getDoubleExtra(EXTRA_LAT, Double.NaN)
         val lng = intent.getDoubleExtra(EXTRA_LNG, Double.NaN)
+        val gps=runCatching {
+            val locations=getSystemService(android.location.LocationManager::class.java)
+            locations?.getProviders(true)?.mapNotNull { name ->
+                runCatching { locations.getLastKnownLocation(name) }.getOrNull()
+            }?.maxByOrNull { it.time }
+        }.getOrNull()
         anchor = when {
             lat in -84.0..84.0 && lng in -179.0..179.0 -> lat to lng
+            gps!=null && gps.time>(fix?.atMs ?: 0) -> gps.latitude to gps.longitude
             fix != null -> fix.lat to fix.lng
             parked != null -> parked.lat to parked.lng
             route != null -> route!!.points.first()
@@ -154,7 +161,7 @@ class OfflineMapsActivity : Activity() {
             ui.hstack(6,layer("☼   Light map   ✓"),layer("☾   Dark map   ✓"),weighted=true),
             ui.hstack(6,layer("▥   3D buildings   ✓"),layer("⌖   Places & labels   ✓"),weighted=true),
             ui.hstack(6,layer("↗   Roads & bridges   ✓"),layer("Satellite · online only"),weighted=true),
-            caption("Street detail · zoom 0–14, scalable to 20. Terrain and satellite unavailable offline. 3D flyovers use the installed flyover pack. Saved routes only, no offline rerouting."),
+            caption("Street detail · zoom 0–14, scalable to 20. Terrain and satellite unavailable offline. 3D flyovers include the Mumbai–Thane regional pack. Saved routes only, no offline rerouting."),
             estimate, wifi, download, progressWrap, jobs,
             gapDp=10,padDp=12,radiusDp=18)
         val content = ui.vstack(14,
@@ -206,10 +213,10 @@ class OfflineMapsActivity : Activity() {
         if (intent.getBooleanExtra(EXTRA_ROUTE,false)) changeMode(MapRegion.Mode.ROUTE)
         thread {
             val saved = VectorRegions.list(applicationContext)
-            val template = runCatching { VectorRegions.template() }.getOrNull()
+            val template = if (OfflineRouteCache.isNetworkAvailable(applicationContext)) runCatching { VectorRegions.template() }.getOrNull() else null
             runOnUiThread {
                 if (!isDestroyed) {
-                    preview.start(anchor.first,anchor.second,false,template=template,saved=saved)
+                    preview.start(anchor.first,anchor.second,template=template,saved=saved)
                     if (template == null && saved.isEmpty()) toast("Map preview unavailable. Check your connection.")
                 }
             }
@@ -279,7 +286,7 @@ class OfflineMapsActivity : Activity() {
     private fun refreshStorageUi() {
         val id = ++scan
         thread {
-            val saved = VectorRegions.list(applicationContext)
+            val saved = VectorRegions.list(applicationContext).onEach { it.checkResources() }
             val sat = OfflineMapTiles.listSavedRegions(applicationContext).filter { "_sat_" in it.id }
             val streets = OfflineStreetMaps.load(applicationContext)
             val bytes = OfflineMapTiles.totalCacheBytes(applicationContext)
@@ -296,7 +303,7 @@ class OfflineMapsActivity : Activity() {
                     }
                     savedList.addView(ui.card(row(ui.vstack(4,title(r.name,15f),
                         caption("$summary · ${mb(info.optLong("bytes"))}"),
-                        ui.text("Available offline",12f,0xff38be9d.toInt())),
+                        if (r.incomplete) ui.text("Partial map · Update to repair",12f,Palette.WARN) else ui.text("Available offline",12f,0xff38be9d.toInt())),
                         chip("  ⋮  ") {
                             AlertDialog.Builder(this).setTitle(r.name)
                                 .setItems(arrayOf("View coverage", "Rename", "Update map", "Delete download")) { _,i ->
@@ -381,6 +388,7 @@ class OfflineMapsActivity : Activity() {
         if (!canDownload()) return
         if (RegionDownload.current(this)!=null) return toast("Resume or cancel your incomplete download first")
         if (wifi.isChecked && !RegionDownload.wifi(this)) return toast("Connect to Wi-Fi to check size")
+        val onlyWifi=wifi.isChecked
         val label=existing ?: if (area.mode==MapRegion.Mode.ROUTE) route?.destinationName ?: "Ride" else "$anchorLabel · ${coordinates()}"
         downloading=true
         slider.isEnabled=false
@@ -391,7 +399,7 @@ class OfflineMapsActivity : Activity() {
         thread {
             val result=runCatching {
                 VectorRegions.save(applicationContext,area,label,true,
-                    { cancelled || (wifi.isChecked && !RegionDownload.wifi(applicationContext)) }) { layer,_,_,bytes ->
+                    { cancelled || (onlyWifi && !RegionDownload.wifi(applicationContext)) }) { layer,_,_,bytes ->
                     runOnUiThread { if (!isDestroyed) progressLabel.text="$layer · ${mb(bytes)}" }
                 }
             }

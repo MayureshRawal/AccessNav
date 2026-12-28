@@ -12,17 +12,11 @@ import java.util.zip.GZIPInputStream
 /** Only packaged scripts execute here. The preview can request OpenFreeMap data.
  * The saved map intercepts every request and never needs a network connection. */
 @SuppressLint("SetJavaScriptEnabled", "ViewConstructor")
-internal class RegionMap(ctx: Context, private val preview: Boolean) : WebView(ctx) {
-    var onReady: () -> Unit = {}
-    var onPan: () -> Unit = {}
+internal class RegionMap(ctx: Context) : WebView(ctx) {
     var onPosition: (String, Double, Double, Double, Double, Double, Double) -> Unit = { _,_,_,_,_,_,_ -> }
     private var ready = false
     private var closed = false
     private var pending: String? = null
-    private var lastLine: List<Pair<Double, Double>>? = null
-    private var sentLine: List<Pair<Double, Double>>? = null
-    private var position = "null"
-    private var following = false
     @Volatile private var regions = emptyList<VectorRegions.Saved>()
 
     init {
@@ -36,11 +30,8 @@ internal class RegionMap(ctx: Context, private val preview: Boolean) : WebView(c
                     ready = true
                     pending?.let { evaluateJavascript(it, null) }
                     pending = null
-                    sendPosition()
-                    onReady()
                 }
             } }
-            @JavascriptInterface fun pan() { post { if (!closed) onPan() } }
             @JavascriptInterface fun position(mode: String, lat: Double, lng: Double,
                 south: Double, west: Double, north: Double, east: Double) {
                 post { if (!closed) onPosition(mode, lat, lng, south, west, north, east) }
@@ -50,7 +41,7 @@ internal class RegionMap(ctx: Context, private val preview: Boolean) : WebView(c
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val url = request.url
-                if (preview && url.scheme == "https" && url.host == "tiles.openfreemap.org" &&
+                if (url.scheme == "https" && url.host == "tiles.openfreemap.org" &&
                     (url.path?.startsWith("/planet/") == true || url.path?.startsWith("/fonts/") == true)) return null
                 val path = url.path.orEmpty().removePrefix("/")
                 val empty = WebResourceResponse("application/octet-stream", null, byteArrayOf().inputStream())
@@ -71,12 +62,10 @@ internal class RegionMap(ctx: Context, private val preview: Boolean) : WebView(c
         }
     }
 
-    fun start(lat: Double, lng: Double, light: Boolean, three: Boolean = false,
-              fit: Boolean = true, template: String? = null, saved: List<VectorRegions.Saved> = emptyList()) {
+    fun start(lat: Double, lng: Double, template: String?, saved: List<VectorRegions.Saved>) {
         regions = saved
-        val config = JSONObject().put("preview", preview).put("light", light).put("three", three)
-            .put("fit", fit).put("template", template).put("center", JSONArray().put(lng).put(lat))
-            .put("saved", JSONArray().apply { saved.forEach { put(it.info) } })
+        val config = JSONObject().put("light",Palette.isLight)
+            .put("template", template).put("center", JSONArray().put(lng).put(lat))
         val html = context.assets.open("libre/region.html").bufferedReader().use { it.readText() }
             .replace("</body>", "<script>start(${config.toString().replace("<", "\\u003c")})</script></body>")
         loadDataWithBaseURL("https://offline.local/", html, "text/html", "UTF-8", null)
@@ -87,24 +76,8 @@ internal class RegionMap(ctx: Context, private val preview: Boolean) : WebView(c
         if (ready) evaluateJavascript(script, null) else pending = script
     }
 
-    fun navigation(points: List<Pair<Double,Double>>, lat: Double?, lng: Double?, follow: Boolean) {
-        lastLine = points
-        position = if (lat == null || lng == null) "null" else "[$lng,$lat]"
-        following = follow
-        if (ready) sendPosition()
-    }
-
-    private fun sendPosition() {
-        val line = lastLine ?: return
-        val json = if (line == sentLine) null else JSONArray().apply {
-            line.forEach { (lat,lng) -> put(JSONArray().put(lng).put(lat)) }
-        }
-        sentLine = line
-        evaluateJavascript("navigate($json,$position,$following)", null)
-    }
-
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (preview) parent?.requestDisallowInterceptTouchEvent(
+        parent?.requestDisallowInterceptTouchEvent(
             event.actionMasked != MotionEvent.ACTION_UP && event.actionMasked != MotionEvent.ACTION_CANCEL)
         return super.onTouchEvent(event)
     }

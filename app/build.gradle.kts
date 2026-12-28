@@ -24,6 +24,8 @@ val updateRepo: String = (project.findProperty("appRepo") as String?)?.takeIf { 
 android {
     namespace = "com.mayureshraval.accessnav"
     compileSdk = 36
+    // The local renderer must also work on first launch without a previously fetched pack.
+    sourceSets.getByName("main").assets.srcDir(rootProject.file("data/flyovers"))
 
     buildFeatures {
         buildConfig = true

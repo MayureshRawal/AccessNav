@@ -41,6 +41,7 @@ internal class OfflineMapView(context: Context, private val onPan: () -> Unit) :
     private var zoom = 2.0
     private var fitPending = false
     private var scan = 0
+    var highlight = false
     private var showAerial = false
     private val worldSize get() = 256.0 * 2.0.pow(zoom)
     private val pan = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
@@ -103,7 +104,10 @@ internal class OfflineMapView(context: Context, private val onPan: () -> Unit) :
                         OfflineMapTiles.TileCoord(z, t.x shr shift, t.y shr shift) in keys
                     }
                 }
-                if (fit || changed) fitCoverage()
+                if (fit) fitCoverage()
+                else if (changed && zoom < 10) {
+                    if (rider!=null) { center=rider!!; zoom=15.0 } else fitCoverage()
+                }
                 invalidate()
             }
         }
@@ -198,8 +202,10 @@ internal class OfflineMapView(context: Context, private val onPan: () -> Unit) :
 
         for (area in areas) drawStreets(canvas, area)
         val coverage = Path()
-        for (area in areas) coverage.addRect(screen(area.limits), Path.Direction.CW)
-        for (tile in overview) frame(tile)?.let { coverage.addRect(it.box, Path.Direction.CW) }
+        if (highlight) for (area in areas) coverage.addRect(screen(area.limits), Path.Direction.CW)
+        if (highlight) for (tile in overview) frame(tile)?.let {
+            coverage.op(Path().apply { addRect(it.box, Path.Direction.CW) }, Path.Op.UNION)
+        }
         paint.style = Paint.Style.FILL
         paint.color = 0x2934D399
         canvas.drawPath(coverage, paint)
