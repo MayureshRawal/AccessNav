@@ -28,6 +28,7 @@ object OfflineRouteCache {
     fun saveRoute(ctx: Context, snapshot: CachedRouteSnapshot) {
         try {
             val o = JSONObject().apply {
+                put("source","osm")
                 put("dest", snapshot.destinationName)
                 put("dLat", snapshot.destLat)
                 put("dLng", snapshot.destLng)
@@ -63,6 +64,7 @@ object OfflineRouteCache {
         val f = routeFile(ctx)
         if (!f.exists()) null else {
             val o = JSONObject(f.readText())
+            require(o.optString("source")=="osm") { "Legacy route source unknown" }
             val ptsArr = o.optJSONArray("pts") ?: JSONArray()
             val pts = ArrayList<Pair<Double, Double>>(ptsArr.length())
             for (i in 0 until ptsArr.length()) {

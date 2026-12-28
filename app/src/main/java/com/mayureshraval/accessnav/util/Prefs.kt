@@ -30,7 +30,41 @@ class Prefs(context: Context) {
 
     var mapProvider: MapProvider
         get() = MapProvider.entries.firstOrNull { it.name == sp.getString("map_provider", null) } ?: MapProvider.GOOGLE
-        set(value) = sp.edit().putString("map_provider", value.name).apply()
+        set(value) {
+            val edit = sp.edit().putString("map_provider", value.name)
+            if (value != MapProvider.OFFLINE) edit.putString("online_provider", value.name)
+            edit.apply()
+        }
+
+    val onlineProvider: MapProvider
+        get() = if (mapProvider != MapProvider.OFFLINE) mapProvider
+            else if (sp.getString("online_provider", null) == "MAPLIBRE") MapProvider.MAPLIBRE else MapProvider.GOOGLE
+
+    var coverageRequested: Boolean
+        get() = sp.getBoolean("show_map_coverage", false)
+        set(value) = sp.edit().putBoolean("show_map_coverage", value).apply()
+
+    var mapTilt: Boolean
+        get() = sp.getBoolean("map_tilt", true)
+        set(value) = sp.edit().putBoolean("map_tilt", value).apply()
+
+    var autoOffline: Boolean
+        get() = sp.getBoolean("auto_offline", true)
+        set(value) = sp.edit().putBoolean("auto_offline", value).apply()
+
+    var mapAppearance: String
+        get() = sp.getString("map_appearance", null) ?: "system"
+        set(value) = sp.edit().putString("map_appearance", value).apply()
+
+    var elevatedMap: Boolean
+        get() = sp.getBoolean("map_elevated", false)
+        set(value) = sp.edit().putBoolean("map_elevated", value).apply()
+
+    var liveTraffic: Boolean
+        get() = sp.getBoolean("live_traffic", false)
+        set(value) = sp.edit().putBoolean("live_traffic", value).apply()
+
+    val trafficAllowed get() = !sp.contains("live_traffic") || liveTraffic
 
     var clusterAddress: String?
         get() = sp.getString(K_ADDR, null)

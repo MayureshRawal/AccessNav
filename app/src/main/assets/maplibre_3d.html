@@ -4,8 +4,9 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
 <title>AccessNav MapLibre 3D</title>
-<link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
-<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+<link href="https://localhost/maplibre-gl.css" rel="stylesheet" />
+<script src="https://localhost/maplibre-gl.js"></script>
+<script src="https://localhost/coverage.js"></script>
 <style>
   html, body, #map {
     margin: 0;
@@ -90,6 +91,7 @@
 </style>
 </head>
 <body>
+<div id="attribution" style="position:absolute;z-index:5;right:4px;bottom:26%;color:#fff;background:#131e2aba;font-size:9px;pointer-events:none">OpenFreeMap · © OpenMapTiles · © OpenStreetMap contributors</div>
 <div id="map"></div>
 <div id="themeBar" style="display:none !important;">
   <button class="tbtn" data-theme="light">Light</button>
@@ -241,6 +243,10 @@
   }
 
   function resolveStyle(theme) {
+    if (init.local) {
+      const url = 'https://localhost/local/' + (theme === 'light' ? 'light' : 'dark') + '.json';
+      return fetch(url).then(r=>r.json()).then(s=>theme === 'light' ? s : softenDarkStyle(s));
+    }
     if (theme === 'light') {
       return Promise.resolve('https://tiles.openfreemap.org/styles/liberty');
     }
@@ -259,14 +265,42 @@
 
   const map = new maplibregl.Map({
     container: 'map',
-    style: 'https://tiles.openfreemap.org/styles/liberty',
+    style: init.local ? 'https://localhost/local/' + (currentTheme==='light'?'light':'dark')+'.json' : 'https://tiles.openfreemap.org/styles/liberty',
     center: [init.lng, init.lat],
-    zoom: Math.max(12, Math.min(20, init.zoom || 16.5)),
+    zoom: Math.max(0, Math.min(20, init.zoom || 16.5)),
     pitch: Math.max(0, Math.min(65, init.pitch ?? 58)),
     bearing: init.bearing || 0,
     maxPitch: 70,
     antialias: true,
     attributionControl: false,
+  });
+
+  let regions=[], coverageShown=false;
+  window.setCoverage = function(items,show,fit) {
+    regions=items;
+    coverageShown=show;
+    if (!styleReady) return;
+    for (const layer of [...map.getStyle().layers].reverse()) {
+      if (layer.source==='coverage') map.removeLayer(layer.id);
+    }
+    if(map.getSource('coverage')) map.removeSource('coverage');
+    if(!show || !items.length) return;
+    installCoverage(map,items);
+    if(fit) {
+      const box=new maplibregl.LngLatBounds();
+      for(const r of items) {
+        const [w,s,e,n]=r.bounds;
+        box.extend([w,s]);box.extend([e,n]);
+      }
+      map.fitBounds(box,{padding:{top:100,left:26,right:26,bottom:160},duration:0,maxZoom:16});
+    }
+  };
+  map.on('click',e=>{
+    if(!init.local) return;
+    if(coverageShown) {
+      const hit=map.queryRenderedFeatures(e.point).find(f=>f.source==='coverage');
+      if(hit) window.MapLibreBridge.onRegion(hit.properties.i);
+    } else window.MapLibreBridge.onPin(e.lngLat.lat,e.lngLat.lng);
   });
 
   function distM(a, b) {
@@ -829,11 +863,12 @@
   });
 
   window.setMapTheme = function (theme) {
+    if (theme === currentTheme) return;
     applyTheme(theme, false);
   };
 
   window.setTraffic = function (on) {
-    trafficOn = !!on;
+    trafficOn = !init.local && !!on;
     if (cachedRoutePayload) window.setRoutePayload(cachedRoutePayload);
   };
 
@@ -871,7 +906,7 @@
     programmaticMove = true;
     map.jumpTo({
       center: [lng, lat],
-      zoom: Number.isFinite(zoom) ? Math.max(12, Math.min(20, zoom)) : map.getZoom(),
+      zoom: Number.isFinite(zoom) ? Math.max(0, Math.min(20, zoom)) : map.getZoom(),
       pitch: Number.isFinite(pitch) ? Math.max(0, Math.min(65, pitch)) : map.getPitch(),
       bearing: Number.isFinite(bearing) ? bearing : map.getBearing(),
     });
@@ -924,7 +959,7 @@
     const trafficFeats = [];
     if (pts.length >= 2 && spans.length > 0) {
       for (const sp of spans) {
-        if (!sp || (sp.c !== 1 && sp.c !== 2 && !(trafficOn && sp.c === 3))) continue;
+        if (init.local || !sp || (sp.c !== 1 && sp.c !== 2 && !(trafficOn && sp.c === 3))) continue;
         const sIdx = Math.max(0, Math.min(pts.length - 1, sp.s || 0));
         const eIdx = Math.max(sIdx, Math.min(pts.length - 1, sp.e || 0));
         if (eIdx <= sIdx) continue;
@@ -1183,6 +1218,7 @@
   map.on('style.load', function () {
     styleReady = true;
     installLayers();
+    if (coverageShown) window.setCoverage(regions,true,false);
     badgeEl.style.display = 'block';
     if (!cachedPackGeo) {
       window.loadFlyoverPack();
@@ -1199,7 +1235,7 @@
 
   map.on('load', function () {
     styleReady = true;
-    if (currentTheme !== 'light') {
+    if (currentTheme !== 'light' && !init.local) {
       applyTheme(currentTheme, false);
     }
     if (window.MapLibreBridge && window.MapLibreBridge.onReady) {

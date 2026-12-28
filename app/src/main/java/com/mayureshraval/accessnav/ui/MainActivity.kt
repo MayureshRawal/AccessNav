@@ -238,7 +238,7 @@ class MainActivity : Activity() {
     private fun openOfflineMapFrom(intent: Intent?) {
         if (intent?.getBooleanExtra(OfflineMapsActivity.EXTRA_OPEN_MAP, false) != true || !setupComplete()) return
         intent.removeExtra(OfflineMapsActivity.EXTRA_OPEN_MAP)
-        prefs.mapProvider = com.mayureshraval.accessnav.util.MapProvider.OFFLINE
+        prefs.coverageRequested = true
         prefs.mapsView3d = true
         if (currentTab != Tab.MAPS) showTab(Tab.MAPS)
         else if (resumed) {

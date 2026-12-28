@@ -366,37 +366,16 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun mapSettingsPage(): SettingsPage {
-        val providers = com.mayureshraval.accessnav.util.MapProvider.entries
-        val provider = ui.row("Map provider", null, ui.text("›", 20f, Palette.MUTED)).apply {
-            isClickable = true
-            isFocusable = true
-        }
-        val value = ui.text(prefs.mapProvider.label, 13f, Palette.MUTED)
-        val select = {
-            android.app.AlertDialog.Builder(host, host.dialogTheme)
-                .setTitle("Map provider")
-                .setSingleChoiceItems(providers.map { it.label }.toTypedArray(), prefs.mapProvider.ordinal) { dialog, index ->
-                    prefs.mapProvider = providers[index]
-                    prefs.mapsView3d = true
-                    value.text = prefs.mapProvider.label
-                    dialog.dismiss()
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
-            Unit
-        }
-        provider.setOnClickListener { select() }
-        return SettingsPage(host, "Maps & Offline Downloads", listOf(
-            ui.card(provider, value),
-            ui.button("Manage offline downloads", Ui.Btn.SECONDARY, 48) {
-                host.startActivity(android.content.Intent(host, OfflineMapsActivity::class.java))
-            },
-            ui.button("Show downloaded coverage in Maps", Ui.Btn.SECONDARY, 48) {
-                prefs.mapProvider = com.mayureshraval.accessnav.util.MapProvider.OFFLINE
-                prefs.mapsView3d = true
+        val panel = MapSettingsPanel(ui, prefs, changed = { key ->
+            if (key == "coverage")
                 host.showTab(MainActivity.Tab.MAPS)
-            },
-        ), showHook = { value.text = prefs.mapProvider.label })
+        }, manage = {
+            host.startActivity(android.content.Intent(host, OfflineMapsActivity::class.java))
+        }, minimal = {
+            prefs.mapsView3d = false
+            host.showTab(MainActivity.Tab.MAPS)
+        })
+        return SettingsPage(host, "Map settings", listOf(ui.card(panel.view)), showHook = panel::refresh)
     }
 
     private fun riderPage(): SettingsPage {

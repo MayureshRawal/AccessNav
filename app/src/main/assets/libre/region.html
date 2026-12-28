@@ -1,0 +1,13 @@
+<!doctype html><html><head>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<link rel="stylesheet" href="maplibre-gl.css"><script src="maplibre-gl.js"></script>
+<style>
+html,body,#map{margin:0;width:100%;height:100%;background:#192333;overflow:hidden}
+#credits{position:absolute;bottom:0;left:0;padding:2px 4px;color:white;background:#101720de;font:9px sans-serif;pointer-events:none}
+#box{position:absolute;pointer-events:none;display:none;inset:18%;border:2px solid #bfcbff;background:#99afff30}
+#grip{position:absolute;bottom:-15px;right:-15px;width:30px;height:30px;background:radial-gradient(circle,#fff 25%,#9eaefa 29%,#9eaefa 40%,transparent 42%);touch-action:none;pointer-events:auto}
+#msg{position:absolute;top:8px;left:8px;color:white;background:#151d30e6;font:12px sans-serif}
+</style></head>
+<body><div id="map"></div><div id="box"><div id="grip"></div></div>
+<div id="credits">OpenFreeMap · © OpenMapTiles · © OpenStreetMap contributors</div><div id="msg"></div>
+<script src="region.js"></script></body></html>
