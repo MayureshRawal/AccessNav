@@ -130,7 +130,7 @@ internal object VectorRegions {
                 dir.mkdirs()
             }
             source.writeText(template)
-            var bytes = dir.listFiles().orEmpty().filter { it.name!="source" && it.extension!="tmp" }.sumOf { it.length() }
+            var bytes = dir.listFiles().orEmpty().filter { it.name!="source" && it.extension!="tmp" && it.extension!="idx" && it.name!="region.json" }.sumOf { it.length() }
             val total = tiles.size + resources.size + ranges.size
             var count = 0
             fun store(key: String, url: String, layer: String): File {
@@ -185,8 +185,10 @@ internal object VectorRegions {
             for (key in tiles) store("tile/$key","$prefix$key.pbf","Vector streets, buildings & POIs")
             check(count == total && !cancelled()) { "Download paused" }
             progress("Verifying",count,total,bytes)
-            for (file in dir.listFiles().orEmpty()) if (file!=source && file.extension!="tmp")
+            for (file in dir.listFiles().orEmpty()) if (file!=source && file.extension!="tmp" && file.extension!="idx" && file.name!="region.json")
                 GZIPInputStream(file.inputStream().buffered()).use { validate(file.name,it.readBytes()) }
+            progress("Indexing places",count,total,bytes)
+            RegionPlaces.index(dir,region)
             meta.put("name",name).put("source",template).put("count",count).put("bytes",bytes)
             File(dir,"region.json").writeText(meta.toString())
             val final = File(root(ctx),"map-${System.currentTimeMillis()}")

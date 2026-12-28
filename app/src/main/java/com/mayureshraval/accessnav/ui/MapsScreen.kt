@@ -361,7 +361,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private val localMaps = LocalMapResources(host)
     private var cameraKnown = false
     private var restoreGoogleCamera = false
-    private var localRenderer = false
+    @Volatile private var localRenderer = false
     private var fitWhenReady = false
     private val offlineMode get() = mode == Mode.API_3D && (showingCoverage || prefs.mapProvider == MapProvider.OFFLINE || automaticFallback)
     private var googleScheme = ""
@@ -392,6 +392,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             if (mapReady) jsEval("setSatellite($satelliteOn);") else if (!mapLibreOn) webView?.reload()
         }
         wasMapOffline = offline
+        updateMapStatus()
         if (layerPopupOpen) mapPanel.refresh()
     }
     private val mapNetCallback = object : android.net.ConnectivityManager.NetworkCallback() {
@@ -2440,7 +2441,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         viewsReady = true
         runCatching { mapConnectivityManager?.registerDefaultNetworkCallback(mapNetCallback) }
         restoreSavedNavSession()
-        if (prefs.mapsView3d && (hasApiKey || showingCoverage || automaticFallback || prefs.mapProvider != MapProvider.GOOGLE)) {
+        if ((prefs.mapsView3d || (automaticFallback && !prefs.minimalExplicit)) && (hasApiKey || showingCoverage || automaticFallback || prefs.mapProvider != MapProvider.GOOGLE)) {
             mode = Mode.API_3D
             minimalPage.visibility = View.GONE
             api3dContainer.visibility = View.VISIBLE
@@ -2465,7 +2466,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         wasMapOffline = !OfflineRouteCache.isNetworkAvailable(host)
         automaticFallback = needsFallback()
         readMapPreferences()
-        if (!prefs.mapsView3d && mode == Mode.API_3D) switchToMinimal()
+        if (!prefs.mapsView3d && !automaticFallback && mode == Mode.API_3D) switchToMinimal()
         NavRepository.setAppForeground(true)
         NavRepository.addListener(navListener)
         NavRepository.addExternalListener(externalNavListener)
@@ -2477,7 +2478,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         MusicControl.startListening(host, minMusicStrip.listener)
         MapsNavListener.refreshActive(host)
         voice.mode = prefs.voiceMode
-        if (prefs.mapsView3d && (hasApiKey || showingCoverage || automaticFallback || prefs.mapProvider != MapProvider.GOOGLE) && mode != Mode.API_3D) {
+        if ((prefs.mapsView3d || (automaticFallback && !prefs.minimalExplicit)) && (hasApiKey || showingCoverage || automaticFallback || prefs.mapProvider != MapProvider.GOOGLE) && mode != Mode.API_3D) {
             mode = Mode.API_3D
             minimalPage.visibility = View.GONE
             api3dContainer.visibility = View.VISIBLE
@@ -2756,6 +2757,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun enter3dMode() {
         if (!hasApiKey && !showingCoverage && !automaticFallback && prefs.mapProvider == MapProvider.GOOGLE) return
         prefs.mapsView3d = true
+        prefs.minimalExplicit=false
         promptedThisSession = true
         mode = Mode.API_3D
         minimalPage.visibility = View.GONE
@@ -3135,6 +3137,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun updateScooterOnMap(animate: Boolean) {
+        if (viewsReady) updateMapStatus()
         if (offlineMode && !mapLibreOn) {
             syncOfflineMap()
             return
@@ -4563,8 +4566,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         offlineCoverageButton.text = "$state · $gps" + when {
             showingCoverage -> "  ·  Hide coverage"
-            offlineMode -> "
-" + (area?.name?.take(22) ?: "Local map") + "  ·  View coverage" +
+            offlineMode -> "\n" + (area?.name?.take(22) ?: "Local map") + "  ·  View coverage" +
                 if (satelliteOn) " · Satellite online only" else ""
             else -> ""
         }
@@ -5685,7 +5687,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 "Minimal HUD hides the 3D Google Map view and uses a separate 0-API engine (free OSRM routing & Google Maps notifications).\n\n" +
                     "3D map tiles and Google Maps API quota are paused while Minimal HUD is open.",
             )
-            .setPositiveButton("Switch to Minimal") { _, _ -> switchToMinimal() }
+            .setPositiveButton("Switch to Minimal") { _, _ -> prefs.minimalExplicit=true; switchToMinimal() }
             .setNegativeButton("Keep 3D Map", null)
             .show()
     }
@@ -6538,12 +6540,20 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         return "$q|$o"
     }
 
+    private fun offlinePlaces(query:String,origin:GeoPoint?,category:HelpPlace?=null):List<SearchSuggestion> =
+        com.mayureshraval.accessnav.nav.RegionPlaces.search(localMaps.regions.map { it.dir },query,category)
+            .map { place ->
+                val point=GeoPoint(place.lat,place.lng)
+                SearchSuggestion(place.name,"Offline · "+place.kind.replace('_',' '),null,point,
+                    origin?.let { distanceMeters(it,point).toInt() })
+            }.sortedBy { it.distanceMeters }.take(24)
+
     private fun querySuggestions(
         query: String,
         origin: GeoPoint?,
         onPartial: ((List<SearchSuggestion>) -> Unit)? = null,
     ): List<SearchSuggestion> {
-        if (offlineMode) return (quickLocationSuggestions()+favoriteSearchSuggestions()).filter { it.title.contains(query,true) }
+        if (offlineMode) return (quickLocationSuggestions()+favoriteSearchSuggestions()).filter { it.title.contains(query,true) } + offlinePlaces(query,origin)
         val effOrigin = origin ?: run {
             seedInitialLocation()
             rawGpsPos ?: currentPos
@@ -6698,6 +6708,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                             var google: List<SearchSuggestion>? = null
                             var unavailable = false
                             var backup: List<SearchSuggestion>? = null
+                            val offlineHits=if (offlineMode) offlinePlaces("",origin,category) else null
                             val (km, matches) = category.find { radiusKm ->
                                 if (generation.get() != request) return@find emptyList()
                                 host.runOnUiThread {
@@ -6707,6 +6718,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                                     }
                                 }
                                 val radius = radiusKm * 1000
+                                if (offlineHits!=null) return@find offlineHits.filter { (it.distanceMeters ?: Int.MAX_VALUE)<=radius }
                                 val query = "[out:json][timeout:5];nwr${category.filter}" +
                                     "(around:$radius,${origin.latitude},${origin.longitude});out center;"
                                 val osm = if (unavailable) emptyList() else runCatching {
@@ -6732,7 +6744,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                                     item.point?.let { it.latitude in -90.0..90.0 && it.longitude in -180.0..180.0 } == true
                                 }.take(12)
                                 if (mapMatches.isEmpty()) {
-                                    status.text = if (unavailable) "Couldn’t load nearby results. Tap the service to retry."
+                                    status.text = if (offlineHits!=null) "No matches in downloaded coverage. Try emergency numbers." else if (unavailable) "Couldn’t load nearby results. Tap the service to retry."
                                         else "No ${category.title.lowercase(Locale.ROOT)} mapped within 30 km."
                                     return@runOnUiThread
                                 }
@@ -7336,7 +7348,19 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun scheduleSuggestions(query: String) {
         suggestRunnable?.let { uiHandler.removeCallbacks(it) }
         if (offlineMode) {
-            renderSuggestions(querySuggestions(query,currentPos))
+            val revision=++suggestGen
+            if (query.length<2) renderSuggestions(quickLocationSuggestions()) else {
+                val origin=currentPos
+                val saved=favoriteSearchSuggestions().filter { it.title.contains(query,true) }
+                suggestRunnable=Runnable {
+                    kotlin.concurrent.thread {
+                        val hits=offlinePlaces(query,origin)
+                        host.runOnUiThread {
+                            if (revision==suggestGen && offlineMode && !navActive) renderSuggestions(saved+hits)
+                        }
+                    }
+                }.also { uiHandler.postDelayed(it,180) }
+            }
             return
         }
         if (navActive) {
@@ -7867,7 +7891,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         startNavOnReady: Boolean = false,
     ) {
         if (offlineMode) {
-            if (!navActive) mapLibreWebView?.evaluateJavascript("window.setDest(${target.latitude},${target.longitude})",null)
+            if (!navActive) {
+                followScooter=false
+                mapLibreWebView?.evaluateJavascript("window.setDest(${target.latitude},${target.longitude}); window.setCamera(${target.latitude},${target.longitude},16,0,0)",null)
+            }
             host.toast("New routes require internet. Saved guidance stays available.")
             return
         }

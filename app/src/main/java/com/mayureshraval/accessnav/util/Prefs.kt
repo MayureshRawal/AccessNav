@@ -44,6 +44,10 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("show_map_coverage", false)
         set(value) = sp.edit().putBoolean("show_map_coverage", value).apply()
 
+    var minimalExplicit: Boolean
+        get() = sp.getBoolean("manual_minimal",false)
+        set(value) = sp.edit().putBoolean("manual_minimal",value).apply()
+
     var mapTilt: Boolean
         get() = sp.getBoolean("map_tilt", true)
         set(value) = sp.edit().putBoolean("map_tilt", value).apply()

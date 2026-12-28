@@ -373,6 +373,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             host.startActivity(android.content.Intent(host, OfflineMapsActivity::class.java))
         }, minimal = {
             prefs.mapsView3d = false
+            prefs.minimalExplicit = true
             host.showTab(MainActivity.Tab.MAPS)
         })
         return SettingsPage(host, "Map settings", listOf(ui.card(panel.view)), showHook = panel::refresh)
