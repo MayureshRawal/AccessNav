@@ -240,10 +240,16 @@ class RideScreen(host: MainActivity) : Screen(host) {
         ordered += header
         for (key in dt.homeOrder) {
             val v = sections[key] ?: continue
+            v.tag = "home:$key"
             if (key in dt.homeHidden) v.visibility = View.GONE
             ordered += v
         }
-        sections.forEach { (k, v) -> if (k !in dt.homeOrder) ordered += v }
+        sections.forEach { (k, v) ->
+            if (k !in dt.homeOrder) {
+                v.tag = "home:$k"
+                ordered += v
+            }
+        }
         view = host.page(*ordered.toTypedArray())
         // The month card only fills spare room: re-checked whenever the page is laid out.
         view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitMonthCard() }

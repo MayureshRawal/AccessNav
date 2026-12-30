@@ -801,13 +801,26 @@ class MainActivity : Activity() {
         // Dedicated slim Studio Bar ABOVE content — zero overlap with avatar, ! button, or Maps search!
         val editActive = DesignStudio.editMode
         val studioHint = ui.text(
-            if (editActive) "EDIT MODE · Tap item to style · Drag to move" else "STUDIO",
+            if (editActive) "EDIT · Tap=style · Hold=drag" else "STUDIO",
             10.5f,
             if (editActive) Palette.ON_ACCENT else Palette.MUTED,
             Ui.Weight.BOLD,
         ).apply {
             maxLines = 1
             letterSpacing = 0.05f
+        }
+        val barBtn = TextView(this).apply {
+            text = "Bar"
+            textSize = 11f
+            typeface = ui.selectedTypeface(Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(if (editActive) Palette.ON_ACCENT else Palette.TEXT_SOFT)
+            background = ui.rounded(if (editActive) Accents.withAlpha(Palette.ON_ACCENT, 0x22) else Palette.INSET, 12, Palette.BORDER)
+            setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4))
+            contentDescription = "Customize bottom bar"
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { DesignStudio.showTabBarStudioSheet(this@MainActivity) }
         }
         val editToggle = TextView(this).apply {
             text = if (editActive) "Done" else "Edit"
@@ -843,7 +856,8 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(ui.dp(14), ui.dp(4), ui.dp(12), ui.dp(4))
             setBackgroundColor(if (editActive) Palette.ACCENT else android.graphics.Color.TRANSPARENT)
-            addView(studioHint, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = ui.dp(8) })
+            addView(studioHint, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = ui.dp(6) })
+            addView(barBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(26)).apply { marginEnd = ui.dp(6) })
             addView(editToggle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(26)).apply { marginEnd = ui.dp(6) })
             addView(dotsBtn, LinearLayout.LayoutParams(ui.dp(30), ui.dp(26)))
         }

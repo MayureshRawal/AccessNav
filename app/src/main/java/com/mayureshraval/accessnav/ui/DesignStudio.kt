@@ -601,11 +601,16 @@ object DesignStudio {
         savedMap[path]?.let { applySingleElementStyle(v, it, density) }
 
         if (editMode && depth >= 1) {
+            val handler = android.os.Handler(android.os.Looper.getMainLooper())
             var downRawX = 0f
             var downRawY = 0f
             var startTx = 0f
             var startTy = 0f
-            var dragged = false
+            var pickedUp = false
+            var movedBeforePickup = false
+            var lastSwapY = 0f
+            var origElevation = v.elevation
+            var origForeground: Drawable? = v.foreground
 
             // Draw a subtle dashed/outlined selection guide in Edit Mode so divs are obvious
             if (v is ViewGroup && v.background == null && depth <= 2) {
@@ -613,6 +618,28 @@ object DesignStudio {
                     setColor(Color.TRANSPARENT)
                     setStroke((1 * density).toInt().coerceAtLeast(1), 0x4438E8FF, 6 * density, 4 * density)
                 }
+            }
+
+            val pickupRunnable = Runnable {
+                pickedUp = true
+                origElevation = v.elevation
+                origForeground = v.foreground
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                v.parent?.requestDisallowInterceptTouchEvent(true)
+                v.foreground = GradientDrawable().apply {
+                    setColor(0x1838E8FF)
+                    cornerRadius = 14f * density
+                    setStroke((2.5f * density).toInt().coerceAtLeast(2), Palette.ACCENT)
+                }
+                v.animate()
+                    .scaleX(1.045f)
+                    .scaleY(1.045f)
+                    .alpha(0.94f)
+                    .setDuration(140)
+                    .setInterpolator(OvershootInterpolator(2.0f))
+                    .start()
+                v.elevation = 16f * density
+                lastSwapY = downRawY
             }
 
             v.setOnTouchListener { view, ev ->
@@ -623,28 +650,115 @@ object DesignStudio {
                         downRawY = ev.rawY
                         startTx = view.translationX
                         startTy = view.translationY
-                        dragged = false
+                        pickedUp = false
+                        movedBeforePickup = false
+                        handler.removeCallbacks(pickupRunnable)
+                        handler.postDelayed(pickupRunnable, 260L)
                         true
                     }
                     MotionEvent.ACTION_MOVE -> {
                         val dx = ev.rawX - downRawX
                         val dy = ev.rawY - downRawY
-                        if (dragged || hypot(dx, dy) > slop) {
-                            dragged = true
+                        if (!pickedUp) {
+                            if (hypot(dx, dy) > slop) {
+                                movedBeforePickup = true
+                                handler.removeCallbacks(pickupRunnable)
+                                return@setOnTouchListener false // let ScrollView scroll smoothly
+                            }
+                            return@setOnTouchListener true
+                        }
+                        view.parent?.requestDisallowInterceptTouchEvent(true)
+                        val parentLL = view.parent as? LinearLayout
+                        val isHomeSection = (view.tag as? String)?.startsWith("home:") == true
+                        if (parentLL != null && parentLL.orientation == LinearLayout.VERTICAL && (depth == 1 || isHomeSection)) {
+                            // Smooth vertical sibling swap drag!
+                            view.translationY = startTy + (ev.rawY - lastSwapY)
+                            val idx = parentLL.indexOfChild(view)
+                            val loc = IntArray(2)
+                            view.getLocationOnScreen(loc)
+                            val myCenterY = loc[1] + view.height / 2f
+                            if (idx > 0) {
+                                val prev = parentLL.getChildAt(idx - 1)
+                                val prevLoc = IntArray(2)
+                                prev.getLocationOnScreen(prevLoc)
+                                val prevTag = prev.tag as? String
+                                val canSwapHeader = idx > 1 || prevTag != null
+                                if (canSwapHeader && prev.visibility == View.VISIBLE && myCenterY < prevLoc[1] + prev.height / 2f) {
+                                    android.transition.TransitionManager.beginDelayedTransition(
+                                        parentLL,
+                                        android.transition.ChangeBounds().setDuration(170L),
+                                    )
+                                    parentLL.removeViewAt(idx)
+                                    parentLL.addView(view, idx - 1)
+                                    lastSwapY = ev.rawY
+                                    view.translationY = 0f
+                                    view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                                }
+                            }
+                            if (idx < parentLL.childCount - 1) {
+                                val next = parentLL.getChildAt(idx + 1)
+                                val nextLoc = IntArray(2)
+                                next.getLocationOnScreen(nextLoc)
+                                if (next.visibility == View.VISIBLE && myCenterY > nextLoc[1] + next.height / 2f) {
+                                    android.transition.TransitionManager.beginDelayedTransition(
+                                        parentLL,
+                                        android.transition.ChangeBounds().setDuration(170L),
+                                    )
+                                    parentLL.removeViewAt(idx)
+                                    parentLL.addView(view, idx + 1)
+                                    lastSwapY = ev.rawY
+                                    view.translationY = 0f
+                                    view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                                }
+                            }
+                        } else {
+                            // Free-position drag for inner elements
                             view.translationX = startTx + dx
                             view.translationY = startTy + dy
-                            view.parent?.requestDisallowInterceptTouchEvent(true)
                         }
                         true
                     }
-                    MotionEvent.ACTION_UP -> {
-                        if (dragged) {
-                            val st = elementStyles(host, tabKey)[path]?.copy() ?: ElementStyle()
-                            st.offsetX = view.translationX / density
-                            st.offsetY = view.translationY / density
-                            saveElementStyle(host, tabKey, path, st)
-                            host.toast("Moved ${viewLabel(view)} (${st.offsetX.toInt()}, ${st.offsetY.toInt()} dp)")
-                        } else {
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        handler.removeCallbacks(pickupRunnable)
+                        if (pickedUp) {
+                            pickedUp = false
+                            view.foreground = origForeground
+                            val parentLL = view.parent as? LinearLayout
+                            val isHomeSection = (view.tag as? String)?.startsWith("home:") == true
+                            if (parentLL != null && parentLL.orientation == LinearLayout.VERTICAL && (depth == 1 || isHomeSection)) {
+                                view.animate()
+                                    .scaleX(1f).scaleY(1f)
+                                    .translationY(0f)
+                                    .alpha(1f)
+                                    .setDuration(180)
+                                    .setInterpolator(OvershootInterpolator(1.2f))
+                                    .start()
+                                view.elevation = origElevation
+                                if (isHomeSection) {
+                                    val newOrder = mutableListOf<String>()
+                                    for (i in 0 until parentLL.childCount) {
+                                        val tg = parentLL.getChildAt(i).tag as? String
+                                        if (tg != null && tg.startsWith("home:")) newOrder += tg.removePrefix("home:")
+                                    }
+                                    if (newOrder.isNotEmpty()) {
+                                        val dt = tokens(host).copy()
+                                        dt.homeOrder = newOrder + DEFAULT_HOME_ORDER.filter { it !in newOrder }
+                                        saveTokens(host, dt)
+                                        host.toast("Layout order saved")
+                                    }
+                                }
+                            } else {
+                                view.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(160).start()
+                                view.elevation = origElevation
+                                val st = elementStyles(host, tabKey)[path]?.copy() ?: ElementStyle()
+                                st.offsetX = view.translationX / density
+                                st.offsetY = view.translationY / density
+                                saveElementStyle(host, tabKey, path, st)
+                                host.toast("Moved ${viewLabel(view)} (${st.offsetX.toInt()}, ${st.offsetY.toInt()} dp)")
+                            }
+                            return@setOnTouchListener true
+                        }
+                        if (!movedBeforePickup && ev.actionMasked == MotionEvent.ACTION_UP) {
                             showElementInspectorSheet(host, tabKey, path, view)
                         }
                         true
@@ -670,87 +784,174 @@ object DesignStudio {
         else -> v.javaClass.simpleName
     }
 
-    /** Full Element Inspector for any tapped div, inner container, button, text, or image. */
+    private fun findScrollParent(v: View): ScrollView? {
+        var p = v.parent
+        while (p != null) {
+            if (p is ScrollView) return p
+            p = p.parent
+        }
+        return null
+    }
+
+    /** Half-screen live Element Inspector that keeps the selected element visible in the upper half. */
     fun showElementInspectorSheet(host: MainActivity, tabKey: String, path: String, target: View) {
         val ui = host.ui
         val density = host.resources.displayMetrics.density
+        val screenH = host.resources.displayMetrics.heightPixels
+        val sheetH = (screenH * 0.46f).toInt()
         val s = elementStyles(host, tabKey)[path]?.copy() ?: ElementStyle()
         var dialog: android.app.Dialog? = null
+
+        // Highlight target element clearly while inspecting
+        val origFg = target.foreground
+        target.foreground = GradientDrawable().apply {
+            setColor(0x1438E8FF)
+            cornerRadius = 10f * density
+            setStroke((2f * density).toInt().coerceAtLeast(2), Palette.ACCENT)
+        }
+
+        // Scroll target cleanly into the UPPER visible half (even if it's the very last element!)
+        val scroller = findScrollParent(target)
+        val scrollChild = scroller?.getChildAt(0)
+        val origPadBottom = scrollChild?.paddingBottom ?: 0
+        if (scroller != null && scrollChild != null) {
+            scrollChild.setPadding(scrollChild.paddingLeft, scrollChild.paddingTop, scrollChild.paddingRight, origPadBottom + sheetH)
+            scroller.post {
+                val targetRect = android.graphics.Rect()
+                target.getDrawingRect(targetRect)
+                try {
+                    scrollChild.let { sc -> (sc as? ViewGroup)?.offsetDescendantRectToMyCoords(target, targetRect) }
+                    val desiredY = (targetRect.top - (screenH * 0.16f).toInt()).coerceAtLeast(0)
+                    scroller.smoothScrollTo(0, desiredY)
+                } catch (_: Exception) {}
+            }
+        }
+
+        fun liveApply() {
+            applySingleElementStyle(target, s, density)
+            // Keep highlight outline visible during live edits
+            target.foreground = GradientDrawable().apply {
+                setColor(0x1438E8FF)
+                cornerRadius = 10f * density
+                setStroke((2f * density).toInt().coerceAtLeast(2), Palette.ACCENT)
+            }
+        }
 
         val parentPath = path.substringBeforeLast('.', "")
         val parentView = target.parent as? View
 
         val navRow = LinearLayout(ui.ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         if (parentPath.contains('.') && parentView != null) {
-            navRow.addView(ui.button("↑ Parent Div", Ui.Btn.SECONDARY, 34) {
+            navRow.addView(ui.button("↑ Parent", Ui.Btn.SECONDARY, 32) {
                 dialog?.dismiss()
                 showElementInspectorSheet(host, tabKey, parentPath, parentView)
             }.apply { setPadding(ui.dp(10), 0, ui.dp(10), 0) },
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(34)).apply { marginEnd = ui.dp(6) })
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(32)).apply { marginEnd = ui.dp(6) })
         }
         if (target is ViewGroup && target.childCount > 0) {
             val childScroll = HorizontalScrollView(ui.ctx).apply { isHorizontalScrollBarEnabled = false }
             val childRow = LinearLayout(ui.ctx).apply { orientation = LinearLayout.HORIZONTAL }
             for (i in 0 until target.childCount.coerceAtMost(8)) {
                 val child = target.getChildAt(i)
-                childRow.addView(ui.button("Child $i", Ui.Btn.SECONDARY, 32) {
+                childRow.addView(ui.button("Child $i", Ui.Btn.SECONDARY, 30) {
                     dialog?.dismiss()
                     showElementInspectorSheet(host, tabKey, "$path.$i", child)
                 }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
-                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(32)).apply { marginEnd = ui.dp(4) })
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(30)).apply { marginEnd = ui.dp(4) })
             }
             childScroll.addView(childRow)
             navRow.addView(childScroll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }
 
         val items = mutableListOf<View>(
-            ui.title(viewLabel(target), 19f),
-            ui.text("Node: $tabKey · $path  (tip: drag directly in Edit Mode to move)", 11f, Palette.MUTED),
+            ui.hstack(8,
+                ui.title(viewLabel(target), 17f),
+                ui.spring(),
+                ui.button("Save", Ui.Btn.PRIMARY, 32) {
+                    saveElementStyle(host, tabKey, path, s)
+                    dialog?.dismiss()
+                }.apply { setPadding(ui.dp(12), 0, ui.dp(12), 0) },
+                ui.button("Reset", Ui.Btn.SECONDARY, 32) {
+                    clearElementStyle(host, tabKey, path)
+                    dialog?.dismiss()
+                    host.reapplyStudioUi()
+                }.apply { setPadding(ui.dp(10), 0, ui.dp(10), 0) },
+            ),
+            ui.text("Node: $tabKey · $path  (Hold any item to drag & reorder)", 10.5f, Palette.MUTED),
         )
         if (navRow.childCount > 0) items += navRow
 
-        items += colorRow(ui, "Background Color", s.bgColor) { s.bgColor = it }
-        items += colorRow(ui, "Border Color", s.borderColor) { s.borderColor = it }
-        items += sliderRow(ui, "Corner Radius", 0, 40, s.radius.coerceAtLeast(0)) { s.radius = it }
-        items += sliderRow(ui, "Border Width", 0, 6, s.borderW) { s.borderW = it }
-        items += sliderRow(ui, "Padding H", 0, 32, s.padH.coerceAtLeast(0)) { s.padH = it }
-        items += sliderRow(ui, "Padding V", 0, 32, s.padV.coerceAtLeast(0)) { s.padV = it }
-        items += sliderRow(ui, "Position X", -120, 120, s.offsetX.toInt()) { s.offsetX = it.toFloat() }
-        items += sliderRow(ui, "Position Y", -120, 120, s.offsetY.toInt()) { s.offsetY = it.toFloat() }
-        items += sliderRow(ui, "Z-Index / Elevation", 0, 24, s.zIndex.coerceAtLeast(0)) { s.zIndex = it }
-        items += sliderRow(ui, "Scale", 50, 150, s.scalePct, "%") { s.scalePct = it }
-        items += sliderRow(ui, "Rotation", -30, 30, s.rotation, "°") { s.rotation = it }
-        items += sliderRow(ui, "Opacity", 15, 100, s.alphaPct, "%") { s.alphaPct = it }
-        items += sliderRow(ui, "Shadow X", -12, 12, s.shadowX) { s.shadowX = it }
-        items += sliderRow(ui, "Shadow Y", -12, 14, s.shadowY) { s.shadowY = it }
-        items += sliderRow(ui, "Shadow Depth (Z)", 0, 20, s.shadowZ) { s.shadowZ = it }
-        items += ui.switchRow("Gradient Fill", "Blend background with accent color", s.gradient) { s.gradient = it }
+        items += colorRow(ui, "Background Color", s.bgColor) { s.bgColor = it; liveApply() }
+        items += colorRow(ui, "Border Color", s.borderColor) { s.borderColor = it; liveApply() }
+        items += sliderRow(ui, "Corner Radius", 0, 40, s.radius.coerceAtLeast(0)) { s.radius = it; liveApply() }
+        items += sliderRow(ui, "Border Width", 0, 6, s.borderW) { s.borderW = it; liveApply() }
+        items += sliderRow(ui, "Padding H", 0, 32, s.padH.coerceAtLeast(0)) { s.padH = it; liveApply() }
+        items += sliderRow(ui, "Padding V", 0, 32, s.padV.coerceAtLeast(0)) { s.padV = it; liveApply() }
+        items += sliderRow(ui, "Position X", -120, 120, s.offsetX.toInt()) { s.offsetX = it.toFloat(); liveApply() }
+        items += sliderRow(ui, "Position Y", -120, 120, s.offsetY.toInt()) { s.offsetY = it.toFloat(); liveApply() }
+        items += sliderRow(ui, "Z-Index / Elevation", 0, 24, s.zIndex.coerceAtLeast(0)) { s.zIndex = it; liveApply() }
+        items += sliderRow(ui, "Scale", 50, 150, s.scalePct, "%") { s.scalePct = it; liveApply() }
+        items += sliderRow(ui, "Rotation", -30, 30, s.rotation, "°") { s.rotation = it; liveApply() }
+        items += sliderRow(ui, "Opacity", 15, 100, s.alphaPct, "%") { s.alphaPct = it; liveApply() }
+        items += sliderRow(ui, "Shadow X", -12, 12, s.shadowX) { s.shadowX = it; liveApply() }
+        items += sliderRow(ui, "Shadow Y", -12, 14, s.shadowY) { s.shadowY = it; liveApply() }
+        items += sliderRow(ui, "Shadow Depth (Z)", 0, 20, s.shadowZ) { s.shadowZ = it; liveApply() }
+        items += ui.switchRow("Gradient Fill", "Blend background with accent color", s.gradient) { s.gradient = it; liveApply() }
 
         if (target is TextView) {
             val effects = listOf("none", "shadow", "glow")
-            items += colorRow(ui, "Text Color", s.textColor) { s.textColor = it }
-            items += sliderRow(ui, "Text Size", 10, 42, if (s.textSizeSp > 0) s.textSizeSp else 15, "sp") { s.textSizeSp = it }
-            items += ui.switchRow("Bold Text", null, s.textBold) { s.textBold = it }
-            items += ui.switchRow("Uppercase Text", null, s.textUppercase) { s.textUppercase = it }
+            items += colorRow(ui, "Text Color", s.textColor) { s.textColor = it; liveApply() }
+            items += sliderRow(ui, "Text Size", 10, 42, if (s.textSizeSp > 0) s.textSizeSp else 15, "sp") { s.textSizeSp = it; liveApply() }
+            items += ui.switchRow("Bold Text", null, s.textBold) { s.textBold = it; liveApply() }
+            items += ui.switchRow("Uppercase Text", null, s.textUppercase) { s.textUppercase = it; liveApply() }
             items += ui.text("Text Effect", 12.5f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM)
-            items += ui.segmented(effects, effects.indexOf(s.textEffect).coerceAtLeast(0), padDp = 6, fill = true) { s.textEffect = effects[it] }
+            items += ui.segmented(effects, effects.indexOf(s.textEffect).coerceAtLeast(0), padDp = 6, fill = true) { s.textEffect = effects[it]; liveApply() }
         }
 
-        items += ui.switchRow("Hide Element", "Hides when Edit Mode is turned off", s.hidden) { s.hidden = it }
-        items += ui.hstack(8,
-            ui.button("Apply Live", Ui.Btn.PRIMARY, 46) {
-                saveElementStyle(host, tabKey, path, s)
-                applySingleElementStyle(target, s, density)
-                dialog?.dismiss()
-            },
-            ui.button("Reset Node", Ui.Btn.SECONDARY, 46) {
-                clearElementStyle(host, tabKey, path)
-                dialog?.dismiss()
-                host.reapplyStudioUi()
-            },
-            weighted = true,
-        )
-        dialog = ui.sheet(ui.vstack(10, *items.toTypedArray()))
+        items += ui.switchRow("Hide Element", "Hides when Edit Mode is turned off", s.hidden) { s.hidden = it; liveApply() }
+
+        // Build custom HALF-SCREEN sheet with NO dim so the edited element stays bright & visible!
+        val d = android.app.Dialog(host)
+        d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        val body = ui.vstack(9, *items.toTypedArray()).apply {
+            setPadding(ui.dp(16), ui.dp(10), ui.dp(16), ui.dp(18))
+        }
+        val sheetRoot = LinearLayout(host).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Palette.SHEET)
+                val r = ui.dp(22).toFloat()
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+                setStroke(ui.dp(1), Palette.BORDER)
+            }
+            addView(
+                View(host).apply { background = ui.rounded(Palette.BORDER, 3) },
+                LinearLayout.LayoutParams(ui.dp(40), ui.dp(4)).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    topMargin = ui.dp(8)
+                    bottomMargin = ui.dp(4)
+                },
+            )
+            addView(ScrollView(host).apply {
+                isVerticalScrollBarEnabled = false
+                addView(body)
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        }
+        d.setContentView(sheetRoot)
+        d.setOnDismissListener {
+            target.foreground = origFg
+            if (scrollChild != null) {
+                scrollChild.setPadding(scrollChild.paddingLeft, scrollChild.paddingTop, scrollChild.paddingRight, origPadBottom)
+            }
+        }
+        d.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0))
+            clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setGravity(Gravity.BOTTOM)
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, sheetH)
+        }
+        d.show()
+        dialog = d
     }
 
     // ---- Studio Sheets -----------------------------------------------------
