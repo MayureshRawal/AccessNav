@@ -3825,7 +3825,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 movePractice(practice.route.at(0.0), reset = true, animate = false, forceHud = true)
             }
             lastPracticeTickAtMs = SystemClock.elapsedRealtime()
-            uiHandler.postDelayed(timelineTicker, 66L)
+            uiHandler.postDelayed(timelineTicker, 90L)
         } else {
             lastPracticeTickAtMs = 0L
         }
@@ -11691,20 +11691,98 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 let lastPracticeProgressAtMs = 0;
                 let lastPracZoom = -1;
                 let lastPracTilt = -1;
+                let lastPracIconMs = 0;
+                let lastPracTickAtMs = 0;
+                let pracStartLat = 0, pracStartLng = 0, pracStartHead = 0, pracStartCam = 0;
+                let pracTargetLat = 0, pracTargetLng = 0, pracTargetHead = 0, pracTargetCam = 0;
+                let pracAnimStartMs = 0, pracAnimDurMs = 95;
+                let pracRecenter = false, pracEffTilt = 0;
+                let pracRafRunning = false;
+                let lastCamMoveLat = -999, lastCamMoveLng = -999, lastCamMoveHead = -999;
+
+                function pracTick(now) {
+                  const p = pracAnimDurMs > 0 ? Math.min(1, (now - pracAnimStartMs) / pracAnimDurMs) : 1;
+                  curMarkerLat = pracStartLat + (pracTargetLat - pracStartLat) * p;
+                  curMarkerLng = pracStartLng + (pracTargetLng - pracStartLng) * p;
+                  curMarkerHead = lerpAngle(pracStartHead, pracTargetHead, p);
+                  curCamHead = lerpAngle(pracStartCam, pracTargetCam, p);
+                  const pos = { lat: curMarkerLat, lng: curMarkerLng };
+                  scooterMarker.setPosition(pos);
+
+                  const relDeg = (curMarkerHead - curCamHead + 360) % 360;
+                  const iconStep = (pracEffTilt > 0) ? 7.0 : 4.0;
+                  if ((Math.abs(((relDeg - lastRelDeg + 540) % 360) - 180) >= iconStep && now - lastPracIconMs >= 90) || (p === 1 && Math.abs(((relDeg - lastRelDeg + 540) % 360) - 180) >= 2.0)) {
+                    lastRelDeg = relDeg;
+                    lastPracIconMs = now;
+                    scooterMarker.setIcon({
+                      url: riderSvg(relDeg, currentTravelMode),
+                      scaledSize: new google.maps.Size(58, 58),
+                      anchor: new google.maps.Point(29, 29)
+                    });
+                  }
+
+                  if (pracRecenter) {
+                    const dLat = Math.abs(curMarkerLat - lastCamMoveLat);
+                    const dLng = Math.abs(curMarkerLng - lastCamMoveLng);
+                    const dHead = Math.abs(((curCamHead - lastCamMoveHead + 540) % 360) - 180);
+                    const tiltChanged = pracEffTilt !== lastPracTilt;
+                    const zoomChanged = Math.abs(18.2 - lastPracZoom) >= 0.05;
+                    if (dLat > 0.000001 || dLng > 0.000001 || dHead >= 0.35 || tiltChanged || zoomChanged || p === 1) {
+                      const cam = { center: pos };
+                      if (dHead >= 0.35 || p === 1) {
+                        cam.heading = curCamHead;
+                        lastCamMoveHead = curCamHead;
+                      }
+                      if (tiltChanged) {
+                        cam.tilt = pracEffTilt;
+                        lastPracTilt = pracEffTilt;
+                      }
+                      if (zoomChanged) {
+                        cam.zoom = 18.2;
+                        lastPracZoom = 18.2;
+                      }
+                      lastCamMoveLat = curMarkerLat;
+                      lastCamMoveLng = curMarkerLng;
+                      map.moveCamera(cam);
+                    }
+                  }
+
+                  if (now - lastPracticeHeadingNotifyMs >= 300 || p === 1) {
+                    lastPracticeHeadingNotifyMs = now;
+                    if (pracRecenter) {
+                      AccessBridge.onCameraHeading(curCamHead);
+                    } else if (flyoverDeck && typeof flyoverDeck.refreshRider === 'function') {
+                      flyoverDeck.refreshRider();
+                    }
+                  }
+
+                  if (p < 1) {
+                    scooterAnim = requestAnimationFrame(pracTick);
+                  } else {
+                    scooterAnim = null;
+                    pracRafRunning = false;
+                  }
+                }
+
                 window.stepPracticeScooter = function(lat, lng, heading, recenter, tiltDeg, northUp, durMs, seg, pLat, pLng) {
                   if (!map || !scooterMarker) return;
                   const targetHdg = heading || 0;
                   const targetCamHead = recenter ? (northUp ? 0 : targetHdg) : (map.getHeading() || 0);
                   const effTilt = tiltDeg || 0;
+                  const now = performance.now();
+
                   if (curMarkerLat === null || curMarkerLng === null || !durMs || durMs <= 0) {
                     if (scooterAnim) { cancelAnimationFrame(scooterAnim); scooterAnim = null; }
+                    pracRafRunning = false;
+                    lastPracTickAtMs = now;
                     curMarkerLat = lat; curMarkerLng = lng;
                     curMarkerHead = targetHdg; curCamHead = targetCamHead;
                     const pos = { lat: lat, lng: lng };
                     scooterMarker.setPosition(pos);
                     const relDeg = (curMarkerHead - curCamHead + 360) % 360;
-                    if (Math.abs(relDeg - lastRelDeg) >= 1.5) {
+                    if (Math.abs(((relDeg - lastRelDeg + 540) % 360) - 180) >= 1.5) {
                       lastRelDeg = relDeg;
+                      lastPracIconMs = now;
                       scooterMarker.setIcon({
                         url: riderSvg(relDeg, currentTravelMode),
                         scaledSize: new google.maps.Size(58, 58),
@@ -11714,71 +11792,47 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     if (recenter) {
                       lastPracZoom = 18.2;
                       lastPracTilt = effTilt;
+                      lastCamMoveLat = lat;
+                      lastCamMoveLng = lng;
+                      lastCamMoveHead = curCamHead;
                       map.moveCamera({ center: pos, zoom: 18.2, tilt: effTilt, heading: curCamHead });
                     }
                     if (seg !== lastPracticeProgressSeg || Math.abs(pLat - (progressPt?.lat || 0)) > 0.00005 || Math.abs(pLng - (progressPt?.lng || 0)) > 0.00005) {
                       lastPracticeProgressSeg = seg;
-                      lastPracticeProgressAtMs = performance.now();
+                      lastPracticeProgressAtMs = now;
                       window.setRouteProgress(seg, pLat, pLng);
                     }
                     if (flyoverDeck && typeof flyoverDeck.refreshRider === 'function') flyoverDeck.refreshRider();
                     return;
                   }
-                  const startLat = curMarkerLat, startLng = curMarkerLng;
-                  const startHead = curMarkerHead, startCam = curCamHead;
-                  const startMs = performance.now();
-                  if (scooterAnim) cancelAnimationFrame(scooterAnim);
+
                   const segJump = Math.abs(seg - lastPracticeProgressSeg);
-                  if (seg !== lastPracticeProgressSeg && (segJump > 2 || startMs - lastPracticeProgressAtMs >= 450)) {
+                  if (seg !== lastPracticeProgressSeg && (segJump > 2 || now - lastPracticeProgressAtMs >= 450)) {
                     lastPracticeProgressSeg = seg;
-                    lastPracticeProgressAtMs = startMs;
+                    lastPracticeProgressAtMs = now;
                     window.setRouteProgress(seg, pLat, pLng);
                   }
-                  function tick(now) {
-                    const p = Math.min(1, (now - startMs) / durMs);
-                    curMarkerLat = startLat + (lat - startLat) * p;
-                    curMarkerLng = startLng + (lng - startLng) * p;
-                    curMarkerHead = lerpAngle(startHead, targetHdg, p);
-                    curCamHead = lerpAngle(startCam, targetCamHead, p);
-                    const pos = { lat: curMarkerLat, lng: curMarkerLng };
-                    scooterMarker.setPosition(pos);
-                    const relDeg = (curMarkerHead - curCamHead + 360) % 360;
-                    const iconStep = (effTilt > 0) ? 6.0 : 3.5;
-                    if (Math.abs(relDeg - lastRelDeg) >= iconStep || p === 1) {
-                      lastRelDeg = relDeg;
-                      scooterMarker.setIcon({
-                        url: riderSvg(relDeg, currentTravelMode),
-                        scaledSize: new google.maps.Size(58, 58),
-                        anchor: new google.maps.Point(29, 29)
-                      });
-                    }
-                    if (recenter) {
-                      const cam = { center: pos };
-                      if (Math.abs(((curCamHead - (map.getHeading() || 0) + 540) % 360) - 180) >= 0.25 || p === 1) {
-                        cam.heading = curCamHead;
-                      }
-                      if (effTilt !== lastPracTilt) {
-                        cam.tilt = effTilt;
-                        lastPracTilt = effTilt;
-                      }
-                      if (Math.abs(18.2 - lastPracZoom) >= 0.05) {
-                        cam.zoom = 18.2;
-                        lastPracZoom = 18.2;
-                      }
-                      map.moveCamera(cam);
-                    }
-                    if (now - lastPracticeHeadingNotifyMs >= 300 || p === 1) {
-                      lastPracticeHeadingNotifyMs = now;
-                      if (recenter) {
-                        AccessBridge.onCameraHeading(curCamHead);
-                      } else if (flyoverDeck && typeof flyoverDeck.refreshRider === 'function') {
-                        flyoverDeck.refreshRider();
-                      }
-                    }
-                    if (p < 1) scooterAnim = requestAnimationFrame(tick);
-                    else scooterAnim = null;
+
+                  const dt = lastPracTickAtMs > 0 ? (now - lastPracTickAtMs) : (durMs || 95);
+                  lastPracTickAtMs = now;
+                  pracStartLat = curMarkerLat;
+                  pracStartLng = curMarkerLng;
+                  pracStartHead = curMarkerHead;
+                  pracStartCam = curCamHead;
+                  pracTargetLat = lat;
+                  pracTargetLng = lng;
+                  pracTargetHead = targetHdg;
+                  pracTargetCam = targetCamHead;
+                  pracRecenter = !!recenter;
+                  pracEffTilt = effTilt;
+                  pracAnimStartMs = now;
+                  // Adapt tween duration to real incoming tick cadence so speed stays uniform.
+                  pracAnimDurMs = Math.max(70, Math.min(240, dt > 25 ? dt : (durMs || 95)));
+
+                  if (!pracRafRunning) {
+                    pracRafRunning = true;
+                    scooterAnim = requestAnimationFrame(pracTick);
                   }
-                  scooterAnim = requestAnimationFrame(tick);
                 };
 
                 let helpMarkers = [];
