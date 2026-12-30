@@ -54,7 +54,7 @@ internal enum class VisualTheme(
     SODA_POP(
         Prefs.THEME_SODA_POP, "Fizz Can", "Barlow Condensed", "halftone", false,
         1.05f,
-        themeColors(0xFFFF404E, 0xFFF4F6F9, 0xFFC8102E, 0xFFFFFFFF),
+        themeColors(0xFFC8102E, 0xFFF4F6F9, 0xFF8F0A20, 0xFFFFFFFF),
         R.drawable.theme_soda_pop, R.drawable.theme_soda_pop_preview,
         homeTag = "Ice Cold Ride", startRideLabel = "Pop & Ride",
     ),
@@ -68,7 +68,7 @@ internal enum class VisualTheme(
     WEB_SLINGER(
         Prefs.THEME_WEB_SLINGER, "Web-Slinger", "Barlow Condensed", "halftone", false,
         .52f,
-        themeColors(0xFFFF3A44, 0xFF5DA0FF, 0xFF2563EB, 0xFFFFFFFF),
+        themeColors(0xFFC9182B, 0xFF5DA0FF, 0xFF1D4ED8, 0xFFFFFFFF),
         R.drawable.theme_web_slinger, R.drawable.theme_web_slinger_preview,
         homeTag = "Friendly Patrol", startRideLabel = "Swing Out",
     ),
@@ -89,7 +89,7 @@ internal enum class VisualTheme(
     AERO_CHARGE(
         Prefs.THEME_AERO_CHARGE, "Turbo Bull", "Space Grotesk", "k_design", true,
         .68f,
-        themeColors(0xFFFF2D3C, 0xFFFFD12A, 0xFF1D4ED8, 0xFFFFFFFF),
+        themeColors(0xFFC8102E, 0xFFFFD12A, 0xFF1D4ED8, 0xFFFFFFFF),
         R.drawable.theme_aero_charge, R.drawable.theme_aero_charge_preview,
         homeTag = "Full Aero", startRideLabel = "Launch",
     );
