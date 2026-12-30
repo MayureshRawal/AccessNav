@@ -10862,8 +10862,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                         const now = Date.now();
                         if (scooterAnim !== null && now - lastPracticeIdleFetchMs < 2500) return;
                         lastPracticeIdleFetchMs = now;
+                        if (scooterAnim === null) drawPracticeTicks();
+                      } else {
+                        drawPracticeTicks();
                       }
-                      drawPracticeTicks();
                       window.requestFlyoverViewport();
                       window.requestTrafficViewport();
                     });
@@ -12022,10 +12024,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   if (!practiceEnabled || !map) return;
                   const bounds = map.getBounds(), zoom = map.getZoom() || 0;
                   if (!bounds) return;
-                  const interval = zoom >= 15 ? 50 : zoom >= 13 ? 250 : 1000;
+                  const interval = zoom >= 15 ? 500 : 1000;
                   const visible = practiceTicks.filter(tick => bounds.contains(tick.position) &&
                     (tick.finish || tick.metres % interval === 0));
-                  const stride = Math.max(1, Math.ceil(visible.length / 160));
+                  const stride = Math.max(1, Math.ceil(visible.length / 24));
                   const shown = [];
                   visible.forEach((tick, i) => {
                     if (i % stride === 0 || tick.finish) shown.push(tick);
@@ -12036,17 +12038,16 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                   practiceMarkers.forEach(marker => marker.setMap(null));
                   practiceMarkers = [];
                   shown.forEach((tick) => {
-                    const major = tick.finish || tick.metres % (zoom >= 15 ? 250 : 1000) === 0;
                     const text = tick.metres >= 1000
-                      ? (Math.round(tick.metres / 50) / 20) + ' km'
+                      ? (Math.round(tick.metres / 100) / 10) + ' km'
                       : Math.round(tick.metres) + ' m';
                     const marker = newMapPin({map, position: tick.position, title: text,
-                      zIndex: 190, optimized: false,
-                      label: major ? {text, color: '#FFFFFF', fontSize: '11px', fontWeight: '700',
-                        className: 'practice-tick-label'} : null,
-                      icon: {path: major ? 'M -7,0 L 7,0' : 'M -4,0 L 4,0',
-                        rotation: tick.bearing, strokeWeight: major ? 3 : 2,
-                        strokeColor: '#D4FBEF', strokeOpacity: 1, labelOrigin: new google.maps.Point(0, -13)}});
+                      zIndex: 190, optimized: true,
+                      label: {text, color: '#FFFFFF', fontSize: '11px', fontWeight: '700',
+                        className: 'practice-tick-label'},
+                      icon: {path: 'M -6,0 L 6,0',
+                        rotation: tick.bearing, strokeWeight: 2.5,
+                        strokeColor: '#D4FBEF', strokeOpacity: 0.9, labelOrigin: new google.maps.Point(0, -13)}});
                     marker.addListener('click', () => AccessBridge.onPracticeTick(tick.metres));
                     practiceMarkers.push(marker);
                   });
