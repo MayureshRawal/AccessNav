@@ -153,20 +153,20 @@ object Palette {
         ),
         Mode.NEUMORPHIC to ThemeSpec(
             light = false, amoled = false,
-            bg = 0xFF1A1F2B, surface = 0xFF212736, border = 0xFF313A4F, inset = 0xFF151923,
-            inputBorder = 0xFF2B3447, sheet = 0xFF1F2533, navBg = 0xFF1F2533,
-            text = 0xFFEDF2FA, textSoft = 0xFFC8D2E3, muted = 0xFF8896AE,
-            tile = 0xFF262D3E, divider = 0xFF2A3245, glass = 0xFF23293A, glassBorder = 0xFF343E54, track = 0xFF141822,
-            glow1Alpha = 0x1E, glow2Alpha = 0x12,
+            bg = 0xFF1D2330, surface = 0xFF232A39, border = 0xFF39445C, inset = 0xFF161B26,
+            inputBorder = 0xFF2F3A50, sheet = 0xFF202735, navBg = 0xFF1E2432,
+            text = 0xFFF2F6FC, textSoft = 0xFFCED8E8, muted = 0xFF8C9BB5,
+            tile = 0xFF293245, divider = 0xFF2F3A50, glass = 0xFF242C3C, glassBorder = 0xFF3D4963, track = 0xFF141822,
+            glow1Alpha = 0x24, glow2Alpha = 0x16,
             style = SurfaceStyle.NEUMORPHISM,
         ),
         Mode.GLASSMORPHIC to ThemeSpec(
             light = false, amoled = false,
-            bg = 0xFF0B0D15, surface = 0x16FFFFFF, border = 0x30FFFFFF, inset = 0x11FFFFFF,
-            inputBorder = 0x36FFFFFF, sheet = 0xE01A1D2C, navBg = 0xD71A1D2C,
-            text = 0xFFF6F7FF, textSoft = 0xFFDADDEA, muted = 0xFFADB3C8,
-            tile = 0x1CFFFFFF, divider = 0x1AFFFFFF, glass = 0x20FFFFFF, glassBorder = 0x40FFFFFF, track = 0x24FFFFFF,
-            glow1Alpha = 0x48, glow2Alpha = 0x38,
+            bg = 0xFF120F24, surface = 0x26FFFFFF, border = 0x55FFFFFF, inset = 0x1EFFFFFF,
+            inputBorder = 0x5EFFFFFF, sheet = 0xCF1A1533, navBg = 0xC41A1533,
+            text = 0xFFFFFFFF, textSoft = 0xFFEAE8FF, muted = 0xFFC5C4DE,
+            tile = 0x2EFFFFFF, divider = 0x28FFFFFF, glass = 0x30FFFFFF, glassBorder = 0x72FFFFFF, track = 0x30FFFFFF,
+            glow1Alpha = 0x62, glow2Alpha = 0x50,
             style = SurfaceStyle.GLASSMORPHISM,
         ),
         Mode.SKEUOMORPHIC to ThemeSpec(
@@ -405,12 +405,38 @@ class Ui(val ctx: Context) {
     }
 
     internal fun screenBackground(): Drawable =
-        ThemeDecor.drawable(density, Palette.BG, 0f, null, PanelRole.SCREEN) ?: SpaceStarfieldBackground()
+        ThemeDecor.drawable(density, Palette.BG, 0f, null, PanelRole.SCREEN)
+            ?: if (Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM) GlassAuroraBackground()
+            else SpaceStarfieldBackground()
 
     internal fun styleSlider(slider: android.widget.SeekBar) {
         slider.thumbTintList = ColorStateList.valueOf(Palette.ACCENT)
         slider.progressTintList = ColorStateList.valueOf(Palette.ACCENT)
         slider.progressBackgroundTintList = ColorStateList.valueOf(Palette.INPUT_BORDER)
+    }
+
+    /** Recessed dual-shadow well for inputs and tracks in Neumorphism mode. */
+    private fun neumorphicInset(color: Int, radiusDp: Int): Drawable {
+        val r = dp(radiusDp).toFloat()
+        val topShade = GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(0xAA07090F.toInt(), color, 0x3894A8D1),
+        ).apply { cornerRadius = r }
+        val innerWell = GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(
+                Accents.blend(color, 0xFF0A0D14.toInt(), 0.30f),
+                color,
+                Accents.blend(color, 0xFF6B80AC.toInt(), 0.14f),
+            ),
+        ).apply {
+            cornerRadius = (r - dp(1)).coerceAtLeast(0f)
+            setStroke(dp(1), 0x33000000)
+        }
+        return LayerDrawable(arrayOf<Drawable>(topShade, innerWell)).apply {
+            val d2 = dp(2)
+            setLayerInset(1, d2, d2, d2, d2)
+        }
     }
 
     /** Multi-layer tactile card/panel background matching [Palette.surfaceStyle]. */
@@ -419,14 +445,23 @@ class Ui(val ctx: Context) {
         val r = dp(radiusDp).toFloat()
         return when (Palette.surfaceStyle) {
             Palette.SurfaceStyle.NEUMORPHISM -> {
-                val topLight = Accents.blend(color, 0xFF7D93BD.toInt(), 0.14f)
-                val botDark = Accents.blend(color, 0xFF06080D.toInt(), 0.24f)
-                val shadow = GradientDrawable().apply {
-                    setColor(0x9906080E.toInt())
+                // Soft extruded 3D dual-shadow stack (deep cool bottom-right + bright top-left highlight)
+                val topLight = Accents.blend(color, 0xFFB8CBF2.toInt(), 0.18f)
+                val botDark = Accents.blend(color, 0xFF060911.toInt(), 0.30f)
+                val shadowOuter = GradientDrawable().apply {
+                    setColor(0x5505070D)
+                    cornerRadius = r + dp(2)
+                }
+                val shadowInner = GradientDrawable().apply {
+                    setColor(0x99060911.toInt())
                     cornerRadius = r
                 }
-                val glow = GradientDrawable().apply {
-                    setColor(0x2B9BB2DE)
+                val glowOuter = GradientDrawable().apply {
+                    setColor(0x28BACDF2)
+                    cornerRadius = r + dp(1)
+                }
+                val glowInner = GradientDrawable().apply {
+                    setColor(0x42D2E2FF)
                     cornerRadius = r
                 }
                 val face = GradientDrawable(
@@ -434,14 +469,18 @@ class Ui(val ctx: Context) {
                     intArrayOf(topLight, color, botDark),
                 ).apply {
                     cornerRadius = r
-                    setStroke(dp(1), 0x328FA6D4)
+                    setStroke(dp(1), 0x45A8BFE8)
                 }
-                LayerDrawable(arrayOf<Drawable>(shadow, glow, face)).apply {
+                LayerDrawable(arrayOf<Drawable>(shadowOuter, shadowInner, glowOuter, glowInner, face)).apply {
+                    val d1 = dp(1)
                     val d2 = dp(2)
                     val d3 = dp(3)
-                    setLayerInset(0, d3, d3, 0, 0)
-                    setLayerInset(1, 0, 0, d3, d3)
-                    setLayerInset(2, d2, d2, d2, d2)
+                    val d5 = dp(5)
+                    setLayerInset(0, d5, d5, 0, 0)
+                    setLayerInset(1, d3, d3, d1, d1)
+                    setLayerInset(2, 0, 0, d5, d5)
+                    setLayerInset(3, d1, d1, d3, d3)
+                    setLayerInset(4, d2, d2, d2, d2)
                 }
             }
             Palette.SurfaceStyle.GLASSMORPHISM -> {
@@ -490,18 +529,32 @@ class Ui(val ctx: Context) {
         }
     }
 
-    private fun glassSurface(color: Int, radiusDp: Int, stroke: Int?): GradientDrawable =
-        GradientDrawable(
+    /** Modern glossy frosted glass: translucent milky tint + top specular sheen + crisp white rim. */
+    private fun glassSurface(color: Int, radiusDp: Int, stroke: Int?): Drawable {
+        val r = dp(radiusDp).toFloat()
+        val body = GradientDrawable(
             GradientDrawable.Orientation.TL_BR,
             intArrayOf(
-                Accents.blend(color, Color.WHITE, 0.09f),
+                Accents.blend(color, Color.WHITE, 0.24f),
                 color,
-                Accents.blend(color, Accents.withAlpha(Palette.ACCENT_END, Color.alpha(color)), 0.12f),
+                Accents.blend(color, Accents.withAlpha(Palette.ACCENT_END, Color.alpha(color).coerceAtLeast(0x30)), 0.16f),
             ),
         ).apply {
-            cornerRadius = dp(radiusDp).toFloat()
-            setStroke(dp(1), stroke ?: Palette.GLASS_BORDER)
+            cornerRadius = r
         }
+        val sheen = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(0x48FFFFFF, 0x16FFFFFF, 0x00FFFFFF, 0x12FFFFFF),
+        ).apply {
+            cornerRadius = r
+        }
+        val rim = GradientDrawable().apply {
+            setColor(Color.TRANSPARENT)
+            cornerRadius = r
+            setStroke((density * 1.25f).toInt().coerceAtLeast(1), stroke ?: Palette.GLASS_BORDER)
+        }
+        return LayerDrawable(arrayOf<Drawable>(body, sheen, rim))
+    }
 
     /** A dark backing keeps floating controls readable over a bright map or photo. */
     fun floatingPanel(color: Int, radiusDp: Int, stroke: Int = Palette.BORDER): Drawable =
@@ -528,6 +581,18 @@ class Ui(val ctx: Context) {
             return RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE), it, null)
         }
         val base: Drawable = when (Palette.surfaceStyle) {
+            Palette.SurfaceStyle.NEUMORPHISM -> {
+                val r = dp(radiusDp).toFloat()
+                val shadow = GradientDrawable().apply { setColor(0x9905070D.toInt()); cornerRadius = r }
+                val glow = GradientDrawable().apply { setColor(0x38D0E0FF); cornerRadius = r }
+                val face = accentGradient(radiusDp).apply { setStroke(dp(1), 0x48FFFFFF) }
+                LayerDrawable(arrayOf<Drawable>(shadow, glow, face)).apply {
+                    val d1 = dp(1); val d3 = dp(3)
+                    setLayerInset(0, d3, d3, 0, 0)
+                    setLayerInset(1, 0, 0, d3, d3)
+                    setLayerInset(2, d1, d1, d1, d1)
+                }
+            }
             Palette.SurfaceStyle.SKEUOMORPHISM -> {
                 val r = dp(radiusDp).toFloat()
                 val sheen = GradientDrawable(
@@ -536,7 +601,15 @@ class Ui(val ctx: Context) {
                 ).apply { cornerRadius = r }
                 LayerDrawable(arrayOf<Drawable>(accentGradient(radiusDp).apply { setStroke(dp(1), 0x66000000) }, sheen))
             }
-            Palette.SurfaceStyle.GLASSMORPHISM, Palette.SurfaceStyle.POLYMORPHISM -> {
+            Palette.SurfaceStyle.GLASSMORPHISM -> {
+                val r = dp(radiusDp).toFloat()
+                val sheen = GradientDrawable(
+                    GradientDrawable.Orientation.TOP_BOTTOM,
+                    intArrayOf(0x58FFFFFF, 0x10FFFFFF, 0x00FFFFFF),
+                ).apply { cornerRadius = r }
+                LayerDrawable(arrayOf<Drawable>(accentGradient(radiusDp).apply { setStroke(dp(1), 0x88FFFFFF.toInt()) }, sheen))
+            }
+            Palette.SurfaceStyle.POLYMORPHISM -> {
                 accentGradient(radiusDp).apply { setStroke(dp(1), 0x55FFFFFF) }
             }
             else -> accentGradient(radiusDp)
@@ -805,8 +878,11 @@ class Ui(val ctx: Context) {
             setHintTextColor(withFontOpacity(Palette.MUTED))
             applyTypography(this, 14f)
             background = if (ThemeDecor.design != null) themedSurface(Palette.INSET, 10, PanelRole.INPUT, Palette.INPUT_BORDER)
-                else if (Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM) glassSurface(Palette.INSET, 10, Palette.INPUT_BORDER)
-                else rounded(Palette.INSET, 10, Palette.INPUT_BORDER)
+                else when (Palette.surfaceStyle) {
+                    Palette.SurfaceStyle.GLASSMORPHISM -> glassSurface(Palette.INSET, 10, Palette.INPUT_BORDER)
+                    Palette.SurfaceStyle.NEUMORPHISM -> neumorphicInset(Palette.INSET, 10)
+                    else -> rounded(Palette.INSET, 10, Palette.INPUT_BORDER)
+                }
             setPadding(dp(10), dp(8), dp(10), dp(8))
             minWidth = dp(120)
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
@@ -959,10 +1035,7 @@ class Ui(val ctx: Context) {
             setPadding(dp(20), dp(10), dp(20), dp(20))
             background = if (ThemeDecor.design != null) themedSurface(Palette.SHEET, 21, PanelRole.DIALOG)
             else if (Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM) {
-                glassSurface(Palette.SHEET, 26, Palette.GLASS_BORDER).apply {
-                    val r = dp(26).toFloat()
-                    cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
-                }
+                glassSurface(Palette.SHEET, 24, Palette.GLASS_BORDER)
             } else GradientDrawable().apply {
                 setColor(Palette.SHEET)
                 val r = dp(26).toFloat()

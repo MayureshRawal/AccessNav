@@ -113,77 +113,136 @@ private class ThemePanelDrawable(
         val b = box.bottom
         val radius = min(radiusDp * density * style.cornerScale, min(w, h) / 2)
         val cut = when (style) {
-            VisualTheme.Y2K_FUTURISM, VisualTheme.MECH_ARMOR -> role == PanelRole.HEADER || role == PanelRole.INSTRUMENT
+            VisualTheme.Y2K_FUTURISM, VisualTheme.MECH_ARMOR, VisualTheme.MAKING_IT_MOVE -> role == PanelRole.HEADER || role == PanelRole.INSTRUMENT
             VisualTheme.HALFTONE, VisualTheme.NEON_CLAW -> role == PanelRole.PROFILE || role == PanelRole.INSTRUMENT
             else -> false
         }
+        val brutalOffset = if (style == VisualTheme.NEUBRUTALISM && role != PanelRole.SCREEN && role != PanelRole.NAVIGATION && role != PanelRole.ROW) {
+            4f * density
+        } else 0f
+        if (brutalOffset > 0f) {
+            box.right -= brutalOffset
+            box.bottom -= brutalOffset
+        }
+        val bl = box.left; val bt = box.top; val br = box.right; val bb = box.bottom
         if (cut && radius > 1) {
-            face.moveTo(l + radius, t)
-            face.lineTo(r - radius, t)
-            face.lineTo(r, t + radius)
-            face.lineTo(r, b - radius)
-            face.lineTo(r - radius, b)
-            face.lineTo(l + radius, b)
-            face.lineTo(l, b - radius)
-            face.lineTo(l, t + radius)
+            face.moveTo(bl + radius, bt)
+            face.lineTo(br - radius, bt)
+            face.lineTo(br, bt + radius)
+            face.lineTo(br, bb - radius)
+            face.lineTo(br - radius, bb)
+            face.lineTo(bl + radius, bb)
+            face.lineTo(bl, bb - radius)
+            face.lineTo(bl, bt + radius)
             face.close()
         } else face.addRoundRect(box, radius, radius, Path.Direction.CW)
 
         artwork = when (kind) {
             PanelArtworkKind.BARE, PanelArtworkKind.AMBIENT, PanelArtworkKind.KEYLINE -> null
-            else -> PanelArtwork(style, kind, w / density, h / density)
+            else -> PanelArtwork(style, kind, box.width() / density, box.height() / density)
         }
-        val glossy = style == VisualTheme.Y2K_FUTURISM || style == VisualTheme.HYPERBLOOM
+        val maxBlast = style == VisualTheme.SODA_POP || style == VisualTheme.WIZARD_CASTLE ||
+            style == VisualTheme.WEB_SLINGER || style == VisualTheme.MECH_ARMOR ||
+            style == VisualTheme.NEON_CLAW || style == VisualTheme.AERO_CHARGE
+        val glossy = style == VisualTheme.Y2K_FUTURISM || style == VisualTheme.HYPERBLOOM || maxBlast
+        val isFlat = style == VisualTheme.FLAT_UI || style == VisualTheme.MINIMAL_UI || style == VisualTheme.NEUBRUTALISM
         surfaceShader = when {
+            isFlat -> null
             gradientEnd != null && style != VisualTheme.NEO_SWISS ->
-                LinearGradient(l, t, r, b, fill, gradientEnd, Shader.TileMode.CLAMP)
+                LinearGradient(bl, bt, br, bb, fill, gradientEnd, Shader.TileMode.CLAMP)
+            style == VisualTheme.CLAYMORPHISM && role != PanelRole.SCREEN && Color.alpha(fill) > 120 -> {
+                val topClay = Accents.blend(fill, Color.WHITE, if (light) .24f else .14f)
+                val botClay = Accents.blend(fill, Color.BLACK, if (light) .08f else .22f)
+                LinearGradient(bl, bt, bl, bb, intArrayOf(topClay, fill, botClay), floatArrayOf(0f, .55f, 1f), Shader.TileMode.CLAMP)
+            }
+            maxBlast && role != PanelRole.SCREEN && Color.alpha(fill) > 110 && fill != Color.BLACK -> {
+                val topGlow = Accents.blend(fill, accents[0], if (light) .18f else .30f)
+                val midTint = Accents.blend(fill, accents[1], if (light) .06f else .11f)
+                val botTint = Accents.blend(fill, accents[2], if (light) .10f else .22f)
+                LinearGradient(bl, bt, br, bb, intArrayOf(topGlow, midTint, botTint), floatArrayOf(0f, .52f, 1f), Shader.TileMode.CLAMP)
+            }
             glossy && (kind == PanelArtworkKind.EMBLEM || kind == PanelArtworkKind.PROFILE || kind == PanelArtworkKind.GAUGE) &&
                 Color.alpha(fill) > 170 && fill != Color.BLACK -> {
-                val glint = Accents.blend(fill, if (light) foreground else accents[1], if (light) .045f else .11f)
-                LinearGradient(l, t, l, b, intArrayOf(glint, fill, fill), floatArrayOf(0f, .49f, 1f), Shader.TileMode.CLAMP)
+                val glint = Accents.blend(fill, if (light) foreground else accents[1], if (light) .05f else .14f)
+                LinearGradient(bl, bt, bl, bb, intArrayOf(glint, fill, fill), floatArrayOf(0f, .49f, 1f), Shader.TileMode.CLAMP)
             }
             else -> null
         }
-        ambientShader = if (kind == PanelArtworkKind.AMBIENT) {
-            val centerX = if (style == VisualTheme.HYPERBLOOM) .31f else .85f
-            RadialGradient(l + w * centerX, t + h * .12f, min(w * .72f, h * .35f),
-                Accents.withAlpha(accents[0], if (light) 17 else 24), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+        ambientShader = if (kind == PanelArtworkKind.AMBIENT && !isFlat) {
+            val centerX = if (style == VisualTheme.HYPERBLOOM || style == VisualTheme.CLAYMORPHISM) .31f else .82f
+            val alpha = when {
+                maxBlast -> if (light) 58 else 86
+                style == VisualTheme.MAKING_IT_MOVE -> if (light) 28 else 52
+                else -> if (light) 17 else 28
+            }
+            RadialGradient(bl + box.width() * centerX, bt + box.height() * .14f, min(box.width() * .82f, box.height() * .44f),
+                Accents.withAlpha(accents[0], alpha), Color.TRANSPARENT, Shader.TileMode.CLAMP)
         } else null
         artworkShader = if (glossy && (kind == PanelArtworkKind.EMBLEM || kind == PanelArtworkKind.PROFILE)) {
-            LinearGradient(w / density - 98, 0f, w / density - 12, h / density,
-                intArrayOf(Accents.withAlpha(accents[0], 45),
-                    Accents.withAlpha(if (style == VisualTheme.Y2K_FUTURISM) foreground else accents[1], 150),
-                    Accents.withAlpha(accents[2], 45)), null, Shader.TileMode.CLAMP)
+            LinearGradient(box.width() / density - 98, 0f, box.width() / density - 12, box.height() / density,
+                intArrayOf(Accents.withAlpha(accents[0], if (maxBlast) 150 else 55),
+                    Accents.withAlpha(if (style == VisualTheme.Y2K_FUTURISM || maxBlast) foreground else accents[1], if (maxBlast) 210 else 160),
+                    Accents.withAlpha(accents[2], if (maxBlast) 140 else 55)), null, Shader.TileMode.CLAMP)
         } else null
     }
 
     override fun draw(canvas: Canvas) {
         if (face.isEmpty) return
         val intensity = level()
+        val maxBlast = style == VisualTheme.SODA_POP || style == VisualTheme.WIZARD_CASTLE ||
+            style == VisualTheme.WEB_SLINGER || style == VisualTheme.MECH_ARMOR ||
+            style == VisualTheme.NEON_CLAW || style == VisualTheme.AERO_CHARGE
+        // Hard zero-blur solid black offset drop shadow for Neubrutalism
+        if (style == VisualTheme.NEUBRUTALISM && role != PanelRole.SCREEN && role != PanelRole.NAVIGATION && role != PanelRole.ROW) {
+            val offset = 4f * density
+            canvas.save()
+            canvas.translate(offset, offset)
+            paint.style = Paint.Style.FILL
+            paint.shader = null
+            paint.color = Color.BLACK
+            paint.alpha = drawableAlpha
+            canvas.drawPath(face, paint)
+            canvas.restore()
+        }
         paint.style = Paint.Style.FILL
         paint.color = fill
         paint.alpha = Color.alpha(fill) * drawableAlpha / 255
-        paint.shader = if (intensity > 1 || gradientEnd != null) surfaceShader else null
+        paint.shader = if (intensity > 1 || gradientEnd != null || maxBlast || style == VisualTheme.CLAYMORPHISM) surfaceShader else null
         if (paint.shader != null) paint.alpha = drawableAlpha
         canvas.drawPath(face, paint)
         paint.shader = null
 
         if (intensity > 0) {
-            val emphasis = (if (light) .76f else 1f) * when (intensity) {
-                1 -> .32f
-                2 -> .73f
+            val emphasis = (if (light) .82f else 1f) * (if (maxBlast) 1.38f else if (style == VisualTheme.MAKING_IT_MOVE) 1.18f else 1f) * when (intensity) {
+                1 -> .38f
+                2 -> .82f
                 else -> 1f
             }
             if (intensity > 1) {
                 ambientShader?.let {
                     paint.shader = it
-                    paint.alpha = (emphasis * drawableAlpha).toInt()
+                    paint.alpha = (emphasis.coerceAtMost(1.2f) * drawableAlpha).toInt().coerceIn(0, 255)
                     canvas.drawPath(face, paint)
                     paint.shader = null
                 }
             }
             canvas.save()
             canvas.clipPath(face)
+            // Glossy top specular highlight band for max-blast pop themes & clay inner bevel
+            if (maxBlast && role != PanelRole.SCREEN && role != PanelRole.ROW && role != PanelRole.NAVIGATION) {
+                paint.style = Paint.Style.FILL
+                paint.shader = LinearGradient(box.left, box.top, box.left, box.top + box.height() * .42f,
+                    intArrayOf(0x36FFFFFF, 0x00FFFFFF), null, Shader.TileMode.CLAMP)
+                paint.alpha = drawableAlpha
+                canvas.drawRect(box, paint)
+                paint.shader = null
+            } else if (style == VisualTheme.CLAYMORPHISM && role != PanelRole.SCREEN) {
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 3f * density
+                paint.color = Color.WHITE
+                paint.alpha = (75 * drawableAlpha / 255).coerceIn(0, 255)
+                canvas.drawPath(face, paint)
+            }
             // Only major surfaces get illustrations. Stacked child controls use quiet edge details.
             artwork?.takeIf { intensity > 1 || role == PanelRole.SELECTED }?.let { marks ->
                 canvas.save()
@@ -196,55 +255,68 @@ private class ThemePanelDrawable(
             canvas.restore()
         }
 
-        border?.takeIf { Color.alpha(it) > 0 }?.let {
-            val edge = if (intensity == 0 || role == PanelRole.CHOOSER || role == PanelRole.BUTTON) it
-            else Accents.blend(it, Accents.withAlpha(foreground, if (light) 58 else 103), .35f)
+        if (style == VisualTheme.NEUBRUTALISM && role != PanelRole.SCREEN && role != PanelRole.NAVIGATION && role != PanelRole.ROW) {
+            path(canvas, face, Color.BLACK, drawableAlpha.toFloat(), 2.8f * density)
+        } else border?.takeIf { Color.alpha(it) > 0 }?.let {
+            val edge = when {
+                maxBlast && (role == PanelRole.HEADER || role == PanelRole.PROFILE || role == PanelRole.BUTTON || role == PanelRole.CARD) ->
+                    Accents.blend(it, accents[0], .62f)
+                style == VisualTheme.MAKING_IT_MOVE && role != PanelRole.ROW ->
+                    Accents.blend(it, accents[0], .42f)
+                intensity == 0 || role == PanelRole.CHOOSER || role == PanelRole.BUTTON -> it
+                else -> Accents.blend(it, Accents.withAlpha(foreground, if (light) 58 else 103), .35f)
+            }
+            val strokeW = when {
+                maxBlast && (role == PanelRole.HEADER || role == PanelRole.BUTTON || role == PanelRole.PROFILE) -> 2.3f * density
+                style == VisualTheme.MINIMAL_UI -> 1.0f * density
+                else -> 1.7f * density
+            }
             canvas.save()
             canvas.clipPath(face)
-            path(canvas, face, edge, Color.alpha(edge).toFloat(), 1.7f * density)
+            path(canvas, face, edge, Color.alpha(edge).toFloat(), strokeW)
             canvas.restore()
         }
     }
 
     private fun drawArtwork(canvas: Canvas, marks: PanelArtwork, emphasis: Float) {
-        val identity = when (kind) {
+        val identity = (when (kind) {
             PanelArtworkKind.EMBLEM -> 1f
-            PanelArtworkKind.PROFILE -> .82f
-            PanelArtworkKind.GROUP_EDGE -> .60f
-            PanelArtworkKind.CARD_CORNER -> .56f
-            PanelArtworkKind.GAUGE -> .55f
-            PanelArtworkKind.DIALOG_CORNER -> .69f
+            PanelArtworkKind.PROFILE -> .84f
+            PanelArtworkKind.GROUP_EDGE -> .62f
+            PanelArtworkKind.CARD_CORNER -> .58f
+            PanelArtworkKind.GAUGE -> .58f
+            PanelArtworkKind.DIALOG_CORNER -> .70f
             PanelArtworkKind.ACTIVE_MARK -> 1.4f
             else -> 0f
-        } * emphasis
+        } * emphasis).coerceAtMost(1.8f)
         val shiny = artworkShader
         if (shiny != null && style == VisualTheme.Y2K_FUTURISM && !marks.lines.isEmpty) {
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = if (kind == PanelArtworkKind.EMBLEM) 5.4f else 4.3f
             paint.strokeCap = Paint.Cap.ROUND
             paint.shader = shiny
-            paint.alpha = (identity * drawableAlpha).toInt().coerceIn(0, 255)
+            paint.alpha = (identity * 200f * drawableAlpha / 255f).toInt().coerceIn(0, 255)
             canvas.drawPath(marks.lines, paint)
             paint.shader = null
         } else {
-            path(canvas, marks.lines, accents[0], 118 * identity, if (kind == PanelArtworkKind.EMBLEM) 1.95f else 1.35f)
+            path(canvas, marks.lines, accents[0], 132 * identity, if (kind == PanelArtworkKind.EMBLEM) 2.2f else 1.5f)
         }
         if (shiny != null && style == VisualTheme.HYPERBLOOM && !marks.shapes.isEmpty) {
             paint.style = Paint.Style.FILL
             paint.shader = shiny
-            paint.alpha = (identity * drawableAlpha).toInt().coerceIn(0, 255)
+            paint.alpha = (identity * 200f * drawableAlpha / 255f).toInt().coerceIn(0, 255)
             canvas.drawPath(marks.shapes, paint)
             paint.shader = null
-        } else path(canvas, marks.shapes, accents[0], 126 * identity)
-        val pointColor = if (style == VisualTheme.K_DESIGN || style == VisualTheme.HYPERBLOOM) accents[1] else accents[0]
-        path(canvas, marks.points, pointColor, 153 * identity, if (style == VisualTheme.NEO_SWISS) 1f else 0f)
+        } else path(canvas, marks.shapes, accents[0], 138 * identity)
+        val pointColor = if (style == VisualTheme.K_DESIGN || style == VisualTheme.HYPERBLOOM || style == VisualTheme.MAKING_IT_MOVE) accents[1] else accents[0]
+        path(canvas, marks.points, pointColor, 165 * identity, if (style == VisualTheme.NEO_SWISS || style == VisualTheme.MINIMAL_UI) 1f else 0f)
         val highlightStroke = when (style) {
-            VisualTheme.Y2K_FUTURISM, VisualTheme.HALFTONE, VisualTheme.NEO_SWISS ->
-                if (kind == PanelArtworkKind.PROFILE && style == VisualTheme.HALFTONE) 0f else 1.7f
+            VisualTheme.Y2K_FUTURISM, VisualTheme.HALFTONE, VisualTheme.NEO_SWISS, VisualTheme.MINIMAL_UI, VisualTheme.NEUBRUTALISM ->
+                if (kind == PanelArtworkKind.PROFILE && style == VisualTheme.HALFTONE) 0f else 1.85f
             else -> 0f
         }
         path(canvas, marks.highlight, if (style == VisualTheme.HALFTONE) accents[1] else foreground,
-            128 * identity, highlightStroke)
+            138 * identity, highlightStroke)
     }
 
     private fun drawKeyline(canvas: Canvas, emphasis: Float) {

@@ -264,3 +264,52 @@ class CustomImageBackground(context: Context, imageUri: String) : Drawable() {
     override fun setColorFilter(colorFilter: ColorFilter?) { imagePaint.colorFilter = colorFilter }
     @Deprecated("Required by Drawable") override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }
+
+/**
+ * Vibrant multi-orb orange/magenta/cyan/amber gradient backdrop so translucent
+ * glossy Glassmorphism panels refract real rich colour instead of flat black.
+ */
+class GlassAuroraBackground : Drawable() {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        val w = b.width().toFloat()
+        val h = b.height().toFloat()
+        if (w <= 0f || h <= 0f) return
+        paint.shader = android.graphics.LinearGradient(
+            0f, 0f, w, h,
+            intArrayOf(0xFF141028.toInt(), 0xFF1B1438.toInt(), 0xFF0E1B30.toInt()),
+            floatArrayOf(0f, 0.52f, 1f), Shader.TileMode.CLAMP,
+        )
+        canvas.drawRect(b, paint)
+        paint.shader = RadialGradient(
+            w * 0.14f, h * 0.16f, w * 0.72f,
+            intArrayOf(0xCCF97316.toInt(), 0x55FB7185.toInt(), 0x00000000),
+            floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP,
+        )
+        canvas.drawRect(b, paint)
+        paint.shader = RadialGradient(
+            w * 0.88f, h * 0.38f, w * 0.68f,
+            intArrayOf(0xB8EC4899.toInt(), 0x488B5CF6.toInt(), 0x00000000),
+            floatArrayOf(0f, 0.48f, 1f), Shader.TileMode.CLAMP,
+        )
+        canvas.drawRect(b, paint)
+        paint.shader = RadialGradient(
+            w * 0.22f, h * 0.74f, w * 0.74f,
+            intArrayOf(0xB00EA5E9.toInt(), 0x443B82F6.toInt(), 0x00000000),
+            floatArrayOf(0f, 0.50f, 1f), Shader.TileMode.CLAMP,
+        )
+        canvas.drawRect(b, paint)
+        paint.shader = RadialGradient(
+            w * 0.82f, h * 0.90f, w * 0.58f,
+            intArrayOf(0x99FACC15.toInt(), 0x33F97316.toInt(), 0x00000000),
+            floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP,
+        )
+        canvas.drawRect(b, paint)
+        paint.shader = null
+    }
+    override fun setAlpha(alpha: Int) {}
+    override fun setColorFilter(colorFilter: ColorFilter?) {}
+    @Deprecated("Required by Drawable")
+    override fun getOpacity(): Int = PixelFormat.OPAQUE
+}

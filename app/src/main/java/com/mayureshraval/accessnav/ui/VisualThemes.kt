@@ -92,6 +92,41 @@ internal enum class VisualTheme(
         themeColors(0xFFC8102E, 0xFFFFD12A, 0xFF1D4ED8, 0xFFFFFFFF),
         R.drawable.theme_aero_charge, R.drawable.theme_aero_charge_preview,
         homeTag = "Full Aero", startRideLabel = "Launch",
+    ),
+    FLAT_UI(
+        Prefs.THEME_FLAT_UI, "Flat Pop", "Space Grotesk", "k_design", true,
+        .76f,
+        themeColors(0xFF5B3FF8, 0xFFE63946, 0xFF3F29C4, 0xFFFFFFFF),
+        R.drawable.theme_flat_ui, R.drawable.theme_flat_ui_preview,
+        homeTag = "Flat Crisp", startRideLabel = "Go Ride",
+    ),
+    MINIMAL_UI(
+        Prefs.THEME_MINIMAL_UI, "Minimal", "Inter", "neo_swiss", true,
+        .20f,
+        themeColors(0xFFF5F3EE, 0xFFDDD7CC, 0xFFC9C1B4, 0xFF141311),
+        R.drawable.theme_minimal_ui, R.drawable.theme_minimal_ui_preview,
+        homeTag = "Clean Route", startRideLabel = "Ride",
+    ),
+    CLAYMORPHISM(
+        Prefs.THEME_CLAYMORPHISM, "Clay 3D", "Bricolage Grotesque", "hyperbloom", true,
+        1.48f,
+        themeColors(0xFFC8B6FF, 0xFFFFC8DD, 0xFFA685F8, 0xFF1F1135),
+        R.drawable.theme_claymorphism, R.drawable.theme_claymorphism_preview,
+        homeTag = "Soft 3D Ride", startRideLabel = "Roll Out",
+    ),
+    NEUBRUTALISM(
+        Prefs.THEME_NEUBRUTALISM, "Neubrutalism", "Barlow Condensed", "halftone", false,
+        .16f,
+        themeColors(0xFFFCD34D, 0xFF93B4FF, 0xFFF59E0B, 0xFF000000),
+        R.drawable.theme_neubrutalism, R.drawable.theme_neubrutalism_preview,
+        homeTag = "BOLD ROUTE", startRideLabel = "RIDE NOW",
+    ),
+    MAKING_IT_MOVE(
+        Prefs.THEME_MAKING_IT_MOVE, "Make It Move", "Oxanium", "y2k_futurism", true,
+        .24f,
+        themeColors(0xFFC6FF3D, 0xFF35E8FF, 0xFF8CEB22, 0xFF090B0E),
+        R.drawable.theme_making_it_move, R.drawable.theme_making_it_move_preview,
+        homeTag = "DITHER // FX", startRideLabel = "INIT RIDE",
     );
 
     fun accentFor(mode: Palette.Mode, light: Boolean): IntArray {
@@ -105,7 +140,7 @@ internal enum class VisualTheme(
             return themeColors(0xFF9BC9F4, 0xFFBEDAFB, 0xFF9EBCE9, 0xFF122238)
         }
         if (light) return when (this) {
-            K_DESIGN, NEO_SWISS -> accent
+            K_DESIGN, NEO_SWISS, FLAT_UI, NEUBRUTALISM -> accent
             Y2K_FUTURISM -> themeColors(0xFF10467C, 0xFF246197, 0xFF254778, 0xFFFFFFFF)
             HALFTONE -> themeColors(0xFF3E5E12, 0xFF54791E, 0xFF395310, 0xFFFFFFFF)
             HYPERBLOOM -> themeColors(0xFF742C7B, 0xFF83387D, 0xFF5A3790, 0xFFFFFFFF)
@@ -115,6 +150,9 @@ internal enum class VisualTheme(
             MECH_ARMOR -> themeColors(0xFF0369A1, 0xFFB45309, 0xFF991B1B, 0xFFFFFFFF)
             NEON_CLAW -> themeColors(0xFF2A7A00, 0xFF3F9E00, 0xFF166534, 0xFFFFFFFF)
             AERO_CHARGE -> themeColors(0xFF0B2561, 0xFFC8102E, 0xFFB45309, 0xFFFFFFFF)
+            MINIMAL_UI -> themeColors(0xFF1A1815, 0xFF3F3A33, 0xFF2B2823, 0xFFFFFFFF)
+            CLAYMORPHISM -> themeColors(0xFF5B3EA8, 0xFF8A56D4, 0xFF462E86, 0xFFFFFFFF)
+            MAKING_IT_MOVE -> themeColors(0xFF0D1117, 0xFF2A3B10, 0xFF1B2818, 0xFFF2EFE9)
         }
         return when (this) {
             K_DESIGN -> themeColors(0xFF9EB8FF, 0xFFABC8FF, 0xFFD2B5EF, 0xFF141F48)

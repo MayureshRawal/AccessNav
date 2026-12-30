@@ -157,6 +157,47 @@ internal class PanelArtwork(
                 lines.lineTo(x + r * .32f, y + r * .62f)
                 circle(points, x - r * .05f, y - r * .55f, r * .13f)
             }
+            VisualTheme.FLAT_UI -> {
+                // Crisp overlapping flat geometry blocks
+                shapes.addRect(x - r * .85f, y - r * .48f, x - r * .05f, y + r * .48f, Path.Direction.CW)
+                circle(points, x + r * .28f, y, r * .44f)
+                circle(highlight, x + r * .28f, y, r * .18f)
+            }
+            VisualTheme.MINIMAL_UI -> {
+                // Single refined hairline ring and cross mark
+                circle(lines, x, y, r * .62f)
+                circle(points, x, y, r * .11f)
+                line(highlight, x - r * .92f, y + r * .68f, x + r * .75f, y + r * .68f)
+            }
+            VisualTheme.CLAYMORPHISM -> {
+                // Puffy overlapping matte clay orbs
+                circle(shapes, x - r * .22f, y + r * .08f, r * .56f)
+                circle(points, x + r * .42f, y - r * .26f, r * .34f)
+                circle(highlight, x - r * .38f, y - r * .16f, r * .14f)
+            }
+            VisualTheme.NEUBRUTALISM -> {
+                // Hard offset square badge + bold lightning mark
+                shapes.addRect(x - r * .62f + 4f, y - r * .52f + 4f, x + r * .52f + 4f, y + r * .52f + 4f, Path.Direction.CW)
+                lines.addRect(x - r * .62f, y - r * .52f, x + r * .52f, y + r * .52f, Path.Direction.CW)
+                sparkle(x - r * .05f, y, r * .30f)
+            }
+            VisualTheme.MAKING_IT_MOVE -> {
+                // Plexus connected node-link mesh + Bayer dither dots
+                val n = arrayOf(
+                    floatArrayOf(x - r * .95f, y - r * .45f),
+                    floatArrayOf(x - r * .25f, y - r * .72f),
+                    floatArrayOf(x + r * .62f, y - r * .35f),
+                    floatArrayOf(x + r * .88f, y + r * .42f),
+                    floatArrayOf(x - r * .08f, y + r * .32f),
+                    floatArrayOf(x - r * .78f, y + r * .58f),
+                )
+                val edges = arrayOf(0 to 1, 1 to 2, 2 to 3, 3 to 4, 4 to 5, 5 to 0, 1 to 4, 2 to 4)
+                for ((a, b) in edges) line(lines, n[a][0], n[a][1], n[b][0], n[b][1])
+                for (pt in n) {
+                    circle(points, pt[0], pt[1], r * .10f)
+                    circle(highlight, pt[0], pt[1], r * .045f)
+                }
+            }
         }
     }
 
@@ -288,6 +329,25 @@ internal class PanelArtwork(
                 stripe(shapes, right - 28, bottom - 2, right - 14, bottom - 16, 4f)
                 stripe(highlight, right - 14, bottom - 2, right, bottom - 16, 2.4f)
             }
+            VisualTheme.FLAT_UI -> {
+                shapes.addRect(right - 22, bottom - 7, right - 2, bottom - 2, Path.Direction.CW)
+                circle(points, right - 30, bottom - 4.5f, 2.5f)
+            }
+            VisualTheme.MINIMAL_UI -> {
+                line(lines, right - 32, bottom - 3, right, bottom - 3)
+            }
+            VisualTheme.CLAYMORPHISM -> {
+                circle(shapes, right - 10, bottom - 8, 9f)
+                circle(highlight, right - 12, bottom - 10, 3f)
+            }
+            VisualTheme.NEUBRUTALISM -> {
+                shapes.addRect(right - 16, bottom - 14, right + 2, bottom + 2, Path.Direction.CW)
+                lines.addRect(right - 19, bottom - 17, right - 1, bottom - 1, Path.Direction.CW)
+            }
+            VisualTheme.MAKING_IT_MOVE -> {
+                fadeDots(right - 34, bottom - 16, 32f, 14f, 5f)
+                line(lines, right - 28, bottom - 12, right - 6, bottom - 4)
+            }
         }
     }
 
@@ -332,6 +392,21 @@ internal class PanelArtwork(
                 lines.lineTo(x - 3, y - 3)
                 lines.lineTo(x + 4, y + 3)
             }
+            VisualTheme.FLAT_UI -> circle(shapes, x, y, 4f)
+            VisualTheme.MINIMAL_UI -> line(lines, x - 12, y, x + 2, y)
+            VisualTheme.CLAYMORPHISM -> {
+                circle(shapes, x - 1, y + 1, 5f)
+                circle(highlight, x - 2.5f, y - 0.5f, 1.8f)
+            }
+            VisualTheme.NEUBRUTALISM -> {
+                shapes.addRect(x - 3, y - 2, x + 5, y + 6, Path.Direction.CW)
+                lines.addRect(x - 5, y - 4, x + 3, y + 4, Path.Direction.CW)
+            }
+            VisualTheme.MAKING_IT_MOVE -> {
+                line(lines, x - 10, y + 3, x - 2, y - 4)
+                line(lines, x - 2, y - 4, x + 5, y + 2)
+                circle(points, x - 2, y - 4, 2f)
+            }
         }
     }
 
@@ -339,14 +414,16 @@ internal class PanelArtwork(
         val middle = width * .5f
         val y = height - 4
         when (style) {
-            VisualTheme.HALFTONE, VisualTheme.NEON_CLAW, VisualTheme.AERO_CHARGE ->
+            VisualTheme.HALFTONE, VisualTheme.NEON_CLAW, VisualTheme.AERO_CHARGE, VisualTheme.NEUBRUTALISM ->
                 stripe(shapes, middle - 9, y, middle - 6, y - 3, 15f)
-            VisualTheme.K_DESIGN, VisualTheme.SODA_POP -> {
+            VisualTheme.K_DESIGN, VisualTheme.SODA_POP, VisualTheme.FLAT_UI -> {
                 circle(shapes, middle - 4, y - 1.2f, 1.7f)
                 circle(points, middle + 4, y - 1.2f, 1.7f)
             }
-            VisualTheme.HYPERBLOOM, VisualTheme.WIZARD_CASTLE ->
+            VisualTheme.HYPERBLOOM, VisualTheme.WIZARD_CASTLE, VisualTheme.CLAYMORPHISM ->
                 shapes.addRoundRect(middle - 9, y - 2.5f, middle + 9, y, 2f, 2f, Path.Direction.CW)
+            VisualTheme.MINIMAL_UI, VisualTheme.MAKING_IT_MOVE ->
+                line(lines, middle - 12, y - 1, middle + 12, y - 1)
             else -> line(lines, middle - 10, y - 1, middle + 10, y - 1)
         }
     }
@@ -355,7 +432,7 @@ internal class PanelArtwork(
         val span = min(width * .16f, 48f)
         val x = width - span
         when (style) {
-            VisualTheme.Y2K_FUTURISM, VisualTheme.MECH_ARMOR -> {
+            VisualTheme.Y2K_FUTURISM, VisualTheme.MECH_ARMOR, VisualTheme.MAKING_IT_MOVE -> {
                 lines.moveTo(x, 4f)
                 lines.lineTo(width - 7, 4f)
                 lines.lineTo(width - 4, 13f)
@@ -363,15 +440,15 @@ internal class PanelArtwork(
                 highlight.moveTo(x, height - 5)
                 highlight.lineTo(width - 7, height - 5)
             }
-            VisualTheme.HALFTONE, VisualTheme.NEO_SWISS, VisualTheme.NEON_CLAW, VisualTheme.AERO_CHARGE -> {
+            VisualTheme.HALFTONE, VisualTheme.NEO_SWISS, VisualTheme.NEON_CLAW, VisualTheme.AERO_CHARGE, VisualTheme.MINIMAL_UI, VisualTheme.NEUBRUTALISM -> {
                 for (i in 0..5) {
                     val y = height * (.22f + i * .11f)
                     line(lines, width - (if (i % 3 == 0) 14 else 9), y, width - 5, y)
                 }
             }
-            VisualTheme.K_DESIGN, VisualTheme.SODA_POP ->
+            VisualTheme.K_DESIGN, VisualTheme.SODA_POP, VisualTheme.FLAT_UI ->
                 for (i in 0..2) circle(points, width - 9, height * (.31f + i * .16f), 2f)
-            VisualTheme.HYPERBLOOM, VisualTheme.WIZARD_CASTLE, VisualTheme.WEB_SLINGER -> {
+            VisualTheme.HYPERBLOOM, VisualTheme.WIZARD_CASTLE, VisualTheme.WEB_SLINGER, VisualTheme.CLAYMORPHISM -> {
                 lines.moveTo(width - 6, height * .25f)
                 lines.quadTo(x, height * .42f, width - 7, height * .62f)
                 sparkle(width - 10, height * .73f, 3f)
@@ -383,17 +460,17 @@ internal class PanelArtwork(
         val x = width - 20
         val y = 13f
         when (style) {
-            VisualTheme.Y2K_FUTURISM, VisualTheme.MECH_ARMOR -> {
+            VisualTheme.Y2K_FUTURISM, VisualTheme.MECH_ARMOR, VisualTheme.MAKING_IT_MOVE -> {
                 line(lines, x - 28, y, x - 5, y)
                 line(highlight, x - 21, y + 4, x + 1, y + 4)
             }
-            VisualTheme.K_DESIGN, VisualTheme.SODA_POP -> {
+            VisualTheme.K_DESIGN, VisualTheme.SODA_POP, VisualTheme.FLAT_UI -> {
                 circle(shapes, x - 10, y, 4f)
                 circle(points, x, y, 2f)
             }
             VisualTheme.HALFTONE, VisualTheme.WEB_SLINGER -> fadeDots(x - 31, y - 5, 36f, 13f, 4f)
-            VisualTheme.HYPERBLOOM, VisualTheme.WIZARD_CASTLE -> sparkle(x, y + 1, 6f)
-            VisualTheme.NEO_SWISS, VisualTheme.NEON_CLAW, VisualTheme.AERO_CHARGE ->
+            VisualTheme.HYPERBLOOM, VisualTheme.WIZARD_CASTLE, VisualTheme.CLAYMORPHISM -> sparkle(x, y + 1, 6f)
+            VisualTheme.NEO_SWISS, VisualTheme.NEON_CLAW, VisualTheme.AERO_CHARGE, VisualTheme.MINIMAL_UI, VisualTheme.NEUBRUTALISM ->
                 stripe(shapes, x - 12, y + 3, x - 8, y - 1, 12f)
         }
     }
