@@ -754,8 +754,10 @@ class MainActivity : Activity() {
                 else -> background = if (dt.tabBg != 0) ui.rounded(dt.tabBg, dt.tabRadius, Palette.BORDER)
                     else { setBackgroundColor(android.graphics.Color.TRANSPARENT); null }
             }
-            setPadding(ui.dp(if (glass || dt.tabStyle == "pill" || dt.tabStyle == "floating") 6 else 0), ui.dp(5),
-                ui.dp(if (glass || dt.tabStyle == "pill" || dt.tabStyle == "floating") 6 else 0), ui.dp(3))
+            setPadding(ui.dp(if (glass || dt.tabStyle == "pill" || dt.tabStyle == "floating") 6 else 4), ui.dp(5),
+                ui.dp(if (glass || dt.tabStyle == "pill" || dt.tabStyle == "floating") 6 else 4), ui.dp(7))
+            clipChildren = false
+            clipToPadding = false
         }
         tabDock = FrameLayout(this).apply {
             val sidePad = if (dt.tabStyle == "floating" || dt.tabStyle == "pill") 14 else 8
@@ -796,14 +798,39 @@ class MainActivity : Activity() {
             tabBar.addView(item, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             tabViews += tab to item
         }
-        // Subtle 3-dot per-activity customize button anchored cleanly at top-right
+        // Dedicated slim Studio Bar ABOVE content — zero overlap with avatar, ! button, or Maps search!
+        val editActive = DesignStudio.editMode
+        val studioHint = ui.text(
+            if (editActive) "EDIT MODE · Tap item to style · Drag to move" else "STUDIO",
+            10.5f,
+            if (editActive) Palette.ON_ACCENT else Palette.MUTED,
+            Ui.Weight.BOLD,
+        ).apply {
+            maxLines = 1
+            letterSpacing = 0.05f
+        }
+        val editToggle = TextView(this).apply {
+            text = if (editActive) "Done" else "Edit"
+            textSize = 11f
+            typeface = ui.selectedTypeface(Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(if (editActive) Palette.ON_ACCENT else Palette.TEXT_SOFT)
+            background = ui.rounded(if (editActive) Palette.ACCENT else Palette.INSET, 12, Palette.BORDER)
+            setPadding(ui.dp(10), ui.dp(4), ui.dp(10), ui.dp(4))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                DesignStudio.editMode = !DesignStudio.editMode
+                reapplyStudioUi()
+            }
+        }
         val dotsBtn = TextView(this).apply {
             text = "⋮"
-            textSize = 18f
+            textSize = 16f
+            typeface = ui.selectedTypeface(Typeface.BOLD)
             gravity = Gravity.CENTER
-            setTextColor(Palette.TEXT_SOFT)
-            background = ui.rounded(Accents.withAlpha(Palette.SURFACE, 210), 17, Palette.BORDER)
-            elevation = ui.dp(6).toFloat()
+            setTextColor(if (editActive) Palette.ON_ACCENT else Palette.TEXT_SOFT)
+            background = ui.rounded(if (editActive) Accents.withAlpha(Palette.ON_ACCENT, 0x22) else Palette.INSET, 12, Palette.BORDER)
             contentDescription = "Customize screen"
             isClickable = true
             isFocusable = true
@@ -811,16 +838,19 @@ class MainActivity : Activity() {
                 DesignStudio.showScreenSheet(this@MainActivity, currentTab ?: Tab.RIDE)
             }
         }
-        val contentHost = FrameLayout(this).apply {
-            addView(content, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-            addView(dotsBtn, FrameLayout.LayoutParams(ui.dp(34), ui.dp(34), Gravity.TOP or Gravity.END).apply {
-                topMargin = ui.dp(10)
-                marginEnd = ui.dp(10)
-            })
+        val studioBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(ui.dp(14), ui.dp(4), ui.dp(12), ui.dp(4))
+            setBackgroundColor(if (editActive) Palette.ACCENT else android.graphics.Color.TRANSPARENT)
+            addView(studioHint, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = ui.dp(8) })
+            addView(editToggle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(26)).apply { marginEnd = ui.dp(6) })
+            addView(dotsBtn, LinearLayout.LayoutParams(ui.dp(30), ui.dp(26)))
         }
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(contentHost, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            addView(studioBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(34)))
+            addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             addView(tabDock, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         val wallpaper = prefs.customThemeImage.takeIf { VisualTheme.launchArt(prefs) == null }
@@ -891,6 +921,7 @@ class MainActivity : Activity() {
         content.addView(next.view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val tabKey = currentTab?.name ?: "RIDE"
         DesignStudio.applyScreenStyle(next.view, DesignStudio.screenStyle(this, tabKey), resources.displayMetrics.density)
+        DesignStudio.attachElementInspector(this, next.view, tabKey)
         if (resumed) next.onShow()
     }
 
@@ -1446,7 +1477,8 @@ class MainActivity : Activity() {
             if (request != null) TripMapExport.finishSave(this, request, if (resultCode == RESULT_OK) data?.data else null)
             return
         }
-        if (requestCode == REQ_BACKUP_CREATE || requestCode == REQ_BACKUP_OPEN || requestCode == REQ_PAPER) {
+        if (requestCode == REQ_BACKUP_CREATE || requestCode == REQ_BACKUP_OPEN || requestCode == REQ_PAPER ||
+            requestCode == REQ_STYLE_EXPORT || requestCode == REQ_STYLE_IMPORT) {
             val cb = fileCallback
             fileCallback = null
             cb?.invoke(if (resultCode == RESULT_OK) data?.data else null)
@@ -1661,6 +1693,69 @@ class MainActivity : Activity() {
         Runtime.getRuntime().exit(0)
     }
 
+    /** Saves the complete theme + layout + element style pack offline or to Google Drive. */
+    fun exportStylePack() {
+        val json = DesignStudio.exportBundleJson(this, prefs)
+        fileCallback = { uri ->
+            if (uri != null) {
+                try {
+                    contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                    toast("Style pack saved")
+                } catch (e: Exception) {
+                    toast("Save failed: ${e.message}")
+                }
+            }
+        }
+        val i = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/json"
+            putExtra(Intent.EXTRA_TITLE, "AccessNav-StylePack-${System.currentTimeMillis() / 1000}.json")
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, REQ_STYLE_EXPORT)
+        } catch (_: Exception) {
+            fileCallback = null
+            val share = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, "AccessNav Style Pack")
+                putExtra(Intent.EXTRA_TEXT, json)
+            }
+            startActivity(Intent.createChooser(share, "Share Style Pack to Drive / Files"))
+        }
+    }
+
+    /** Restores a previously exported style pack from Google Drive or offline storage. */
+    fun importStylePack() {
+        fileCallback = { uri ->
+            if (uri != null) {
+                try {
+                    val raw = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    if (DesignStudio.importBundleJson(this, prefs, raw)) {
+                        toast("Style pack imported")
+                        recreate()
+                    } else {
+                        toast("Invalid AccessNav style pack")
+                    }
+                } catch (e: Exception) {
+                    toast("Import failed: ${e.message}")
+                }
+            }
+        }
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/json", "text/plain"))
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, REQ_STYLE_IMPORT)
+        } catch (_: Exception) {
+            fileCallback = null
+            toast("No file picker found")
+        }
+    }
+
     companion object {
         /** Opens the refill form for this refill id (from the "Refuelled?" notification). */
         const val EXTRA_REFILL = "refill"
@@ -1685,6 +1780,8 @@ class MainActivity : Activity() {
         private const val REQ_RIDE_EXPORT = 16
         private const val REQ_LAUNCH_LAYER_IMAGE = 17
         private const val REQ_SCREEN_RECORD = 18
+        private const val REQ_STYLE_EXPORT = 19
+        private const val REQ_STYLE_IMPORT = 20
         private const val REQ_BACKUP_CREATE = 5
         private const val REQ_BACKUP_OPEN = 6
         private const val REQ_WAKE = 7

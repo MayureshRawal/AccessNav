@@ -1409,6 +1409,11 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                         ui.button("Screen ⋮ Style", Ui.Btn.SECONDARY, 42) { DesignStudio.showScreenSheet(host, MainActivity.Tab.SETTINGS) },
                         weighted = true,
                     ),
+                    ui.hstack(6,
+                        ui.button("Export / Drive", Ui.Btn.SECONDARY, 40) { host.exportStylePack() },
+                        ui.button("Import Pack", Ui.Btn.SECONDARY, 40) { host.importStylePack() },
+                        weighted = true,
+                    ),
                     gapDp = 8, padDp = 14, radiusDp = 16,
                 ),
                 ui.card(

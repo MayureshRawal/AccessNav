@@ -2,36 +2,53 @@ package com.mayureshraval.accessnav.ui
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.res.ColorStateList
+import android.content.Intent
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
+import android.net.Uri
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.animation.OvershootInterpolator
+import android.widget.Button
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.SeekBar
-import android.widget.Switch
 import android.widget.TextView
+import com.mayureshraval.accessnav.util.Prefs
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.hypot
 
 /**
  * Native CRED-style Design Studio engine for AccessNav.
- * Provides CSS-like design tokens (radius, padding, margin, borders, X/Y/Z drop
- * shadows, gradients, text effects, press/entrance animations), draggable/ordered
- * homescreen layout, customizable bottom tab bar, and per-screen 3-dot overrides
- * — all in 100% native Kotlin Views with zero WebView overhead.
+ *
+ * Supports:
+ * - Global CSS-like tokens (buttons, cards, texts, images, borders, X/Y/Z shadows, gradients, anims)
+ * - Reorderable Home Screen sections & hide/show toggles
+ * - Reorderable & fully customizable Bottom Tab Bar
+ * - Per-screen 3-dot overrides (bg, text, accent, padding, X/Y offset, z-index, text FX, enter anim)
+ * - Live Edit Mode: tap ANY wrapper "div", inner box, button, text, or image to inspect/style it,
+ *   or drag directly with your finger to reposition it and persist its X/Y coordinates
+ * - Export / Import portable theme & layout packs to Offline Files or Google Drive
  */
 object DesignStudio {
 
     private const val PREF_FILE = "accessnav_design_studio"
     private const val K_TOKENS = "tokens_json"
     private const val K_SCREEN_PREFIX = "screen_style_"
+    private const val K_ELEMENTS_PREFIX = "element_styles_"
+
+    /** Toggleable live Edit Mode for tap-to-select & drag-to-rearrange on every screen. */
+    @Volatile
+    var editMode: Boolean = false
 
     val DEFAULT_HOME_ORDER = listOf(
         "scooter", "connect", "bonded", "low_range",
@@ -63,7 +80,7 @@ object DesignStudio {
         var btnShadowY: Int = 3,
         var btnShadowZ: Int = 4,
         var btnGradient: Boolean = true,
-        var btnAnim: String = "scale", // none, scale, bounce, lift, glow
+        var btnAnim: String = "scale",
 
         var cardEnabled: Boolean = false,
         var cardRadius: Int = 20,
@@ -86,7 +103,7 @@ object DesignStudio {
         var imgElevation: Int = 0,
 
         var tabOrder: List<String> = DEFAULT_TAB_ORDER,
-        var tabStyle: String = "dock", // dock, pill, floating, flat
+        var tabStyle: String = "dock",
         var tabRadius: Int = 20,
         var tabPadV: Int = 7,
         var tabBorderW: Int = 1,
@@ -112,8 +129,34 @@ object DesignStudio {
         var offsetX: Int = 0,
         var offsetY: Int = 0,
         var zIndex: Int = 0,
-        var textEffect: String = "none", // none, shadow, glow, bold, uppercase
-        var enterAnim: String = "none",  // none, fade, slide_up, scale_pop, spring
+        var textEffect: String = "none",
+        var enterAnim: String = "none",
+    )
+
+    /** Per-element ("div", inner box, text, button, image) style override. */
+    data class ElementStyle(
+        var bgColor: Int = 0,
+        var textColor: Int = 0,
+        var borderColor: Int = 0,
+        var borderW: Int = 0,
+        var radius: Int = -1,
+        var padH: Int = -1,
+        var padV: Int = -1,
+        var offsetX: Float = 0f, // dp
+        var offsetY: Float = 0f, // dp
+        var zIndex: Int = -1,
+        var scalePct: Int = 100,
+        var rotation: Int = 0,
+        var alphaPct: Int = 100,
+        var shadowX: Int = 0,
+        var shadowY: Int = 0,
+        var shadowZ: Int = 0,
+        var gradient: Boolean = false,
+        var textSizeSp: Int = 0, // 0 = unchanged
+        var textBold: Boolean = false,
+        var textUppercase: Boolean = false,
+        var textEffect: String = "none", // none, shadow, glow
+        var hidden: Boolean = false,
     )
 
     private var cached: Tokens? = null
@@ -133,43 +176,117 @@ object DesignStudio {
     }
 
     fun resetTokens(ctx: Context) {
-        val t = Tokens()
-        saveTokens(ctx, t)
+        saveTokens(ctx, Tokens())
     }
 
     fun screenStyle(ctx: Context, key: String): ScreenStyle {
         val raw = sp(ctx).getString(K_SCREEN_PREFIX + key, null) ?: return ScreenStyle()
-        return runCatching {
-            val o = JSONObject(raw)
-            ScreenStyle(
-                bgColor = o.optInt("bg", 0),
-                textColor = o.optInt("fg", 0),
-                accentColor = o.optInt("ac", 0),
-                padH = o.optInt("ph", -1),
-                padV = o.optInt("pv", -1),
-                gap = o.optInt("gp", -1),
-                offsetX = o.optInt("ox", 0),
-                offsetY = o.optInt("oy", 0),
-                zIndex = o.optInt("zi", 0),
-                textEffect = o.optString("te", "none"),
-                enterAnim = o.optString("ea", "none"),
-            )
-        }.getOrElse { ScreenStyle() }
+        return runCatching { parseScreenStyle(JSONObject(raw)) }.getOrElse { ScreenStyle() }
+    }
+
+    private fun parseScreenStyle(o: JSONObject) = ScreenStyle(
+        bgColor = o.optInt("bg", 0),
+        textColor = o.optInt("fg", 0),
+        accentColor = o.optInt("ac", 0),
+        padH = o.optInt("ph", -1),
+        padV = o.optInt("pv", -1),
+        gap = o.optInt("gp", -1),
+        offsetX = o.optInt("ox", 0),
+        offsetY = o.optInt("oy", 0),
+        zIndex = o.optInt("zi", 0),
+        textEffect = o.optString("te", "none"),
+        enterAnim = o.optString("ea", "none"),
+    )
+
+    private fun encodeScreenStyle(s: ScreenStyle) = JSONObject().apply {
+        put("bg", s.bgColor); put("fg", s.textColor); put("ac", s.accentColor)
+        put("ph", s.padH); put("pv", s.padV); put("gp", s.gap)
+        put("ox", s.offsetX); put("oy", s.offsetY); put("zi", s.zIndex)
+        put("te", s.textEffect); put("ea", s.enterAnim)
     }
 
     fun saveScreenStyle(ctx: Context, key: String, s: ScreenStyle) {
-        val o = JSONObject().apply {
-            put("bg", s.bgColor); put("fg", s.textColor); put("ac", s.accentColor)
-            put("ph", s.padH); put("pv", s.padV); put("gp", s.gap)
-            put("ox", s.offsetX); put("oy", s.offsetY); put("zi", s.zIndex)
-            put("te", s.textEffect); put("ea", s.enterAnim)
-        }
-        sp(ctx).edit().putString(K_SCREEN_PREFIX + key, o.toString()).apply()
+        sp(ctx).edit().putString(K_SCREEN_PREFIX + key, encodeScreenStyle(s).toString()).apply()
     }
 
     fun clearScreenStyle(ctx: Context, key: String) {
         sp(ctx).edit().remove(K_SCREEN_PREFIX + key).apply()
     }
+
+    // ---- Per-element style storage -----------------------------------------
+
+    fun elementStyles(ctx: Context, tabKey: String): MutableMap<String, ElementStyle> {
+        val raw = sp(ctx).getString(K_ELEMENTS_PREFIX + tabKey, null) ?: return mutableMapOf()
+        return runCatching {
+            val o = JSONObject(raw)
+            val map = mutableMapOf<String, ElementStyle>()
+            val it = o.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                map[k] = parseElementStyle(o.getJSONObject(k))
+            }
+            map
+        }.getOrElse { mutableMapOf() }
+    }
+
+    private fun saveElementStyles(ctx: Context, tabKey: String, map: Map<String, ElementStyle>) {
+        val o = JSONObject()
+        map.forEach { (k, s) -> o.put(k, encodeElementStyle(s)) }
+        sp(ctx).edit().putString(K_ELEMENTS_PREFIX + tabKey, o.toString()).apply()
+    }
+
+    fun saveElementStyle(ctx: Context, tabKey: String, path: String, s: ElementStyle) {
+        val map = elementStyles(ctx, tabKey)
+        map[path] = s
+        saveElementStyles(ctx, tabKey, map)
+    }
+
+    fun clearElementStyle(ctx: Context, tabKey: String, path: String) {
+        val map = elementStyles(ctx, tabKey)
+        map.remove(path)
+        saveElementStyles(ctx, tabKey, map)
+    }
+
+    fun clearAllElementStyles(ctx: Context, tabKey: String) {
+        sp(ctx).edit().remove(K_ELEMENTS_PREFIX + tabKey).apply()
+    }
+
+    private fun encodeElementStyle(s: ElementStyle) = JSONObject().apply {
+        put("bg", s.bgColor); put("fg", s.textColor); put("bc", s.borderColor)
+        put("bw", s.borderW); put("r", s.radius); put("ph", s.padH); put("pv", s.padV)
+        put("ox", s.offsetX.toDouble()); put("oy", s.offsetY.toDouble())
+        put("zi", s.zIndex); put("sc", s.scalePct); put("rot", s.rotation); put("al", s.alphaPct)
+        put("sx", s.shadowX); put("sy", s.shadowY); put("sz", s.shadowZ); put("gr", s.gradient)
+        put("ts", s.textSizeSp); put("tb", s.textBold); put("tu", s.textUppercase)
+        put("te", s.textEffect); put("h", s.hidden)
+    }
+
+    private fun parseElementStyle(o: JSONObject) = ElementStyle(
+        bgColor = o.optInt("bg", 0),
+        textColor = o.optInt("fg", 0),
+        borderColor = o.optInt("bc", 0),
+        borderW = o.optInt("bw", 0),
+        radius = o.optInt("r", -1),
+        padH = o.optInt("ph", -1),
+        padV = o.optInt("pv", -1),
+        offsetX = o.optDouble("ox", 0.0).toFloat(),
+        offsetY = o.optDouble("oy", 0.0).toFloat(),
+        zIndex = o.optInt("zi", -1),
+        scalePct = o.optInt("sc", 100),
+        rotation = o.optInt("rot", 0),
+        alphaPct = o.optInt("al", 100),
+        shadowX = o.optInt("sx", 0),
+        shadowY = o.optInt("sy", 0),
+        shadowZ = o.optInt("sz", 0),
+        gradient = o.optBoolean("gr", false),
+        textSizeSp = o.optInt("ts", 0),
+        textBold = o.optBoolean("tb", false),
+        textUppercase = o.optBoolean("tu", false),
+        textEffect = o.optString("te", "none"),
+        hidden = o.optBoolean("h", false),
+    )
+
+    // ---- Tokens JSON serialization -----------------------------------------
 
     private fun encodeTokens(t: Tokens): JSONObject = JSONObject().apply {
         put("btnEn", t.btnEnabled); put("btnR", t.btnRadius); put("btnPH", t.btnPadH); put("btnPV", t.btnPadV)
@@ -249,7 +366,71 @@ object DesignStudio {
         )
     }
 
-    // ---- native CRED-style drawable & motion builders -----------------------
+    // ---- Cloud (Google Drive) & Offline Theme Pack Export / Import ---------
+
+    fun exportBundleJson(ctx: Context, prefs: Prefs): String {
+        val root = JSONObject()
+        root.put("format", "accessnav_style_pack")
+        root.put("version", 1)
+        root.put("exportedAt", System.currentTimeMillis())
+        root.put("theme", prefs.theme)
+        root.put("visualTheme", prefs.visualTheme)
+        root.put("accent", prefs.accent)
+        root.put("themeIntensity", prefs.themeIntensity)
+        root.put("themeDecorations", prefs.themeDecorations)
+        root.put("tokens", encodeTokens(tokens(ctx)))
+        val screensObj = JSONObject()
+        val elementsObj = JSONObject()
+        for (tab in DEFAULT_TAB_ORDER) {
+            screensObj.put(tab, encodeScreenStyle(screenStyle(ctx, tab)))
+            val elMap = elementStyles(ctx, tab)
+            if (elMap.isNotEmpty()) {
+                val m = JSONObject()
+                elMap.forEach { (k, v) -> m.put(k, encodeElementStyle(v)) }
+                elementsObj.put(tab, m)
+            }
+        }
+        root.put("screens", screensObj)
+        root.put("elements", elementsObj)
+        return root.toString(2)
+    }
+
+    fun importBundleJson(ctx: Context, prefs: Prefs, raw: String): Boolean {
+        return runCatching {
+            val root = JSONObject(raw)
+            if (root.optString("format") != "accessnav_style_pack") return false
+            if (root.has("theme")) prefs.theme = root.getInt("theme")
+            if (root.has("visualTheme")) prefs.visualTheme = root.getInt("visualTheme")
+            if (root.has("accent")) prefs.accent = root.getString("accent")
+            if (root.has("themeIntensity")) prefs.themeIntensity = root.getInt("themeIntensity")
+            if (root.has("themeDecorations")) prefs.themeDecorations = root.getBoolean("themeDecorations")
+            root.optJSONObject("tokens")?.let { saveTokens(ctx, parseTokens(it)) }
+            root.optJSONObject("screens")?.let { sObj ->
+                val it = sObj.keys()
+                while (it.hasNext()) {
+                    val tab = it.next()
+                    saveScreenStyle(ctx, tab, parseScreenStyle(sObj.getJSONObject(tab)))
+                }
+            }
+            root.optJSONObject("elements")?.let { eObj ->
+                val it = eObj.keys()
+                while (it.hasNext()) {
+                    val tab = it.next()
+                    val mObj = eObj.getJSONObject(tab)
+                    val map = mutableMapOf<String, ElementStyle>()
+                    val mk = mObj.keys()
+                    while (mk.hasNext()) {
+                        val path = mk.next()
+                        map[path] = parseElementStyle(mObj.getJSONObject(path))
+                    }
+                    saveElementStyles(ctx, tab, map)
+                }
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    // ---- Native CRED-style drawable & motion builders ----------------------
 
     fun buildBoxDrawable(
         density: Float,
@@ -296,6 +477,7 @@ object DesignStudio {
             return
         }
         view.setOnTouchListener { v, ev ->
+            if (editMode) return@setOnTouchListener false
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> when (kind) {
                     "scale" -> v.animate().scaleX(0.95f).scaleY(0.95f).setDuration(80).start()
@@ -341,7 +523,7 @@ object DesignStudio {
             when (s.textEffect) {
                 "shadow" -> v.setShadowLayer(4f * density, 2f * density, 2f * density, 0xAA000000.toInt())
                 "glow" -> v.setShadowLayer(10f * density, 0f, 0f, if (s.accentColor != 0) s.accentColor else Palette.ACCENT)
-                "bold" -> v.setTypeface(v.typeface, android.graphics.Typeface.BOLD)
+                "bold" -> v.setTypeface(v.typeface, Typeface.BOLD)
                 "uppercase" -> v.isAllCaps = true
             }
         } else if (v is ViewGroup) {
@@ -349,7 +531,229 @@ object DesignStudio {
         }
     }
 
-    // ---- Studio sheets (CRED-style live editors) ----------------------------
+    // ---- Live Div-Level Element Styling & Drag/Tap Inspector ---------------
+
+    fun applySingleElementStyle(v: View, s: ElementStyle, density: Float) {
+        if (s.hidden && !editMode) {
+            v.visibility = View.GONE
+            return
+        } else if (s.hidden && editMode) {
+            v.visibility = View.VISIBLE
+            v.alpha = 0.32f
+        } else {
+            v.alpha = (s.alphaPct.coerceIn(15, 100) / 100f)
+        }
+        v.translationX = s.offsetX * density
+        v.translationY = s.offsetY * density
+        v.scaleX = s.scalePct.coerceIn(50, 150) / 100f
+        v.scaleY = s.scalePct.coerceIn(50, 150) / 100f
+        v.rotation = s.rotation.toFloat()
+        if (s.zIndex >= 0) v.elevation = s.zIndex * density
+        if (s.padH >= 0 || s.padV >= 0) {
+            val ph = if (s.padH >= 0) (s.padH * density).toInt() else v.paddingLeft
+            val pv = if (s.padV >= 0) (s.padV * density).toInt() else v.paddingTop
+            v.setPadding(ph, pv, ph, pv)
+        }
+        if (s.bgColor != 0 || s.borderW > 0 || s.radius >= 0 || s.shadowZ > 0) {
+            val fill = if (s.bgColor != 0) s.bgColor else Color.TRANSPARENT
+            val end = if (s.gradient && s.bgColor != 0) Accents.blend(fill, Palette.ACCENT, 0.35f) else null
+            val bCol = if (s.borderColor != 0) s.borderColor else Palette.ACCENT
+            val r = if (s.radius >= 0) s.radius else 12
+            v.background = buildBoxDrawable(density, fill, end, r, s.borderW, bCol, s.shadowX, s.shadowY, s.shadowZ)
+        }
+        if (v is TextView) {
+            if (s.textColor != 0) v.setTextColor(s.textColor)
+            if (s.textSizeSp > 0) v.textSize = s.textSizeSp.toFloat()
+            if (s.textBold) v.setTypeface(v.typeface, Typeface.BOLD)
+            if (s.textUppercase) v.isAllCaps = true
+            when (s.textEffect) {
+                "shadow" -> v.setShadowLayer(4f * density, 2f * density, 2f * density, 0xBB000000.toInt())
+                "glow" -> v.setShadowLayer(10f * density, 0f, 0f, if (s.textColor != 0) s.textColor else Palette.ACCENT)
+                else -> {}
+            }
+        }
+    }
+
+    /**
+     * Re-applies all saved per-element styles on [root] and, when [editMode] is ON,
+     * makes every wrapper div, inner box, button, text, and icon tappable to open
+     * the Element Inspector and draggable to move live!
+     */
+    fun attachElementInspector(host: MainActivity, root: View, tabKey: String) {
+        val density = host.resources.displayMetrics.density
+        val savedMap = elementStyles(host, tabKey)
+        val slop = ViewConfiguration.get(host).scaledTouchSlop.toFloat()
+        val startNode = if (root is ScrollView && root.childCount > 0) root.getChildAt(0) else root
+        walkAndBind(host, startNode, tabKey, "0", savedMap, density, slop, depth = 0)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun walkAndBind(
+        host: MainActivity,
+        v: View,
+        tabKey: String,
+        path: String,
+        savedMap: Map<String, ElementStyle>,
+        density: Float,
+        slop: Float,
+        depth: Int,
+    ) {
+        savedMap[path]?.let { applySingleElementStyle(v, it, density) }
+
+        if (editMode && depth >= 1) {
+            var downRawX = 0f
+            var downRawY = 0f
+            var startTx = 0f
+            var startTy = 0f
+            var dragged = false
+
+            // Draw a subtle dashed/outlined selection guide in Edit Mode so divs are obvious
+            if (v is ViewGroup && v.background == null && depth <= 2) {
+                v.background = GradientDrawable().apply {
+                    setColor(Color.TRANSPARENT)
+                    setStroke((1 * density).toInt().coerceAtLeast(1), 0x4438E8FF, 6 * density, 4 * density)
+                }
+            }
+
+            v.setOnTouchListener { view, ev ->
+                if (!editMode) return@setOnTouchListener false
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        downRawX = ev.rawX
+                        downRawY = ev.rawY
+                        startTx = view.translationX
+                        startTy = view.translationY
+                        dragged = false
+                        true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = ev.rawX - downRawX
+                        val dy = ev.rawY - downRawY
+                        if (dragged || hypot(dx, dy) > slop) {
+                            dragged = true
+                            view.translationX = startTx + dx
+                            view.translationY = startTy + dy
+                            view.parent?.requestDisallowInterceptTouchEvent(true)
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        if (dragged) {
+                            val st = elementStyles(host, tabKey)[path]?.copy() ?: ElementStyle()
+                            st.offsetX = view.translationX / density
+                            st.offsetY = view.translationY / density
+                            saveElementStyle(host, tabKey, path, st)
+                            host.toast("Moved ${viewLabel(view)} (${st.offsetX.toInt()}, ${st.offsetY.toInt()} dp)")
+                        } else {
+                            showElementInspectorSheet(host, tabKey, path, view)
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+
+        if (v is ViewGroup && depth < 6) {
+            for (i in 0 until v.childCount) {
+                walkAndBind(host, v.getChildAt(i), tabKey, "$path.$i", savedMap, density, slop, depth + 1)
+            }
+        }
+    }
+
+    private fun viewLabel(v: View): String = when (v) {
+        is Button -> "Button \"${v.text.take(18)}\""
+        is TextView -> "Text \"${v.text.take(18)}\""
+        is ImageView -> "Image / Icon"
+        is LinearLayout -> if (v.orientation == LinearLayout.HORIZONTAL) "Row Div" else "Column Div"
+        is ViewGroup -> "Wrapper Div"
+        else -> v.javaClass.simpleName
+    }
+
+    /** Full Element Inspector for any tapped div, inner container, button, text, or image. */
+    fun showElementInspectorSheet(host: MainActivity, tabKey: String, path: String, target: View) {
+        val ui = host.ui
+        val density = host.resources.displayMetrics.density
+        val s = elementStyles(host, tabKey)[path]?.copy() ?: ElementStyle()
+        var dialog: android.app.Dialog? = null
+
+        val parentPath = path.substringBeforeLast('.', "")
+        val parentView = target.parent as? View
+
+        val navRow = LinearLayout(ui.ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        if (parentPath.contains('.') && parentView != null) {
+            navRow.addView(ui.button("↑ Parent Div", Ui.Btn.SECONDARY, 34) {
+                dialog?.dismiss()
+                showElementInspectorSheet(host, tabKey, parentPath, parentView)
+            }.apply { setPadding(ui.dp(10), 0, ui.dp(10), 0) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(34)).apply { marginEnd = ui.dp(6) })
+        }
+        if (target is ViewGroup && target.childCount > 0) {
+            val childScroll = HorizontalScrollView(ui.ctx).apply { isHorizontalScrollBarEnabled = false }
+            val childRow = LinearLayout(ui.ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            for (i in 0 until target.childCount.coerceAtMost(8)) {
+                val child = target.getChildAt(i)
+                childRow.addView(ui.button("Child $i", Ui.Btn.SECONDARY, 32) {
+                    dialog?.dismiss()
+                    showElementInspectorSheet(host, tabKey, "$path.$i", child)
+                }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(32)).apply { marginEnd = ui.dp(4) })
+            }
+            childScroll.addView(childRow)
+            navRow.addView(childScroll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+
+        val items = mutableListOf<View>(
+            ui.title(viewLabel(target), 19f),
+            ui.text("Node: $tabKey · $path  (tip: drag directly in Edit Mode to move)", 11f, Palette.MUTED),
+        )
+        if (navRow.childCount > 0) items += navRow
+
+        items += colorRow(ui, "Background Color", s.bgColor) { s.bgColor = it }
+        items += colorRow(ui, "Border Color", s.borderColor) { s.borderColor = it }
+        items += sliderRow(ui, "Corner Radius", 0, 40, s.radius.coerceAtLeast(0)) { s.radius = it }
+        items += sliderRow(ui, "Border Width", 0, 6, s.borderW) { s.borderW = it }
+        items += sliderRow(ui, "Padding H", 0, 32, s.padH.coerceAtLeast(0)) { s.padH = it }
+        items += sliderRow(ui, "Padding V", 0, 32, s.padV.coerceAtLeast(0)) { s.padV = it }
+        items += sliderRow(ui, "Position X", -120, 120, s.offsetX.toInt()) { s.offsetX = it.toFloat() }
+        items += sliderRow(ui, "Position Y", -120, 120, s.offsetY.toInt()) { s.offsetY = it.toFloat() }
+        items += sliderRow(ui, "Z-Index / Elevation", 0, 24, s.zIndex.coerceAtLeast(0)) { s.zIndex = it }
+        items += sliderRow(ui, "Scale", 50, 150, s.scalePct, "%") { s.scalePct = it }
+        items += sliderRow(ui, "Rotation", -30, 30, s.rotation, "°") { s.rotation = it }
+        items += sliderRow(ui, "Opacity", 15, 100, s.alphaPct, "%") { s.alphaPct = it }
+        items += sliderRow(ui, "Shadow X", -12, 12, s.shadowX) { s.shadowX = it }
+        items += sliderRow(ui, "Shadow Y", -12, 14, s.shadowY) { s.shadowY = it }
+        items += sliderRow(ui, "Shadow Depth (Z)", 0, 20, s.shadowZ) { s.shadowZ = it }
+        items += ui.switchRow("Gradient Fill", "Blend background with accent color", s.gradient) { s.gradient = it }
+
+        if (target is TextView) {
+            val effects = listOf("none", "shadow", "glow")
+            items += colorRow(ui, "Text Color", s.textColor) { s.textColor = it }
+            items += sliderRow(ui, "Text Size", 10, 42, if (s.textSizeSp > 0) s.textSizeSp else 15, "sp") { s.textSizeSp = it }
+            items += ui.switchRow("Bold Text", null, s.textBold) { s.textBold = it }
+            items += ui.switchRow("Uppercase Text", null, s.textUppercase) { s.textUppercase = it }
+            items += ui.text("Text Effect", 12.5f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM)
+            items += ui.segmented(effects, effects.indexOf(s.textEffect).coerceAtLeast(0), padDp = 6, fill = true) { s.textEffect = effects[it] }
+        }
+
+        items += ui.switchRow("Hide Element", "Hides when Edit Mode is turned off", s.hidden) { s.hidden = it }
+        items += ui.hstack(8,
+            ui.button("Apply Live", Ui.Btn.PRIMARY, 46) {
+                saveElementStyle(host, tabKey, path, s)
+                applySingleElementStyle(target, s, density)
+                dialog?.dismiss()
+            },
+            ui.button("Reset Node", Ui.Btn.SECONDARY, 46) {
+                clearElementStyle(host, tabKey, path)
+                dialog?.dismiss()
+                host.reapplyStudioUi()
+            },
+            weighted = true,
+        )
+        dialog = ui.sheet(ui.vstack(10, *items.toTypedArray()))
+    }
+
+    // ---- Studio Sheets -----------------------------------------------------
 
     private val COLOR_SWATCHES = listOf(
         "Default" to 0,
@@ -402,14 +806,14 @@ object DesignStudio {
             }
             row.addView(chip, LinearLayout.LayoutParams(ui.dp(28), ui.dp(28)).apply { marginEnd = ui.dp(6) })
         }
-        val scroll = android.widget.HorizontalScrollView(ui.ctx).apply {
+        val scroll = HorizontalScrollView(ui.ctx).apply {
             isHorizontalScrollBarEnabled = false
             addView(row)
         }
         return ui.vstack(4, ui.text(label, 12.5f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM), scroll)
     }
 
-    /** 3-dot per-activity customization sheet. */
+    /** Per-activity customizer sheet opened by the non-overlapping top Studio Bar `⋮`. */
     fun showScreenSheet(host: MainActivity, tab: MainActivity.Tab) {
         val ui = host.ui
         val s = screenStyle(host, tab.name)
@@ -417,9 +821,13 @@ object DesignStudio {
         val anims = listOf("none", "fade", "slide_up", "scale_pop", "spring")
         val effects = listOf("none", "shadow", "glow", "bold", "uppercase")
         val content = ui.vstack(
-            12,
+            11,
             ui.title("Customize ${tab.label}", 20f),
-            ui.text("Per-activity CSS-like controls: background, text color, spacing, X/Y offset, z-index, text FX & animation.", 12f, Palette.MUTED),
+            ui.button(if (editMode) "✓ Exit Edit Mode (Drag / Tap Divs)" else "✎ Turn On Edit Mode (Tap & Drag Any Item)", Ui.Btn.PRIMARY, 46) {
+                editMode = !editMode
+                dialog?.dismiss()
+                host.reapplyStudioUi()
+            },
             colorRow(ui, "Background Color", s.bgColor) { s.bgColor = it },
             colorRow(ui, "Text Color", s.textColor) { s.textColor = it },
             colorRow(ui, "Accent / Glow Color", s.accentColor) { s.accentColor = it },
@@ -437,30 +845,35 @@ object DesignStudio {
                 s.enterAnim = anims[it]
             },
             ui.hstack(8,
-                ui.button("Apply", Ui.Btn.PRIMARY, 46) {
+                ui.button("Apply", Ui.Btn.PRIMARY, 44) {
                     saveScreenStyle(host, tab.name, s)
                     dialog?.dismiss()
                     host.reapplyStudioUi()
                 },
-                ui.button("Reset", Ui.Btn.SECONDARY, 46) {
+                ui.button("Reset Screen", Ui.Btn.SECONDARY, 44) {
                     clearScreenStyle(host, tab.name)
+                    clearAllElementStyles(host, tab.name)
                     dialog?.dismiss()
                     host.reapplyStudioUi()
                 },
                 weighted = true,
             ),
-            ui.text("Global Layout & Design", 13f, Palette.MUTED, Ui.Weight.BOLD),
+            ui.text("Global Studio & Backup", 13f, Palette.MUTED, Ui.Weight.BOLD),
             ui.hstack(6,
-                ui.button("Design Tokens", Ui.Btn.SECONDARY, 40) { dialog?.dismiss(); showGlobalTokensSheet(host) },
+                ui.button("Tokens", Ui.Btn.SECONDARY, 40) { dialog?.dismiss(); showGlobalTokensSheet(host) },
                 ui.button("Home Order", Ui.Btn.SECONDARY, 40) { dialog?.dismiss(); showHomeReorderSheet(host) },
                 ui.button("Tab Bar", Ui.Btn.SECONDARY, 40) { dialog?.dismiss(); showTabBarStudioSheet(host) },
+                weighted = true,
+            ),
+            ui.hstack(6,
+                ui.button("Export / Drive", Ui.Btn.SECONDARY, 42) { dialog?.dismiss(); host.exportStylePack() },
+                ui.button("Import Pack", Ui.Btn.SECONDARY, 42) { dialog?.dismiss(); host.importStylePack() },
                 weighted = true,
             ),
         )
         dialog = ui.sheet(content)
     }
 
-    /** Global CSS-like design tokens editor (Buttons, Cards, Texts, Images, Shadows, Gradients, Anim). */
     fun showGlobalTokensSheet(host: MainActivity) {
         val ui = host.ui
         val t = tokens(host).copy()
@@ -504,11 +917,15 @@ object DesignStudio {
                 },
                 weighted = true,
             ),
+            ui.hstack(6,
+                ui.button("Export / Save to Drive", Ui.Btn.SECONDARY, 42) { dialog?.dismiss(); host.exportStylePack() },
+                ui.button("Import Pack", Ui.Btn.SECONDARY, 42) { dialog?.dismiss(); host.importStylePack() },
+                weighted = true,
+            ),
         )
         dialog = ui.sheet(content)
     }
 
-    /** Reorder & toggle visibility of every section on the Home (Ride) screen. */
     fun showHomeReorderSheet(host: MainActivity) {
         val ui = host.ui
         val t = tokens(host).copy()
@@ -527,25 +944,19 @@ object DesignStudio {
                     setPadding(ui.dp(10), ui.dp(6), ui.dp(8), ui.dp(6))
                     addView(ui.text(HOME_LABELS[key] ?: key, 13f, if (isHidden) Palette.MUTED else Palette.TEXT, Ui.Weight.MEDIUM),
                         LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                    val eye = ui.button(if (isHidden) "Show" else "Hide", Ui.Btn.SECONDARY, 32) {
+                    addView(ui.button(if (isHidden) "Show" else "Hide", Ui.Btn.SECONDARY, 32) {
                         if (isHidden) hidden.remove(key) else hidden.add(key)
                         renderList()
-                    }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) }
-                    addView(eye, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(32)).apply { marginEnd = ui.dp(4) })
-                    val up = ui.button("↑", Ui.Btn.SECONDARY, 32) {
-                        if (idx > 0) {
-                            val tmp = order[idx - 1]; order[idx - 1] = order[idx]; order[idx] = tmp
-                            renderList()
-                        }
-                    }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) }
-                    addView(up, LinearLayout.LayoutParams(ui.dp(36), ui.dp(32)).apply { marginEnd = ui.dp(4) })
-                    val dn = ui.button("↓", Ui.Btn.SECONDARY, 32) {
-                        if (idx < order.lastIndex) {
-                            val tmp = order[idx + 1]; order[idx + 1] = order[idx]; order[idx] = tmp
-                            renderList()
-                        }
-                    }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) }
-                    addView(dn, LinearLayout.LayoutParams(ui.dp(36), ui.dp(32)))
+                    }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
+                        LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(32)).apply { marginEnd = ui.dp(4) })
+                    addView(ui.button("↑", Ui.Btn.SECONDARY, 32) {
+                        if (idx > 0) { val tmp = order[idx - 1]; order[idx - 1] = order[idx]; order[idx] = tmp; renderList() }
+                    }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
+                        LinearLayout.LayoutParams(ui.dp(36), ui.dp(32)).apply { marginEnd = ui.dp(4) })
+                    addView(ui.button("↓", Ui.Btn.SECONDARY, 32) {
+                        if (idx < order.lastIndex) { val tmp = order[idx + 1]; order[idx + 1] = order[idx]; order[idx] = tmp; renderList() }
+                    }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
+                        LinearLayout.LayoutParams(ui.dp(36), ui.dp(32)))
                 }
                 listHost.addView(row)
             }
@@ -555,7 +966,7 @@ object DesignStudio {
             ui.vstack(
                 12,
                 ui.title("Home Screen Layout", 20f),
-                ui.text("Move the Connect button, Scooter card, Dash panel, or any section up/down and hide what you don't want.", 12f, Palette.MUTED),
+                ui.text("Move any section up/down and hide what you don't want. Tip: enable Edit Mode from the top bar to drag items directly on screen.", 12f, Palette.MUTED),
                 listHost,
                 ui.hstack(8,
                     ui.button("Save Layout", Ui.Btn.PRIMARY, 46) {
@@ -578,7 +989,6 @@ object DesignStudio {
         )
     }
 
-    /** Reorder & customize the Bottom Tab Bar (shape, radius, icons, labels, borders, colors). */
     fun showTabBarStudioSheet(host: MainActivity) {
         val ui = host.ui
         val t = tokens(host).copy()
