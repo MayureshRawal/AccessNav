@@ -579,8 +579,8 @@ class Ui(val ctx: Context) {
             applyTypography(this, sizeSp, Typeface.BOLD_ITALIC)
         }
         letterSpacing = when (style) {
-            VisualTheme.Y2K_FUTURISM -> .035f
-            VisualTheme.HALFTONE -> .016f
+            VisualTheme.Y2K_FUTURISM, VisualTheme.MECH_ARMOR, VisualTheme.NEON_CLAW -> .035f
+            VisualTheme.HALFTONE, VisualTheme.WEB_SLINGER, VisualTheme.AERO_CHARGE -> .016f
             VisualTheme.NEO_SWISS -> -.035f
             else -> -.01f
         }

@@ -863,6 +863,12 @@ class Prefs(context: Context) {
         const val THEME_HALFTONE = 14
         const val THEME_HYPERBLOOM = 15
         const val THEME_NEO_SWISS = 16
+        const val THEME_SODA_POP = 17
+        const val THEME_WIZARD_CASTLE = 18
+        const val THEME_WEB_SLINGER = 19
+        const val THEME_MECH_ARMOR = 20
+        const val THEME_NEON_CLAW = 21
+        const val THEME_AERO_CHARGE = 22
         private const val K_ACCENT = "accent"
         private const val K_AVATAR = "avatar"
         private const val K_FUEL_TANK = "fuel_tank"

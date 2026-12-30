@@ -43,6 +43,10 @@ class RideScreen(host: MainActivity) : Screen(host) {
     private val rideOffRow: LinearLayout
     private val rideMain: LinearLayout
     private val startRideRow: LinearLayout
+    private val startRideButton: Button = ui.button("Start Ride", Ui.Btn.SECONDARY, heightDp = 40) {
+        TripLog.startManualRide(host)
+        refresh()
+    }.apply { setPadding(ui.dp(12), 0, ui.dp(12), 0) }
     private val savedText = ui.text("", 14f, Palette.TEXT, Ui.Weight.MEDIUM)
     private val undoButton: Button = ui.button("Undo", Ui.Btn.SECONDARY, heightDp = 40) { undoEnd() }
     private val savedRow: LinearLayout
@@ -174,10 +178,7 @@ class RideScreen(host: MainActivity) : Screen(host) {
                 ui.vstack(2, ui.text("No Active Ride", 14f, Palette.TEXT, Ui.Weight.MEDIUM), ui.text("Start tracking or log a past ride", 12f, Palette.MUTED)),
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = ui.dp(10) },
             )
-            addView(ui.button("Start Ride", Ui.Btn.SECONDARY, heightDp = 40) {
-                TripLog.startManualRide(host)
-                refresh()
-            }.apply { setPadding(ui.dp(12), 0, ui.dp(12), 0) })
+            addView(startRideButton)
             addView(
                 ui.button("Log", Ui.Btn.SECONDARY, heightDp = 40) {
                     LogRideSheet.show(host) { refresh() }
@@ -289,6 +290,11 @@ class RideScreen(host: MainActivity) : Screen(host) {
         ThemeDecor.setRiding((live?.speedKmh ?: 0) >= 5)
         val data = live ?: prefs.lastBike
         val range = data?.takeIf { it.fuelBars != null }?.let { FuelStore.range(host, it.odoKm, it.fuelBars) }
+        val activeTheme = VisualTheme.find(prefs.visualTheme)
+        scooterMetaChip.text = activeTheme?.homeTag ?: "SuperAccess 125"
+        scooterMetaChip.setPadding(ui.dp(8), ui.dp(3), ui.dp(8), ui.dp(3))
+        startRideButton.text = activeTheme?.startRideLabel ?: "Start Ride"
+        startRideButton.setPadding(ui.dp(12), 0, ui.dp(12), 0)
         scooterSubText.text = if (live != null) "Live telemetry · Matte Black ABS" else "Matte Black ABS · Ride Connect"
         bondedCard.visibility = if (DashService.isBikeBonded(host)) View.VISIBLE else View.GONE
         val low = prefs.lowRangeKm

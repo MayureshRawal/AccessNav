@@ -113,8 +113,8 @@ private class ThemePanelDrawable(
         val b = box.bottom
         val radius = min(radiusDp * density * style.cornerScale, min(w, h) / 2)
         val cut = when (style) {
-            VisualTheme.Y2K_FUTURISM -> role == PanelRole.HEADER || role == PanelRole.INSTRUMENT
-            VisualTheme.HALFTONE -> role == PanelRole.PROFILE || role == PanelRole.INSTRUMENT
+            VisualTheme.Y2K_FUTURISM, VisualTheme.MECH_ARMOR -> role == PanelRole.HEADER || role == PanelRole.INSTRUMENT
+            VisualTheme.HALFTONE, VisualTheme.NEON_CLAW -> role == PanelRole.PROFILE || role == PanelRole.INSTRUMENT
             else -> false
         }
         if (cut && radius > 1) {
