@@ -56,7 +56,7 @@ internal object VectorRegions {
 
     fun hasMaps(ctx: Context): Boolean {
         val old = File(ctx.filesDir, "offline_tiles")
-        return list(ctx).isNotEmpty() || File(old, "streets").list()?.any { it.endsWith(".json") } == true ||
+        return OfflineImagery.file(ctx).isFile || list(ctx).isNotEmpty() || File(old, "streets").list()?.any { it.endsWith(".json") } == true ||
             OfflineMapTiles.listSavedRegions(ctx).any { "_sat_" in it.id }
     }
 

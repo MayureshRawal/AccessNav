@@ -16,6 +16,7 @@ import kotlin.math.*
 
 class OfflineMapsActivity : Activity() {
     companion object {
+        private const val IMAGERY_REQUEST = 5021
         const val EXTRA_LAT = "lat"
         const val EXTRA_LNG = "lng"
         const val EXTRA_LABEL = "label"
@@ -161,8 +162,8 @@ class OfflineMapsActivity : Activity() {
             title("Included map layers",15f),
             ui.hstack(6,layer("☼   Light map   ✓"),layer("☾   Dark map   ✓"),weighted=true),
             ui.hstack(6,layer("▥   3D buildings   ✓"),layer("⌖   Places & labels   ✓"),weighted=true),
-            ui.hstack(6,layer("↗   Roads & bridges   ✓"),layer("Satellite · online only"),weighted=true),
-            caption("Street detail · zoom 0–14, scalable to 20. Terrain and satellite unavailable offline. 3D flyovers include the Mumbai–Thane regional pack. Saved routes only, no offline rerouting."),
+            ui.hstack(6,layer("↗   Roads & bridges   ✓"),layer("Satellite · import MBTiles"),weighted=true),
+            caption("Street detail · zoom 0–14, scalable to 20. Satellite imagery is imported separately. 3D flyovers include the Mumbai–Thane regional pack. Saved routes only, no offline rerouting."),
             estimate, wifi, download, progressWrap, jobs,
             gapDp=10,padDp=12,radiusDp=18)
         val content = ui.vstack(14,
@@ -170,7 +171,19 @@ class OfflineMapsActivity : Activity() {
             ui.card(title("▱  MapLibre Offline",16f),
                 caption("Download detailed maps for use without internet. Google Maps offline downloads are managed separately in the Google Maps app and cannot be imported."),
                 gapDp=6,padDp=13),
-            picker,title("Downloaded regions",19f),savedList,
+            picker,
+            ui.button("Import satellite imagery", Ui.Btn.SECONDARY, 46) {
+                AlertDialog.Builder(this).setTitle("Import satellite MBTiles")
+                    .setMessage("Choose a raster MBTiles file you have permission to use offline. Importing replaces the previous imagery file.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Choose file") { _, _ ->
+                        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            type = "*/*"
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                        }, IMAGERY_REQUEST)
+                    }.show()
+            },
+            title("Downloaded regions",19f),savedList,
             ui.button("Show downloaded coverage",Ui.Btn.SECONDARY,46) { showCoverage() },
             ui.button("Open Google Maps offline areas",Ui.Btn.SECONDARY,46) { openGoogleMapsOffline() },
             ui.button("Clear all offline maps",Ui.Btn.SECONDARY,46) {
@@ -295,6 +308,7 @@ class OfflineMapsActivity : Activity() {
             val saved = VectorRegions.list(applicationContext).onEach { it.checkResources() }
             val sat = OfflineMapTiles.listSavedRegions(applicationContext).filter { "_sat_" in it.id }
             val streets = OfflineStreetMaps.load(applicationContext)
+            val imagery = OfflineImagery.load(applicationContext)
             val bytes = OfflineMapTiles.totalCacheBytes(applicationContext)
             runOnUiThread {
                 if (isDestroyed || scan!=id) return@runOnUiThread
@@ -323,6 +337,18 @@ class OfflineMapsActivity : Activity() {
                         }.apply { textSize=22f; contentDescription="Manage ${r.name}" }),padDp=12))
                 }
                 streets.forEach { savedList.addView(ui.card(title(it.name,14f),caption("Street map · ${mb(it.bytes)}"))) }
+                imagery?.let { pack ->
+                    savedList.addView(ui.card(row(ui.vstack(4,title("Imported satellite imagery",15f),
+                        caption("Zoom ${pack.minZoom}–${pack.maxZoom} · ${mb(pack.file.length())}")),
+                        chip("Delete") {
+                            AlertDialog.Builder(this).setTitle("Delete imported imagery?")
+                                .setNegativeButton("Cancel", null)
+                                .setPositiveButton("Delete") { _, _ ->
+                                    if (!pack.file.delete()) toast("Could not remove imagery")
+                                    refreshStorageUi()
+                                }.show()
+                        }),padDp=12))
+                }
                 sat.forEach { savedList.addView(ui.card(title(it.name,14f),caption("Satellite · ${mb(it.sizeBytes)}"))) }
                 if (savedList.childCount==0) savedList.addView(caption("No downloaded regions yet."))
                 route?.let { r -> savedList.addView(ui.button("↗  ${r.destinationName} · Download corridor",Ui.Btn.SECONDARY,50) {
@@ -432,6 +458,23 @@ class OfflineMapsActivity : Activity() {
                     enqueue(area,field.text.toString().trim().ifBlank { label },size)
                 }
                 dialog.show()
+            }
+        }
+    }
+
+    @Deprecated("Uses the system document picker on supported Android versions")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != IMAGERY_REQUEST || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        toast("Importing satellite imagery…")
+        thread {
+            val result = runCatching { OfflineImagery.importPackage(applicationContext, uri) }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                toast(if (result.isSuccess) "Satellite imagery ready offline" else
+                    result.exceptionOrNull()?.message ?: "Imagery import failed")
+                refreshStorageUi()
             }
         }
     }

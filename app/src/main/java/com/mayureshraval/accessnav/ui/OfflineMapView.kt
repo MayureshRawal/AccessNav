@@ -13,8 +13,10 @@ import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import com.mayureshraval.accessnav.nav.OfflineImagery
 import com.mayureshraval.accessnav.nav.OfflineMapTiles
 import com.mayureshraval.accessnav.nav.OfflineStreetMaps
+import com.mayureshraval.accessnav.nav.RegionPlaces
 import com.mayureshraval.accessnav.nav.RegionRoads
 import com.mayureshraval.accessnav.nav.VectorRegions
 import java.util.concurrent.Executors
@@ -38,7 +40,75 @@ internal class OfflineMapView(context: Context, private val onPan: () -> Unit) :
     private var overview = emptyList<OfflineMapTiles.CachedTile>()
     private var areas = emptyList<StreetArea>()
     private var vectorRegions = emptyList<VectorRegions.Saved>()
-    private val vectorTiles = LruCache<String, StreetArea>(32)
+    private data class TileLabel(val point: XY, val text: String, val priority: Int)
+    private data class VectorTile(val roads: List<Path>, val labels: List<TileLabel>)
+    private val vectorTiles = LruCache<String, VectorTile>(40)
+    private var lightStreets = false
+    private var imagery: OfflineImagery.Package? = null
+    private var imageryVersion = 0L
+    private val imageryTiles = object : LruCache<OfflineMapTiles.TileCoord, Bitmap>(12 * 1024 * 1024) {
+        override fun sizeOf(key: OfflineMapTiles.TileCoord, value: Bitmap) = value.allocationByteCount
+    }
+    private val imageryMissing = LruCache<OfflineMapTiles.TileCoord, Boolean>(256)
+    private val imageryPending = mutableSetOf<OfflineMapTiles.TileCoord>()
+
+    fun setImagery(pack: OfflineImagery.Package?) {
+        val version = pack?.file?.lastModified() ?: 0
+        if (version != imageryVersion || pack != imagery) {
+            imageryVersion = version
+            imagery = pack
+            imageryTiles.evictAll()
+            imageryMissing.evictAll()
+            invalidate()
+        }
+        if (pack != null) showAerial = true
+    }
+
+    private fun drawImagery(canvas: Canvas, pack: OfflineImagery.Package) {
+        val requested = floor(zoom - log2(d.toDouble().coerceAtLeast(1.0))).toInt()
+        if (requested < pack.minZoom - 1) return
+        for (tile in visibleTiles(requested.coerceIn(pack.minZoom, pack.maxZoom))) {
+            val box = vectorBox(tile)
+            var candidate = tile
+            // Try coarser imagery at the edge of an archive or during a zoom transition.
+            for (attempt in 0..2) {
+                if (candidate.z < pack.minZoom) break
+                val bitmap = imageryTiles.get(candidate)
+                if (bitmap != null) {
+                    canvas.save()
+                    canvas.clipRect(box)
+                    canvas.drawBitmap(bitmap, null, vectorBox(candidate), raster)
+                    canvas.restore()
+                    break
+                }
+                if (imageryMissing.get(candidate) != true) requestImagery(pack, candidate)
+                candidate = parentTile(candidate)
+            }
+        }
+    }
+
+    private fun requestImagery(pack: OfflineImagery.Package, tile: OfflineMapTiles.TileCoord) {
+        if (imageryPending.size >= 2 || !imageryPending.add(tile)) return
+        val version = imageryVersion
+        imageryExecutor.execute {
+            val image = OfflineImagery.tile(pack, tile.z, tile.x, tile.y)
+            post {
+                imageryPending.remove(tile)
+                if (version == imageryVersion && imagery == pack) {
+                    if (image == null) imageryMissing.put(tile, true)
+                    else imageryTiles.put(tile, image)
+                }
+                postInvalidateOnAnimation()
+            }
+        }
+    }
+
+    fun setLightStreets(light: Boolean) {
+        if (lightStreets != light) {
+            lightStreets = light
+            invalidate()
+        }
+    }
     private val vectorPending = mutableSetOf<String>()
     private var vectorGeneration = 0
     private var route: List<XY> = emptyList()
@@ -49,6 +119,10 @@ internal class OfflineMapView(context: Context, private val onPan: () -> Unit) :
     private var scan = 0
     var highlight = false
     private var showAerial = false
+    fun setAerial(show: Boolean) {
+        showAerial = show
+        invalidate()
+    }
     private val worldSize get() = 256.0 * 2.0.pow(zoom)
     private val pan = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent) = true
@@ -132,7 +206,50 @@ internal class OfflineMapView(context: Context, private val onPan: () -> Unit) :
     }
 
     private fun drawVectors(canvas: Canvas) {
-        val z = floor(zoom).toInt().coerceIn(0, 14)
+        // Select detail by logical pixels. A high-density screen should not force city-wide street detail.
+        val z = floor(zoom - log2(d.toDouble().coerceAtLeast(1.0))).toInt().coerceIn(0, 14)
+        val labels = mutableListOf<TileLabel>()
+        for (tile in visibleTiles(z)) {
+            val cached = vectorTiles.get(tile.key)
+            if (cached == null) requestVectorTile(tile)
+            val parent = parentTile(tile)
+            val parentTile = if (z > 0 && cached == null) vectorTiles.get(parent.key) else null
+            if (cached != null) {
+                drawVectorPaths(canvas, tile, cached)
+                labels.addAll(cached.labels)
+            } else if (parentTile != null) {
+                canvas.save()
+                canvas.clipRect(vectorBox(tile))
+                drawVectorPaths(canvas, parent, parentTile)
+                canvas.restore()
+            }
+        }
+        val occupied = HashSet<Pair<Int, Int>>()
+        val drawn = HashSet<String>()
+        paint.textSize = 11 * d
+        paint.textAlign = Paint.Align.CENTER
+        for (label in labels.sortedByDescending { it.priority }) {
+            val x = screenX(label.point.x)
+            val y = screenY(label.point.y)
+            if (x !in 18 * d..width - 18 * d || y !in 0f..height.toFloat()) continue
+            if (drawn.size >= 22 || label.text in drawn) continue
+            if (!occupied.add((x / (125 * d)).toInt() to (y / (32 * d)).toInt())) continue
+            drawn.add(label.text)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 3 * d
+            paint.color = if (lightStreets && !showAerial) 0xFFF3F4F1.toInt() else 0xFF172331.toInt()
+            canvas.drawText(label.text, x, y, paint)
+            paint.style = Paint.Style.FILL
+            paint.color = if (lightStreets && !showAerial) 0xFF253548.toInt() else 0xFFF1F5FF.toInt()
+            canvas.drawText(label.text, x, y, paint)
+        }
+        paint.textAlign = Paint.Align.LEFT
+    }
+
+    private fun parentTile(tile: OfflineMapTiles.TileCoord) =
+        OfflineMapTiles.TileCoord(tile.z - 1, tile.x shr 1, tile.y shr 1)
+
+    private fun visibleTiles(z: Int): List<OfflineMapTiles.TileCoord> {
         val span = 1 shl z
         val halfWidth = width / (worldSize * 2)
         val halfHeight = height / (worldSize * 2)
@@ -140,33 +257,76 @@ internal class OfflineMapView(context: Context, private val onPan: () -> Unit) :
             floor((center.x + halfWidth) * span).toInt().coerceIn(0, span - 1)
         val ys = floor((center.y - halfHeight) * span).toInt().coerceIn(0, span - 1)..
             floor((center.y + halfHeight) * span).toInt().coerceIn(0, span - 1)
+        return xs.flatMap { x -> ys.map { y -> OfflineMapTiles.TileCoord(z, x, y) } }
+    }
+
+    private val OfflineMapTiles.TileCoord.key get() = "tile/$z/$x/$y"
+
+    private fun vectorBox(tile: OfflineMapTiles.TileCoord): RectF {
+        val span = (1 shl tile.z).toDouble()
+        return RectF(screenX(tile.x / span), screenY(tile.y / span),
+            screenX((tile.x + 1) / span), screenY((tile.y + 1) / span))
+    }
+
+    private fun drawVectorPaths(canvas: Canvas, tile: OfflineMapTiles.TileCoord, data: VectorTile) {
+        val box = vectorBox(tile)
+        val scale = box.width() / 256f
+        if (scale <= 0f) return
+        canvas.save()
+        canvas.clipRect(box)
+        canvas.translate(box.left, box.top)
+        canvas.scale(scale, scale)
+        paint.style = Paint.Style.STROKE
+        paint.strokeJoin = Paint.Join.ROUND
+        paint.strokeCap = Paint.Cap.ROUND
+        val colors = if (lightStreets && !showAerial) lightRoads else darkRoads
+        data.roads.forEachIndexed { priority, path ->
+            paint.color = colors[priority]
+            paint.strokeWidth = (0.65f + priority * 0.42f) * d / scale
+            canvas.drawPath(path, paint)
+        }
+        canvas.restore()
+    }
+
+    private fun requestVectorTile(tile: OfflineMapTiles.TileCoord) {
+        val key = tile.key
+        if (vectorPending.size >= 2 || !vectorPending.add(key)) return
+        val generation = vectorGeneration
         val regions = vectorRegions
-        for (x in xs) for (y in ys) {
-            val key = "tile/$z/$x/$y"
-            val cached = vectorTiles.get(key)
-            if (cached != null) {
-                drawStreets(canvas, cached)
-            } else if (vectorPending.add(key)) {
-                val generation = vectorGeneration
-                executor.execute {
-                    val streets = mutableListOf<Street>()
-                    runCatching {
-                        val bytes = VectorRegions.input(regions, key)?.use { it.readBytes() }
-                        if (bytes != null) RegionRoads.extract(bytes, z, x, y) { points ->
-                            val path = points.map { XY(it.first, it.second) }
-                            streets.add(Street(path, XYBounds(path.minOf { it.x }, path.minOf { it.y },
-                                path.maxOf { it.x }, path.maxOf { it.y }), 2, ""))
+        vectorExecutor.execute {
+            val paths = List(3) { Path() }
+            val labels = linkedMapOf<String, TileLabel>()
+            val span = (1 shl tile.z).toDouble()
+            runCatching {
+                val bytes = VectorRegions.input(regions, key)?.use { it.readBytes() }
+                if (bytes == null) return@runCatching
+                RegionRoads.extract(bytes, tile.z, tile.x, tile.y) { road ->
+                    if (!road.labelOnly) {
+                        val path = paths[road.priority]
+                        road.points.forEachIndexed { i, point ->
+                            val px = ((point.first * span - tile.x) * 256).toFloat()
+                            val py = ((point.second * span - tile.y) * 256).toFloat()
+                            if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
                         }
+                    } else if (labels.size < 72 && tile.z >= 11 && road.points.size >= 2) {
+                        val middle = road.points.size / 2
+                        val a = road.points[middle - 1]
+                        val b = road.points[middle]
+                        labels.putIfAbsent(road.label, TileLabel(XY((a.first + b.first) / 2,
+                            (a.second + b.second) / 2), road.label.take(38), road.priority))
                     }
-                    val bounds = XYBounds(x.toDouble() / span, y.toDouble() / span,
-                        (x + 1.0) / span, (y + 1.0) / span)
-                    post {
-                        if (generation == vectorGeneration) {
-                            vectorPending.remove(key)
-                            vectorTiles.put(key, StreetArea(bounds, streets))
-                            invalidate()
-                        }
+                }
+                if (tile.z == 14) RegionPlaces.extract(bytes, tile.x, tile.y) { place ->
+                    if (labels.size < 82 && place.kind in mapLandmarks) {
+                        labels.putIfAbsent(place.name, TileLabel(project(place.lat, place.lng), place.name.take(38), 0))
                     }
+                }
+            }
+            post {
+                if (generation == vectorGeneration) {
+                    vectorPending.remove(key)
+                    vectorTiles.put(key, VectorTile(paths, labels.values.toList()))
+                    postInvalidateOnAnimation()
                 }
             }
         }
@@ -246,8 +406,10 @@ internal class OfflineMapView(context: Context, private val onPan: () -> Unit) :
     }
 
     override fun onDraw(canvas: Canvas) {
-        canvas.drawColor(0xFF172331.toInt())
-        if (vectorRegions.isEmpty()) drawLegacyTiles(canvas)
+        canvas.drawColor(if (lightStreets && !showAerial) 0xFFF0F1EC.toInt() else 0xFF172331.toInt())
+        val pack = imagery
+        if (pack != null) drawImagery(canvas, pack)
+        else if (vectorRegions.isEmpty()) drawLegacyTiles(canvas)
         if (vectorRegions.isNotEmpty()) drawVectors(canvas)
         else for (area in areas) drawStreets(canvas, area)
         drawOverlays(canvas)
@@ -308,11 +470,14 @@ internal class OfflineMapView(context: Context, private val onPan: () -> Unit) :
         paint.color = Color.WHITE
         paint.textSize = 12 * d
         val label = when {
+            imagery != null -> imagery?.attribution?.takeIf { it.isNotBlank() }
+                ?: "Imported imagery · © OpenStreetMap contributors"
             vectorRegions.isNotEmpty() -> "Downloaded streets · © OpenStreetMap contributors"
             tiles.isEmpty() && areas.isEmpty() -> "No offline coverage. Download a street map."
             tiles.isNotEmpty() -> "Downloaded coverage · © OpenStreetMap contributors / Esri"
             else -> "Downloaded coverage · © OpenStreetMap contributors"
         }
+        paint.color = if (lightStreets && !showAerial) 0xFF253548.toInt() else Color.WHITE
         canvas.drawText(label, 12 * d, height * 0.69f, paint)
     }
 
@@ -340,11 +505,7 @@ internal class OfflineMapView(context: Context, private val onPan: () -> Unit) :
             paint.strokeCap = Paint.Cap.ROUND
             paint.strokeJoin = Paint.Join.ROUND
             paint.strokeWidth = d * (if (road.priority == 2) 3f else if (road.priority == 1) 2f else 1f)
-            paint.color = when (road.priority) {
-                2 -> 0xFFB3C4DA.toInt()
-                1 -> 0xFF91A8C4.toInt()
-                else -> 0xFF59728D.toInt()
-            }
+            paint.color = (if (lightStreets && !showAerial) lightRoads else darkRoads)[road.priority.coerceIn(0, 2)]
             canvas.drawPath(path, paint)
             val x = roadBox.centerX()
             val y = roadBox.centerY()
@@ -353,7 +514,7 @@ internal class OfflineMapView(context: Context, private val onPan: () -> Unit) :
                 cells.add((x / (105 * d)).toInt() to (y / (35 * d)).toInt())) {
                 labels.add(road.name)
                 paint.style = Paint.Style.FILL
-                paint.color = 0xFFE2E8F0.toInt()
+                paint.color = if (lightStreets && !showAerial) 0xFF253548.toInt() else 0xFFE2E8F0.toInt()
                 paint.textSize = 10 * d
                 canvas.drawText(road.name.take(34), x, y - 4 * d, paint)
             }
@@ -377,5 +538,10 @@ internal class OfflineMapView(context: Context, private val onPan: () -> Unit) :
 
     private companion object {
         val executor = Executors.newSingleThreadExecutor()
+        val vectorExecutor = Executors.newSingleThreadExecutor()
+        val imageryExecutor = Executors.newSingleThreadExecutor()
+        val mapLandmarks = setOf("hospital", "fuel", "station", "school", "park", "suburb", "town", "village")
+        val lightRoads = intArrayOf(0xFF9DAAB3.toInt(), 0xFF7B8EA2.toInt(), 0xFF577491.toInt())
+        val darkRoads = intArrayOf(0xFF637D98.toInt(), 0xFF8FAAC4.toInt(), 0xFFC5D7ED.toInt())
     }
 }

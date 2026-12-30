@@ -80,6 +80,7 @@ import com.mayureshraval.accessnav.nav.RoadLevelOverlay
 import com.mayureshraval.accessnav.nav.FlyoverApproach
 import com.mayureshraval.accessnav.nav.CachedRouteSnapshot
 import com.mayureshraval.accessnav.nav.CachedTurnStep
+import com.mayureshraval.accessnav.nav.OfflineImagery
 import com.mayureshraval.accessnav.nav.OfflineMapTiles
 import com.mayureshraval.accessnav.nav.VectorRegions
 import com.mayureshraval.accessnav.nav.MapAvailability
@@ -364,6 +365,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var applyTiltChange = false
     private var restoreGoogleCamera = false
     private var legacyAvailable = false
+    private var offlineImagery: OfflineImagery.Package? = null
+    private var imageryFileVersion = -1L
+    private val importedSatellite get() = offlineMode && satelliteOn && offlineImagery != null
     private var savedCamera: DoubleArray? = null
     private var followedBeforeCoverage = false
     @Volatile private var localRenderer = false
@@ -4303,7 +4307,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                         if (mapLibreWebView !== this@apply) return@runOnUiThread
                         mapLibreReady = true
                         this@apply.alpha = 1f
-                        if (localRenderer) offlineView.visibility = View.GONE
+                        if (localRenderer && !importedSatellite) offlineView.visibility = View.GONE
                         updateMapStatus()
                         syncMapLibreOverlays()
                         updateCoverage(fitWhenReady)
@@ -4552,6 +4556,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun applyMapProvider(fitOffline: Boolean) {
         val provider = prefs.mapProvider
+        val version = if (offlineMode && satelliteOn) OfflineImagery.file(host).lastModified() else -1L
+        if (version != imageryFileVersion) {
+            imageryFileVersion = version
+            offlineImagery = if (version > 0) OfflineImagery.load(host) else null
+        }
+        offlineView.setImagery(offlineImagery.takeIf { importedSatellite })
+        offlineView.setLightStreets(mapLibreTheme == "light")
         if (offlineMode && !showingCoverage && currentPos == null && !cameraKnown) {
             lastReliableFix?.let { mapLibreLat=it.lat; mapLibreLng=it.lng; cameraKnown=true }
         }
@@ -4562,6 +4573,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         } else emptyList()
         legacyAvailable = offlineMode && localMaps.regions.isEmpty() && VectorRegions.hasMaps(host)
         val useLocal = offlineMode && localMaps.regions.isNotEmpty()
+        offlineView.setAerial(importedSatellite || (offlineMode && satelliteOn && !useLocal))
         if (localRenderer != useLocal || (useLocal && previous != localMaps.regions.map { it.dir })) {
             if (localRenderer && !showingCoverage) restoreGoogleCamera = true
             mapLibreWebView?.let { api3dContainer.removeView(it); it.destroy() }
@@ -4571,7 +4583,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             localMaps.missing=false
         }
         mapLibreOn = useLocal || (!offlineMode && provider == MapProvider.MAPLIBRE)
-        offlineView.visibility = if (offlineMode && (!useLocal || !mapLibreReady)) View.VISIBLE else View.GONE
+        offlineView.visibility = if (offlineMode && (!useLocal || !mapLibreReady || importedSatellite)) View.VISIBLE else View.GONE
         if (fitOffline) followScooter=false
         if (useLocal && (previous != localMaps.regions.map { it.dir })) {
             val saved=localMaps.regions
@@ -4592,7 +4604,9 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             if (!useLocal) {
                 mapLibreWebView?.visibility=View.GONE
                 mapLibreWebView?.onPause()
-                offlineView.showVectorRegions(emptyList(), mapLibreLat, mapLibreLng, mapLibreZoom)
+                val imagery = offlineImagery
+                offlineView.showVectorRegions(emptyList(), imagery?.latitude ?: mapLibreLat,
+                    imagery?.longitude ?: mapLibreLng, if (imagery == null) mapLibreZoom else minOf(16.0, imagery.maxZoom.toDouble()))
                 offlineView.highlight=showingCoverage
                 offlineView.reload(fitOffline || currentPos == null, satelliteOn)
                 syncOfflineMap()
@@ -4698,6 +4712,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             showingCoverage -> "Downloaded coverage"
             !offlineMode -> if (wasMapOffline) "No internet" else prefs.onlineProvider.label
             localRenderer && (localMaps.missing || area?.incomplete == true) -> "Offline · Partial coverage"
+            importedSatellite -> "Offline · Satellite"
             localRenderer && pos != null && area == null -> "Offline · Outside coverage"
             localRenderer -> if (mapLibreReady) "Offline · MapLibre" else "Offline · Street map"
             legacyAvailable -> "Offline · Downloaded map"
@@ -4710,7 +4725,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun syncOfflineMap() {
         if (!offlineMode) return
         updateMapStatus()
-        if (mapLibreOn && mapLibreReady) return
+        if (mapLibreOn && mapLibreReady && !importedSatellite) return
         val pos=currentPos
         val riderCovered = !localRenderer || (pos != null &&
             localMaps.regions.any { it.contains(pos.latitude, pos.longitude) })

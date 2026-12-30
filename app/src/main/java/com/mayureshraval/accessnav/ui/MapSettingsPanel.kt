@@ -4,6 +4,7 @@ import android.graphics.*
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
+import com.mayureshraval.accessnav.nav.OfflineImagery
 import com.mayureshraval.accessnav.nav.OfflineMapTiles
 import com.mayureshraval.accessnav.nav.OfflineRouteCache
 import com.mayureshraval.accessnav.nav.VectorRegions
@@ -21,6 +22,9 @@ internal class MapSettingsPanel(
     close: (() -> Unit)? = null,
     private val coverageVisible: () -> Boolean = { false },
 ) {
+    private fun satelliteNeedsImport() = (coverageVisible() || prefs.mapProvider == MapProvider.OFFLINE ||
+        !OfflineRouteCache.isNetworkAvailable(ui.ctx)) && !OfflineImagery.file(ui.ctx).isFile
+
     private val status = label("",14f)
     private val storage = label("",12f)
     private val refreshers = mutableListOf<() -> Unit>()
@@ -64,11 +68,21 @@ internal class MapSettingsPanel(
         }
         ui.vstack(5,sample,text).apply {
             setPadding(ui.dp(4),ui.dp(4),ui.dp(4),ui.dp(6))
-            clickable { prefs.mapAppearance=key; applyChange("style") }
+            clickable {
+                if (key == "satellite" && satelliteNeedsImport()) manage()
+                else {
+                    prefs.mapAppearance = key
+                    applyChange("style")
+                }
+            }
             refreshers += {
-                val selected = appearance(prefs)==key
+                val needsImport = satelliteNeedsImport()
+                val appearance = appearance(prefs)
+                val active = if (appearance == "satellite" && needsImport) prefs.lastVectorAppearance else appearance
+                val selected = active == key
                 isSelected = selected
-                text.text = title + if (selected) " ✓" else ""
+                text.text = if (key == "satellite" && needsImport) "Import imagery"
+                    else title + if (selected) " ✓" else ""
                 background = ui.pressable(Palette.INSET,12,if (selected) Palette.ACCENT else Palette.BORDER)
             }
         }
