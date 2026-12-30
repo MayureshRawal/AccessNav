@@ -634,6 +634,59 @@ object DesignStudio {
 
     // ---- Live Div-Level Element Styling & Drag/Tap Inspector ---------------
 
+    private fun detectCornerRadiusDp(v: View, density: Float): Int {
+        fun fromDrawable(d: Drawable?): Float? {
+            if (d == null) return null
+            if (d is GradientDrawable) {
+                if (android.os.Build.VERSION.SDK_INT >= 24) {
+                    if (d.cornerRadius > 0f) return d.cornerRadius
+                    val radii = runCatching { d.cornerRadii }.getOrNull()
+                    val first = radii?.firstOrNull { it > 0f }
+                    if (first != null && first > 0f) return first
+                }
+            }
+            if (d is LayerDrawable) {
+                for (i in 0 until d.numberOfLayers) {
+                    fromDrawable(d.getDrawable(i))?.let { return it }
+                }
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 23 && d is android.graphics.drawable.DrawableWrapper) {
+                fromDrawable(d.drawable)?.let { return it }
+            }
+            if (d is android.graphics.drawable.StateListDrawable && d.current != null && d.current !== d) {
+                fromDrawable(d.current)?.let { return it }
+            }
+            return null
+        }
+        val fromBg = fromDrawable(v.background)
+        if (fromBg != null && fromBg > 0f) return (fromBg / density).toInt().coerceIn(0, 40)
+        if (android.os.Build.VERSION.SDK_INT >= 24 && v.width > 0 && v.height > 0) {
+            val out = android.graphics.Outline()
+            runCatching { v.outlineProvider?.getOutline(v, out) }
+            if (out.radius > 0f) return (out.radius / density).toInt().coerceIn(0, 40)
+        }
+        return 0
+    }
+
+    private fun applyCornerRadiusToDrawable(d: Drawable?, radiusPx: Float): Boolean {
+        if (d == null) return false
+        var hit = false
+        val m = d.mutate()
+        if (m is GradientDrawable) {
+            m.cornerRadius = radiusPx
+            hit = true
+        } else if (m is LayerDrawable) {
+            for (i in 0 until m.numberOfLayers) {
+                if (applyCornerRadiusToDrawable(m.getDrawable(i), radiusPx)) hit = true
+            }
+        } else if (android.os.Build.VERSION.SDK_INT >= 23 && m is android.graphics.drawable.DrawableWrapper) {
+            if (applyCornerRadiusToDrawable(m.drawable, radiusPx)) hit = true
+        } else if (m is android.graphics.drawable.StateListDrawable) {
+            if (m.current != null && m.current !== m && applyCornerRadiusToDrawable(m.current, radiusPx)) hit = true
+        }
+        return hit
+    }
+
     fun applySingleElementStyle(v: View, s: ElementStyle, density: Float) {
         if (s.hidden && !editMode) {
             v.visibility = View.GONE
@@ -661,7 +714,7 @@ object DesignStudio {
             val pv = if (s.padV >= 0) (s.padV * density).toInt() else v.paddingTop
             v.setPadding(ph, pv, ph, pv)
         }
-        val r = if (s.radius >= 0) s.radius else 12
+        val r = if (s.radius >= 0) s.radius else detectCornerRadiusDp(v, density)
         val bCol = if (s.borderColor != 0) s.borderColor else Palette.ACCENT
         when {
             s.bgTransparent -> {
@@ -692,12 +745,29 @@ object DesignStudio {
                     } else tex
                 }
             }
-            s.bgColor != 0 || s.borderW > 0 || s.radius >= 0 || s.shadowZ > 0 -> {
+            s.bgColor != 0 || s.borderW > 0 || s.shadowZ > 0 -> {
                 val alphaByte = (s.bgAlphaPct.coerceIn(0, 100) * 255 / 100)
                 val fill = if (s.bgColor != 0) Accents.withAlpha(s.bgColor, alphaByte) else Color.TRANSPARENT
                 val end = if (s.gradient && s.bgColor != 0) Accents.withAlpha(Accents.blend(s.bgColor, Palette.ACCENT, 0.35f), alphaByte) else null
                 v.background = buildBoxDrawable(density, fill, end, r, s.borderW, bCol, s.shadowX, s.shadowY, s.shadowZ)
             }
+            s.radius >= 0 -> {
+                // Mutate existing drawable corner radius in place so the original surface/theme fill is preserved!
+                applyCornerRadiusToDrawable(v.background, r * density)
+                v.background?.invalidateSelf()
+            }
+        }
+        // Override hardcoded ViewOutlineProvider clipping (e.g., YT Music card's fixed 20dp outline)
+        if (s.radius >= 0) {
+            val rPx = s.radius * density
+            v.outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: android.graphics.Outline) {
+                    if (rPx <= 0f) outline.setRect(0, 0, view.width, view.height)
+                    else outline.setRoundRect(0, 0, view.width, view.height, rPx)
+                }
+            }
+            v.clipToOutline = true
+            v.invalidateOutline()
         }
         if (v is ImageView && s.imgReplacePath.isNotBlank()) {
             val bmp = runCatching { android.graphics.BitmapFactory.decodeFile(s.imgReplacePath) }.getOrNull()
@@ -997,7 +1067,8 @@ object DesignStudio {
             // Keep highlight outline visible during live edits
             target.foreground = GradientDrawable().apply {
                 setColor(0x1438E8FF)
-                cornerRadius = 10f * density
+                val hlR = if (s.radius >= 0) s.radius else detectCornerRadiusDp(target, density)
+                cornerRadius = hlR * density
                 setStroke((2f * density).toInt().coerceAtLeast(2), Palette.ACCENT)
             }
         }
@@ -1163,7 +1234,32 @@ object DesignStudio {
             weighted = true,
         )
         items += colorRow(ui, "Border Color", s.borderColor) { s.borderColor = it; liveApply() }
-        items += sliderRow(ui, "Corner Radius", 0, 40, s.radius.coerceAtLeast(0)) { s.radius = it; liveApply() }
+        val realRadius = if (s.radius >= 0) s.radius else detectCornerRadiusDp(target, density)
+        val radiusValTv = ui.text("${realRadius}dp", 12f, Palette.ACCENT_SOFT, Ui.Weight.BOLD)
+        val radiusSeek = SeekBar(ui.ctx).apply {
+            ui.styleSlider(this)
+            max = 40
+            progress = realRadius.coerceIn(0, 40)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    radiusValTv.text = "${p}dp"
+                    if (fromUser) { s.radius = p; liveApply() }
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        items += ui.vstack(4,
+            ui.hstack(8, ui.text("Corner Radius", 12.5f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM), ui.spring(), radiusValTv),
+            radiusSeek,
+            ui.hstack(4,
+                ui.button("Square (0)", Ui.Btn.SECONDARY, 30) { s.radius = 0; radiusSeek.progress = 0; liveApply() },
+                ui.button("Soft (12)", Ui.Btn.SECONDARY, 30) { s.radius = 12; radiusSeek.progress = 12; liveApply() },
+                ui.button("Round (20)", Ui.Btn.SECONDARY, 30) { s.radius = 20; radiusSeek.progress = 20; liveApply() },
+                ui.button("Pill (40)", Ui.Btn.SECONDARY, 30) { s.radius = 40; radiusSeek.progress = 40; liveApply() },
+                weighted = true,
+            ),
+        )
         items += sliderRow(ui, "Border Width", 0, 6, s.borderW) { s.borderW = it; liveApply() }
         items += sliderRow(ui, "Width (0 = auto)", 0, 380, s.widthDp) { s.widthDp = it; liveApply() }
         items += sliderRow(ui, "Height (0 = auto)", 0, 380, s.heightDp) { s.heightDp = it; liveApply() }

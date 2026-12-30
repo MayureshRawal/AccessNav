@@ -87,21 +87,34 @@ class IconPickerActivity : Activity() {
             Thread {
                 try {
                     val q = URLEncoder.encode(query.trim(), "UTF-8")
-                    val json = JSONObject(httpGet("https://api.iconify.design/search?query=$q&limit=28"))
+                    val json = JSONObject(httpGet("https://api.iconify.design/search?query=$q&limit=32"))
                     val arr = json.optJSONArray("icons") ?: JSONArray()
-                    val encCol = URLEncoder.encode(hexColor, "UTF-8")
-                    val result = JSONArray()
-                    for (i in 0 until arr.length()) {
-                        val id = arr.getString(i)
-                        val svg = runCatching {
-                            httpGet("https://api.iconify.design/$id.svg?color=$encCol&width=96&height=96")
-                        }.getOrNull() ?: continue
-                        if (!svg.contains("<svg")) continue
-                        result.put(JSONObject().apply {
-                            put("id", id)
-                            put("svg", svg)
-                        })
+                    val ids = mutableListOf<String>()
+                    val maxIcons = arr.length().coerceAtMost(24)
+                    for (i in 0 until maxIcons) {
+                        val id = arr.optString(i, "")
+                        if (id.contains(':')) ids += id
                     }
+                    val pool = java.util.concurrent.Executors.newFixedThreadPool(6)
+                    val futures = ids.map { id ->
+                        pool.submit<JSONObject?> {
+                            val prefix = id.substringBefore(':')
+                            val name = id.substringAfter(':')
+                            val svg = runCatching {
+                                httpGet("https://api.iconify.design/$prefix/$name.svg?width=96&height=96")
+                            }.getOrNull() ?: return@submit null
+                            if (!svg.contains("<svg")) return@submit null
+                            JSONObject().apply {
+                                put("id", id)
+                                put("svg", svg)
+                            }
+                        }
+                    }
+                    val result = JSONArray()
+                    for (f in futures) {
+                        runCatching { f.get() }.getOrNull()?.let { result.put(it) }
+                    }
+                    pool.shutdown()
                     val payload = result.toString()
                     runOnUiThread {
                         webView.evaluateJavascript("window.onIconsLoaded($payload);", null)
