@@ -83,7 +83,7 @@ class IconPickerActivity : Activity() {
 
     private inner class IconBridge {
         @JavascriptInterface
-        fun searchIcons(query: String, hexColor: String) {
+        fun searchIcons(query: String, hexColor: String, seq: Int) {
             Thread {
                 try {
                     val q = URLEncoder.encode(query.trim(), "UTF-8")
@@ -117,12 +117,12 @@ class IconPickerActivity : Activity() {
                     pool.shutdown()
                     val payload = result.toString()
                     runOnUiThread {
-                        webView.evaluateJavascript("window.onIconsLoaded($payload);", null)
+                        webView.evaluateJavascript("window.onIconsLoaded($payload, $seq);", null)
                     }
                 } catch (e: Exception) {
                     val msg = JSONObject.quote("Network error: ${e.message ?: "offline"}")
                     runOnUiThread {
-                        webView.evaluateJavascript("window.onSearchError($msg);", null)
+                        webView.evaluateJavascript("window.onSearchError($msg, $seq);", null)
                     }
                 }
             }.start()
@@ -168,9 +168,12 @@ class IconPickerActivity : Activity() {
   .close{background:#1e293b;color:#fff;border:1px solid #334155;border-radius:10px;padding:8px 12px;font-weight:700}
   input{flex:1;background:#131b2b;color:#fff;border:1px solid #334155;border-radius:12px;padding:10px 12px;font-size:15px}
   .go{background:#38bdf8;color:#06131d;border:none;border-radius:12px;padding:10px 14px;font-weight:800}
-  .colors{display:flex;gap:8px;overflow-x:auto;padding:4px 0 10px}
+  .colors{display:flex;gap:8px;overflow-x:auto;padding:4px 0 8px}
   .sw{width:28px;height:28px;border-radius:50%;flex-shrink:0;border:2px solid #334155}
   .sw.active{border-color:#fff;transform:scale(1.12)}
+  .chips{display:flex;gap:6px;overflow-x:auto;padding:0 0 10px}
+  .chip{background:#131b2b;color:#cbd5e1;border:1px solid #263248;border-radius:999px;padding:5px 11px;font-size:11.5px;font-weight:600;white-space:nowrap;flex-shrink:0}
+  .chip:active{background:#1e293b;border-color:#38bdf8}
   .status{font-size:12px;color:#94a3b8;margin-bottom:10px}
   .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
   .card{background:#131b2b;border:1px solid #263248;border-radius:14px;padding:12px 6px;display:flex;flex-direction:column;align-items:center;gap:6px}
@@ -182,16 +185,20 @@ class IconPickerActivity : Activity() {
 <body>
   <div class="top">
     <button class="close" onclick="IconBridge.close()">✕</button>
-    <input id="q" value="scooter" placeholder="Search 200k+ free icons..." />
-    <button class="go" onclick="search()">Search</button>
+    <input id="q" value="" placeholder="Search 200k+ free icons..." autocomplete="off" />
+    <button class="go" onclick="searchNow()">Search</button>
   </div>
   <div class="colors" id="colors"></div>
+  <div class="chips" id="chips"></div>
   <div class="status" id="status">Tap any icon to apply in the chosen color</div>
   <div class="grid" id="grid"></div>
 <script>
   const COLORS = ['#ffffff','#38e8ff','#f5c451','#ff6b6b','#34d399','#c6ff3d','#a78bfa','#f97316','#000000'];
+  const SUGGEST = ['navigation','bike','home','map','music','settings','star','bolt','heart','fuel','shield','speed'];
   let activeColor = '#ffffff';
   let loaded = [];
+  let searchSeq = 0;
+  let debounceTimer = null;
 
   const cDiv = document.getElementById('colors');
   COLORS.forEach(c => {
@@ -202,18 +209,46 @@ class IconPickerActivity : Activity() {
       activeColor = c;
       document.querySelectorAll('.sw').forEach(x => x.classList.toggle('active', x === el));
       if (loaded.length) render(loaded);
-      else search();
+      else searchQuery(document.getElementById('q').value.trim() || 'navigation');
     };
     cDiv.appendChild(el);
   });
 
-  document.getElementById('q').addEventListener('keydown', e => { if (e.key === 'Enter') search(); });
+  const chDiv = document.getElementById('chips');
+  SUGGEST.forEach(word => {
+    const el = document.createElement('div');
+    el.className = 'chip';
+    el.textContent = word;
+    el.onclick = () => {
+      document.getElementById('q').value = word;
+      searchQuery(word);
+    };
+    chDiv.appendChild(el);
+  });
 
-  function search() {
-    const q = document.getElementById('q').value.trim();
-    if (!q) return;
-    document.getElementById('status').textContent = 'Loading icons for "' + q + '"...';
-    IconBridge.searchIcons(q, activeColor);
+  const inputEl = document.getElementById('q');
+  inputEl.addEventListener('keydown', e => { if (e.key === 'Enter') searchNow(); });
+  inputEl.addEventListener('input', () => {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      const q = inputEl.value.trim();
+      searchQuery(q || 'navigation', !q);
+    }, 280);
+  });
+
+  function searchNow() {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    const q = inputEl.value.trim();
+    searchQuery(q || 'navigation', !q);
+  }
+
+  function searchQuery(q, isDefault) {
+    searchSeq += 1;
+    const seq = searchSeq;
+    document.getElementById('status').textContent = isDefault
+      ? 'Recommended icons · start typing to search'
+      : 'Loading icons for "' + q + '"...';
+    IconBridge.searchIcons(q, activeColor, seq);
   }
 
   function tintSvg(svg, color) {
@@ -223,15 +258,18 @@ class IconPickerActivity : Activity() {
     return s;
   }
 
-  window.onIconsLoaded = function(list) {
+  window.onIconsLoaded = function(list, seq) {
+    if (seq && seq !== searchSeq) return;
     loaded = list || [];
+    const typed = inputEl.value.trim();
     document.getElementById('status').textContent = loaded.length
-      ? loaded.length + ' icons ready · Tap to apply'
+      ? (typed ? loaded.length + ' icons for "' + typed + '" · Tap to apply' : 'Recommended icons · Tap to apply')
       : 'No icons found — try another word';
     render(loaded);
   };
 
-  window.onSearchError = function(msg) {
+  window.onSearchError = function(msg, seq) {
+    if (seq && seq !== searchSeq) return;
     document.getElementById('status').textContent = msg;
   };
 
@@ -273,7 +311,7 @@ class IconPickerActivity : Activity() {
     img.src = dataUri;
   }
 
-  search();
+  searchQuery('navigation', true);
 </script>
 </body></html>"""
     }

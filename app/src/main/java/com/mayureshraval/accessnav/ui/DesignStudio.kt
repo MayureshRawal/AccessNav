@@ -190,6 +190,8 @@ object DesignStudio {
     val undoCount: Int get() = undoStack.size
     val redoCount: Int get() = redoStack.size
 
+    private val ALL_ELEMENT_KEYS = DEFAULT_TAB_ORDER + "_TABBAR_"
+
     private fun captureState(ctx: Context): String {
         val o = JSONObject()
         o.put("tokens", encodeTokens(tokens(ctx)))
@@ -197,11 +199,13 @@ object DesignStudio {
         val elementsObj = JSONObject()
         for (tab in DEFAULT_TAB_ORDER) {
             screensObj.put(tab, encodeScreenStyle(screenStyle(ctx, tab)))
-            val elMap = elementStyles(ctx, tab)
+        }
+        for (key in ALL_ELEMENT_KEYS) {
+            val elMap = elementStyles(ctx, key)
             if (elMap.isNotEmpty()) {
                 val m = JSONObject()
                 elMap.forEach { (k, v) -> m.put(k, encodeElementStyle(v)) }
-                elementsObj.put(tab, m)
+                elementsObj.put(key, m)
             }
         }
         o.put("screens", screensObj)
@@ -219,10 +223,10 @@ object DesignStudio {
             }
         }
         val eObj = o.optJSONObject("elements")
-        for (tab in DEFAULT_TAB_ORDER) {
-            val mObj = eObj?.optJSONObject(tab)
+        for (key in ALL_ELEMENT_KEYS) {
+            val mObj = eObj?.optJSONObject(key)
             if (mObj == null) {
-                clearAllElementStyles(ctx, tab)
+                clearAllElementStyles(ctx, key)
             } else {
                 val map = mutableMapOf<String, ElementStyle>()
                 val mk = mObj.keys()
@@ -230,7 +234,7 @@ object DesignStudio {
                     val path = mk.next()
                     map[path] = parseElementStyle(mObj.getJSONObject(path))
                 }
-                saveElementStyles(ctx, tab, map)
+                saveElementStyles(ctx, key, map)
             }
         }
     }
@@ -244,21 +248,25 @@ object DesignStudio {
         redoStack.clear()
     }
 
-    fun undo(host: MainActivity): Boolean {
+    fun undo(host: MainActivity, rebuild: Boolean = true): Boolean {
         if (undoStack.isEmpty()) return false
         runCatching { redoStack.addLast(captureState(host)) }
         val prev = undoStack.removeLast()
         runCatching { restoreState(host, prev) }
-        host.reapplyStudioUi()
+        if (rebuild) {
+            if (host.tabBarEditActive) host.refreshTabBarLive() else host.reapplyStudioUi()
+        }
         return true
     }
 
-    fun redo(host: MainActivity): Boolean {
+    fun redo(host: MainActivity, rebuild: Boolean = true): Boolean {
         if (redoStack.isEmpty()) return false
         runCatching { undoStack.addLast(captureState(host)) }
         val next = redoStack.removeLast()
         runCatching { restoreState(host, next) }
-        host.reapplyStudioUi()
+        if (rebuild) {
+            if (host.tabBarEditActive) host.refreshTabBarLive() else host.reapplyStudioUi()
+        }
         return true
     }
 
@@ -505,11 +513,13 @@ object DesignStudio {
         val elementsObj = JSONObject()
         for (tab in DEFAULT_TAB_ORDER) {
             screensObj.put(tab, encodeScreenStyle(screenStyle(ctx, tab)))
-            val elMap = elementStyles(ctx, tab)
+        }
+        for (key in ALL_ELEMENT_KEYS) {
+            val elMap = elementStyles(ctx, key)
             if (elMap.isNotEmpty()) {
                 val m = JSONObject()
                 elMap.forEach { (k, v) -> m.put(k, encodeElementStyle(v)) }
-                elementsObj.put(tab, m)
+                elementsObj.put(key, m)
             }
         }
         root.put("screens", screensObj)
@@ -1339,12 +1349,48 @@ object DesignStudio {
                 ui.title((if (s.locked) "🔒 " else "") + viewLabel(target), 15.5f),
                 ui.spring(),
                 ui.button("↶", Ui.Btn.SECONDARY, 32) {
-                    dialog?.dismiss()
-                    if (!undo(host)) host.toast("Nothing to undo")
+                    if (!undo(host, rebuild = false)) {
+                        host.toast("Nothing to undo")
+                        return@button
+                    }
+                    val restored = elementStyles(host, tabKey)[path] ?: ElementStyle()
+                    s.bgColor = restored.bgColor; s.bgTransparent = restored.bgTransparent; s.bgAlphaPct = restored.bgAlphaPct
+                    s.bgImagePath = restored.bgImagePath; s.textColor = restored.textColor; s.textTexturePath = restored.textTexturePath
+                    s.imgReplacePath = restored.imgReplacePath; s.borderColor = restored.borderColor; s.borderW = restored.borderW
+                    s.borderRadius = restored.borderRadius; s.radius = restored.radius; s.padH = restored.padH; s.padV = restored.padV
+                    s.widthDp = restored.widthDp; s.heightDp = restored.heightDp; s.offsetX = restored.offsetX; s.offsetY = restored.offsetY
+                    s.zIndex = restored.zIndex; s.scalePct = restored.scalePct; s.rotation = restored.rotation; s.alphaPct = restored.alphaPct
+                    s.shadowX = restored.shadowX; s.shadowY = restored.shadowY; s.shadowZ = restored.shadowZ
+                    s.shadowSpread = restored.shadowSpread; s.shadowColor = restored.shadowColor; s.gradient = restored.gradient
+                    s.textSizeSp = restored.textSizeSp; s.textBold = restored.textBold; s.textUppercase = restored.textUppercase
+                    s.textEffect = restored.textEffect; s.hidden = restored.hidden; s.locked = restored.locked; s.groupName = restored.groupName
+                    dirty = false; pushedThisSession = false
+                    applySingleElementStyle(target, s, density)
+                    if (tabKey == "_TABBAR_") host.refreshTabBarLive()
+                    updateUndoStatus()
+                    host.toast("Undid")
                 }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
                 ui.button("↷", Ui.Btn.SECONDARY, 32) {
-                    dialog?.dismiss()
-                    if (!redo(host)) host.toast("Nothing to redo")
+                    if (!redo(host, rebuild = false)) {
+                        host.toast("Nothing to redo")
+                        return@button
+                    }
+                    val restored = elementStyles(host, tabKey)[path] ?: ElementStyle()
+                    s.bgColor = restored.bgColor; s.bgTransparent = restored.bgTransparent; s.bgAlphaPct = restored.bgAlphaPct
+                    s.bgImagePath = restored.bgImagePath; s.textColor = restored.textColor; s.textTexturePath = restored.textTexturePath
+                    s.imgReplacePath = restored.imgReplacePath; s.borderColor = restored.borderColor; s.borderW = restored.borderW
+                    s.borderRadius = restored.borderRadius; s.radius = restored.radius; s.padH = restored.padH; s.padV = restored.padV
+                    s.widthDp = restored.widthDp; s.heightDp = restored.heightDp; s.offsetX = restored.offsetX; s.offsetY = restored.offsetY
+                    s.zIndex = restored.zIndex; s.scalePct = restored.scalePct; s.rotation = restored.rotation; s.alphaPct = restored.alphaPct
+                    s.shadowX = restored.shadowX; s.shadowY = restored.shadowY; s.shadowZ = restored.shadowZ
+                    s.shadowSpread = restored.shadowSpread; s.shadowColor = restored.shadowColor; s.gradient = restored.gradient
+                    s.textSizeSp = restored.textSizeSp; s.textBold = restored.textBold; s.textUppercase = restored.textUppercase
+                    s.textEffect = restored.textEffect; s.hidden = restored.hidden; s.locked = restored.locked; s.groupName = restored.groupName
+                    dirty = false; pushedThisSession = false
+                    applySingleElementStyle(target, s, density)
+                    if (tabKey == "_TABBAR_") host.refreshTabBarLive()
+                    updateUndoStatus()
+                    host.toast("Redid")
                 }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
                 ui.button("Save", Ui.Btn.PRIMARY, 32) {
                     saveElementStyle(host, tabKey, path, s, recordHistory = !pushedThisSession)
@@ -2020,9 +2066,29 @@ object DesignStudio {
         renderTabs()
 
         val headerRow = ui.hstack(6,
-            ui.title("Bottom Bar Studio", 16f),
+            ui.title("Bottom Bar Studio", 15.5f),
             ui.spring(),
-            ui.button("Reset", Ui.Btn.SECONDARY, 32) {
+            ui.button("↶", Ui.Btn.SECONDARY, 30) {
+                if (undo(host, rebuild = false)) {
+                    val cur = tokens(host)
+                    order.clear(); order.addAll(cur.tabOrder)
+                    renderTabs()
+                    host.refreshTabBarLive()
+                    pushedThisSession = false
+                    host.toast("Undid")
+                } else host.toast("Nothing to undo")
+            }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
+            ui.button("↷", Ui.Btn.SECONDARY, 30) {
+                if (redo(host, rebuild = false)) {
+                    val cur = tokens(host)
+                    order.clear(); order.addAll(cur.tabOrder)
+                    renderTabs()
+                    host.refreshTabBarLive()
+                    pushedThisSession = false
+                    host.toast("Redid")
+                } else host.toast("Nothing to redo")
+            }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
+            ui.button("Reset", Ui.Btn.SECONDARY, 30) {
                 t.tabOrder = DEFAULT_TAB_ORDER
                 t.tabStyle = "dock"; t.tabRadius = 20; t.tabPadV = 7
                 t.tabBorderW = 1; t.tabElevation = 6; t.tabShowLabels = true; t.tabIconSize = 21
