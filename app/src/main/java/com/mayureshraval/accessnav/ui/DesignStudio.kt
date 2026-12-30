@@ -288,6 +288,71 @@ object DesignStudio {
         saveTokens(ctx, Tokens())
     }
 
+    /** Shows a confirmation dialog before resetting all visual/theme/layout customizations to factory defaults. */
+    fun confirmAndFactoryReset(host: MainActivity) {
+        android.app.AlertDialog.Builder(host)
+            .setTitle("Reset to Factory Theme?")
+            .setMessage(
+                "This resets ALL theme changes to factory defaults:\n\n" +
+                    "• Colors, gradients, theme & accent\n" +
+                    "• Custom fonts, text styles & sizes\n" +
+                    "• Element positions, sizes, borders, radii & shadows\n" +
+                    "• Replaced images, textures & Free Icons\n" +
+                    "• Locks, Layer Groups & hidden elements\n" +
+                    "• Home order & Bottom Bar layout/icons\n\n" +
+                    "Your trips, odometer, RoadSense logs, offline maps, and API keys will NOT be touched."
+            )
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Reset Everything") { _, _ ->
+                factoryResetAll(host)
+            }
+            .show()
+    }
+
+    /** Clears every visual, theme, icon, font, position, lock, group, and layout customization back to factory defaults. */
+    fun factoryResetAll(host: MainActivity) {
+        flushActiveInspector()
+        if (host.tabBarEditActive) host.mountTabBarSheet(null, 0)
+        editMode = false
+        styleClipboard = null
+        undoStack.clear()
+        redoStack.clear()
+        liveViewsByTab.clear()
+        cached = Tokens()
+
+        // 1. Wipe all DesignStudio tokens, screen overrides, per-element styles & _TABBAR_
+        sp(host).edit().clear().commit()
+
+        // 2. Delete cached studio icon/texture PNG files
+        runCatching {
+            val dir = java.io.File(host.filesDir, "studio_textures")
+            if (dir.exists()) dir.deleteRecursively()
+        }
+
+        // 3. Reset theme, graphic style, accent, wallpaper, font, and launcher icon prefs
+        val p = host.prefs
+        p.theme = Prefs.THEME_SYSTEM
+        p.visualTheme = 0
+        p.themeIntensity = 1
+        p.themeDecorations = true
+        p.accent = "aurora"
+        p.customThemeImage = null
+        p.customThemeColors = null
+        p.customThemeLightText = true
+        p.customThemeBackground = 0
+        p.customThemeSecondary = 0
+        p.customThemeHighlight = 0
+        p.fontStyle = "system"
+        p.fontSizeScale = 1f
+        p.fontOpacity = 1f
+        p.fontLineSpacing = 1f
+        p.fontLetterSpacing = 0f
+        p.appIconColor = "auto"
+
+        host.toast("Reset all theme & layout changes to factory settings")
+        host.recreate()
+    }
+
     fun screenStyle(ctx: Context, key: String): ScreenStyle {
         val raw = sp(ctx).getString(K_SCREEN_PREFIX + key, null) ?: return ScreenStyle()
         return runCatching { parseScreenStyle(JSONObject(raw)) }.getOrElse { ScreenStyle() }
@@ -1900,6 +1965,10 @@ object DesignStudio {
                 ui.button("Import Pack", Ui.Btn.SECONDARY, 42) { dialog?.dismiss(); host.importStylePack() },
                 weighted = true,
             ),
+            ui.button("Reset All Theme & Layout to Factory", Ui.Btn.DANGER, 44) {
+                dialog?.dismiss()
+                confirmAndFactoryReset(host)
+            },
         )
         dialog = ui.sheet(content)
     }
@@ -1940,7 +2009,7 @@ object DesignStudio {
                     dialog?.dismiss()
                     host.reapplyStudioUi()
                 },
-                ui.button("Reset All", Ui.Btn.SECONDARY, 46) {
+                ui.button("Reset Tokens", Ui.Btn.SECONDARY, 46) {
                     resetTokens(host)
                     dialog?.dismiss()
                     host.reapplyStudioUi()
@@ -1952,6 +2021,10 @@ object DesignStudio {
                 ui.button("Import Pack", Ui.Btn.SECONDARY, 42) { dialog?.dismiss(); host.importStylePack() },
                 weighted = true,
             ),
+            ui.button("Factory Reset All Theme Changes", Ui.Btn.DANGER, 44) {
+                dialog?.dismiss()
+                confirmAndFactoryReset(host)
+            },
         )
         dialog = ui.sheet(content)
     }
