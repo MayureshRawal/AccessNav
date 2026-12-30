@@ -881,9 +881,9 @@ class MainActivity : Activity() {
             addView(studioHint, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = ui.dp(6) })
             if (editActive) {
                 addView(undoBtn, LinearLayout.LayoutParams(ui.dp(28), ui.dp(26)).apply { marginEnd = ui.dp(4) })
-                addView(redoBtn, LinearLayout.LayoutParams(ui.dp(28), ui.dp(26)).apply { marginEnd = ui.dp(6) })
+                addView(redoBtn, LinearLayout.LayoutParams(ui.dp(28), ui.dp(26)).apply { marginEnd = ui.dp(4) })
+                addView(barBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(26)).apply { marginEnd = ui.dp(6) })
             }
-            addView(barBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(26)).apply { marginEnd = ui.dp(6) })
             addView(editToggle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(26)).apply { marginEnd = ui.dp(6) })
             addView(dotsBtn, LinearLayout.LayoutParams(ui.dp(30), ui.dp(26)))
         }

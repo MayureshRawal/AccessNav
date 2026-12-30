@@ -197,11 +197,11 @@ object DesignStudio {
 
     private fun restoreState(ctx: Context, raw: String) {
         val o = JSONObject(raw)
-        o.optJSONObject("tokens")?.let { saveTokens(ctx, parseTokens(it)) }
+        o.optJSONObject("tokens")?.let { saveTokens(ctx, parseTokens(it), recordHistory = false) }
         o.optJSONObject("screens")?.let { sObj ->
             for (tab in DEFAULT_TAB_ORDER) {
-                if (sObj.has(tab)) saveScreenStyle(ctx, tab, parseScreenStyle(sObj.getJSONObject(tab)))
-                else clearScreenStyle(ctx, tab)
+                if (sObj.has(tab)) saveScreenStyle(ctx, tab, parseScreenStyle(sObj.getJSONObject(tab)), recordHistory = false)
+                else clearScreenStyle(ctx, tab, recordHistory = false)
             }
         }
         val eObj = o.optJSONObject("elements")
@@ -256,7 +256,8 @@ object DesignStudio {
         return t
     }
 
-    fun saveTokens(ctx: Context, t: Tokens) {
+    fun saveTokens(ctx: Context, t: Tokens, recordHistory: Boolean = true) {
+        if (recordHistory) pushHistory(ctx)
         cached = t
         sp(ctx).edit().putString(K_TOKENS, encodeTokens(t).toString()).apply()
     }
@@ -291,11 +292,13 @@ object DesignStudio {
         put("te", s.textEffect); put("ea", s.enterAnim)
     }
 
-    fun saveScreenStyle(ctx: Context, key: String, s: ScreenStyle) {
+    fun saveScreenStyle(ctx: Context, key: String, s: ScreenStyle, recordHistory: Boolean = true) {
+        if (recordHistory) pushHistory(ctx)
         sp(ctx).edit().putString(K_SCREEN_PREFIX + key, encodeScreenStyle(s).toString()).apply()
     }
 
-    fun clearScreenStyle(ctx: Context, key: String) {
+    fun clearScreenStyle(ctx: Context, key: String, recordHistory: Boolean = true) {
+        if (recordHistory) pushHistory(ctx)
         sp(ctx).edit().remove(K_SCREEN_PREFIX + key).apply()
     }
 
@@ -321,13 +324,15 @@ object DesignStudio {
         sp(ctx).edit().putString(K_ELEMENTS_PREFIX + tabKey, o.toString()).apply()
     }
 
-    fun saveElementStyle(ctx: Context, tabKey: String, path: String, s: ElementStyle) {
+    fun saveElementStyle(ctx: Context, tabKey: String, path: String, s: ElementStyle, recordHistory: Boolean = true) {
+        if (recordHistory) pushHistory(ctx)
         val map = elementStyles(ctx, tabKey)
         map[path] = s
         saveElementStyles(ctx, tabKey, map)
     }
 
-    fun clearElementStyle(ctx: Context, tabKey: String, path: String) {
+    fun clearElementStyle(ctx: Context, tabKey: String, path: String, recordHistory: Boolean = true) {
+        if (recordHistory) pushHistory(ctx)
         val map = elementStyles(ctx, tabKey)
         map.remove(path)
         saveElementStyles(ctx, tabKey, map)
@@ -659,6 +664,15 @@ object DesignStudio {
         val r = if (s.radius >= 0) s.radius else 12
         val bCol = if (s.borderColor != 0) s.borderColor else Palette.ACCENT
         when {
+            s.bgTransparent -> {
+                v.background = if (s.borderW > 0) {
+                    GradientDrawable().apply {
+                        setColor(Color.TRANSPARENT)
+                        cornerRadius = r * density
+                        setStroke((s.borderW * density).toInt().coerceAtLeast(1), bCol)
+                    }
+                } else null
+            }
             s.bgImagePath.isNotBlank() -> {
                 val bmp = runCatching { android.graphics.BitmapFactory.decodeFile(s.bgImagePath) }.getOrNull()
                 if (bmp != null) {
@@ -677,15 +691,6 @@ object DesignStudio {
                         LayerDrawable(arrayOf<Drawable>(tex, rim))
                     } else tex
                 }
-            }
-            s.bgTransparent -> {
-                v.background = if (s.borderW > 0) {
-                    GradientDrawable().apply {
-                        setColor(Color.TRANSPARENT)
-                        cornerRadius = r * density
-                        setStroke((s.borderW * density).toInt().coerceAtLeast(1), bCol)
-                    }
-                } else null
             }
             s.bgColor != 0 || s.borderW > 0 || s.radius >= 0 || s.shadowZ > 0 -> {
                 val alphaByte = (s.bgAlphaPct.coerceIn(0, 100) * 255 / 100)
@@ -714,12 +719,12 @@ object DesignStudio {
             }
             if (s.textColor != 0) v.setTextColor(s.textColor)
             if (s.textSizeSp > 0) v.textSize = s.textSizeSp.toFloat()
-            if (s.textBold) v.setTypeface(v.typeface, Typeface.BOLD)
-            if (s.textUppercase) v.isAllCaps = true
+            v.setTypeface(Typeface.create(v.typeface, if (s.textBold) Typeface.BOLD else Typeface.NORMAL))
+            v.isAllCaps = s.textUppercase
             when (s.textEffect) {
                 "shadow" -> v.setShadowLayer(4f * density, 2f * density, 2f * density, 0xBB000000.toInt())
                 "glow" -> v.setShadowLayer(10f * density, 0f, 0f, if (s.textColor != 0) s.textColor else Palette.ACCENT)
-                else -> {}
+                else -> v.setShadowLayer(0f, 0f, 0f, 0)
             }
         }
     }
@@ -977,7 +982,17 @@ object DesignStudio {
             }
         }
 
+        var pushedThisSession = false
+        var statusLine: TextView? = null
+        fun updateUndoStatus() {
+            statusLine?.text = "Node: $tabKey · $path  (Undo: $undoCount · Redo: $redoCount)"
+        }
         fun liveApply() {
+            if (!pushedThisSession) {
+                pushHistory(host)
+                pushedThisSession = true
+                updateUndoStatus()
+            }
             applySingleElementStyle(target, s, density)
             // Keep highlight outline visible during live edits
             target.foreground = GradientDrawable().apply {
@@ -1016,8 +1031,6 @@ object DesignStudio {
         fun alignInParent(ax: Float, ay: Float) {
             val p = target.parent as? View ?: return
             if (p.width <= 0 || p.height <= 0) return
-            val baseX = target.left - target.paddingLeft.coerceAtLeast(0)
-            val baseY = target.top - target.paddingTop.coerceAtLeast(0)
             val availW = (p.width - p.paddingLeft - p.paddingRight - target.width).coerceAtLeast(0)
             val availH = (p.height - p.paddingTop - p.paddingBottom - target.height).coerceAtLeast(0)
             val targetX = p.paddingLeft + availW * ax
@@ -1025,7 +1038,6 @@ object DesignStudio {
             s.offsetX = (targetX - target.left) / density
             s.offsetY = (targetY - target.top) / density
             liveApply()
-            if (baseX < 0 && baseY < 0) Unit // silence unused
         }
 
         val alignGrid = ui.vstack(4,
@@ -1049,6 +1061,7 @@ object DesignStudio {
             ),
         )
 
+        statusLine = ui.text("Node: $tabKey · $path  (Undo: $undoCount · Redo: $redoCount)", 10.5f, Palette.MUTED)
         val items = mutableListOf<View>(
             ui.hstack(6,
                 ui.title(viewLabel(target), 16f),
@@ -1062,56 +1075,20 @@ object DesignStudio {
                     if (!redo(host)) host.toast("Nothing to redo")
                 }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
                 ui.button("Save", Ui.Btn.PRIMARY, 32) {
-                    pushHistory(host)
-                    saveElementStyle(host, tabKey, path, s)
+                    saveElementStyle(host, tabKey, path, s, recordHistory = !pushedThisSession)
                     dialog?.dismiss()
                 }.apply { setPadding(ui.dp(10), 0, ui.dp(10), 0) },
                 ui.button("Reset", Ui.Btn.SECONDARY, 32) {
-                    pushHistory(host)
                     clearElementStyle(host, tabKey, path)
                     dialog?.dismiss()
                     host.reapplyStudioUi()
                 }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
             ),
-            ui.text("Node: $tabKey · $path  (Undo: $undoCount · Redo: $redoCount)", 10.5f, Palette.MUTED),
+            statusLine,
         )
         if (navRow.childCount > 0) items += navRow
 
-        items += ui.text("Align Inside Parent Div", 12.5f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM)
-        items += alignGrid
-        items += colorRow(ui, "Background Color", s.bgColor) { s.bgColor = it; s.bgTransparent = false; liveApply() }
-        items += ui.switchRow("Transparent Background", "Clears fill completely", s.bgTransparent) { s.bgTransparent = it; liveApply() }
-        items += sliderRow(ui, "Background Opacity", 0, 100, s.bgAlphaPct, "%") { s.bgAlphaPct = it; liveApply() }
-        items += ui.hstack(6,
-            ui.button("Bg Texture Image", Ui.Btn.SECONDARY, 36) {
-                host.pickStudioImage { imgPath ->
-                    if (imgPath != null) {
-                        s.bgImagePath = imgPath
-                        liveApply()
-                    }
-                }
-            },
-            ui.button("Clear Bg Img", Ui.Btn.SECONDARY, 36) { s.bgImagePath = ""; liveApply() },
-            weighted = true,
-        )
-        items += colorRow(ui, "Border Color", s.borderColor) { s.borderColor = it; liveApply() }
-        items += sliderRow(ui, "Corner Radius", 0, 40, s.radius.coerceAtLeast(0)) { s.radius = it; liveApply() }
-        items += sliderRow(ui, "Border Width", 0, 6, s.borderW) { s.borderW = it; liveApply() }
-        items += sliderRow(ui, "Width (0 = auto)", 0, 380, s.widthDp) { s.widthDp = it; liveApply() }
-        items += sliderRow(ui, "Height (0 = auto)", 0, 380, s.heightDp) { s.heightDp = it; liveApply() }
-        items += sliderRow(ui, "Padding H", 0, 36, s.padH.coerceAtLeast(0)) { s.padH = it; liveApply() }
-        items += sliderRow(ui, "Padding V", 0, 36, s.padV.coerceAtLeast(0)) { s.padV = it; liveApply() }
-        items += sliderRow(ui, "Position X", -160, 160, s.offsetX.toInt()) { s.offsetX = it.toFloat(); liveApply() }
-        items += sliderRow(ui, "Position Y", -160, 160, s.offsetY.toInt()) { s.offsetY = it.toFloat(); liveApply() }
-        items += sliderRow(ui, "Z-Index / Elevation", 0, 24, s.zIndex.coerceAtLeast(0)) { s.zIndex = it; liveApply() }
-        items += sliderRow(ui, "Scale", 50, 150, s.scalePct, "%") { s.scalePct = it; liveApply() }
-        items += sliderRow(ui, "Rotation", -30, 30, s.rotation, "°") { s.rotation = it; liveApply() }
-        items += sliderRow(ui, "Opacity", 15, 100, s.alphaPct, "%") { s.alphaPct = it; liveApply() }
-        items += sliderRow(ui, "Shadow X", -12, 12, s.shadowX) { s.shadowX = it; liveApply() }
-        items += sliderRow(ui, "Shadow Y", -12, 14, s.shadowY) { s.shadowY = it; liveApply() }
-        items += sliderRow(ui, "Shadow Depth (Z)", 0, 20, s.shadowZ) { s.shadowZ = it; liveApply() }
-        items += ui.switchRow("Gradient Fill", "Blend background with accent color", s.gradient) { s.gradient = it; liveApply() }
-
+        // Image / Free Icon picker pinned right at the TOP for ImageViews!
         if (target is ImageView) {
             items += ui.hstack(6,
                 ui.button("Replace Image", Ui.Btn.SECONDARY, 38) {
@@ -1142,6 +1119,67 @@ object DesignStudio {
             }
         }
 
+        items += ui.text("Align Inside Parent Div", 12.5f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM)
+        items += alignGrid
+
+        fun findSwitchIn(v: View): android.widget.Switch? {
+            if (v is android.widget.Switch) return v
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) {
+                    findSwitchIn(v.getChildAt(i))?.let { return it }
+                }
+            }
+            return null
+        }
+
+        val transparentRow = ui.switchRow("Transparent Background", "Clears fill completely", s.bgTransparent) {
+            s.bgTransparent = it
+            if (it) s.bgImagePath = ""
+            liveApply()
+        }
+        val transparentSwitch = findSwitchIn(transparentRow)
+
+        items += colorRow(ui, "Background Color", s.bgColor) {
+            s.bgColor = it
+            s.bgTransparent = false
+            s.bgImagePath = ""
+            transparentSwitch?.isChecked = false
+            liveApply()
+        }
+        items += transparentRow
+        items += sliderRow(ui, "Background Opacity", 0, 100, s.bgAlphaPct, "%") { s.bgAlphaPct = it; liveApply() }
+        items += ui.hstack(6,
+            ui.button("Bg Texture Image", Ui.Btn.SECONDARY, 36) {
+                host.pickStudioImage { imgPath ->
+                    if (imgPath != null) {
+                        s.bgTransparent = false
+                        transparentSwitch?.isChecked = false
+                        s.bgImagePath = imgPath
+                        liveApply()
+                    }
+                }
+            },
+            ui.button("Clear Bg Img", Ui.Btn.SECONDARY, 36) { s.bgImagePath = ""; liveApply() },
+            weighted = true,
+        )
+        items += colorRow(ui, "Border Color", s.borderColor) { s.borderColor = it; liveApply() }
+        items += sliderRow(ui, "Corner Radius", 0, 40, s.radius.coerceAtLeast(0)) { s.radius = it; liveApply() }
+        items += sliderRow(ui, "Border Width", 0, 6, s.borderW) { s.borderW = it; liveApply() }
+        items += sliderRow(ui, "Width (0 = auto)", 0, 380, s.widthDp) { s.widthDp = it; liveApply() }
+        items += sliderRow(ui, "Height (0 = auto)", 0, 380, s.heightDp) { s.heightDp = it; liveApply() }
+        items += sliderRow(ui, "Padding H", 0, 36, s.padH.coerceAtLeast(0)) { s.padH = it; liveApply() }
+        items += sliderRow(ui, "Padding V", 0, 36, s.padV.coerceAtLeast(0)) { s.padV = it; liveApply() }
+        items += sliderRow(ui, "Position X", -160, 160, s.offsetX.toInt()) { s.offsetX = it.toFloat(); liveApply() }
+        items += sliderRow(ui, "Position Y", -160, 160, s.offsetY.toInt()) { s.offsetY = it.toFloat(); liveApply() }
+        items += sliderRow(ui, "Z-Index / Elevation", 0, 24, s.zIndex.coerceAtLeast(0)) { s.zIndex = it; liveApply() }
+        items += sliderRow(ui, "Scale", 50, 150, s.scalePct, "%") { s.scalePct = it; liveApply() }
+        items += sliderRow(ui, "Rotation", -30, 30, s.rotation, "°") { s.rotation = it; liveApply() }
+        items += sliderRow(ui, "Opacity", 15, 100, s.alphaPct, "%") { s.alphaPct = it; liveApply() }
+        items += sliderRow(ui, "Shadow X", -12, 12, s.shadowX) { s.shadowX = it; liveApply() }
+        items += sliderRow(ui, "Shadow Y", -12, 14, s.shadowY) { s.shadowY = it; liveApply() }
+        items += sliderRow(ui, "Shadow Depth (Z)", 0, 20, s.shadowZ) { s.shadowZ = it; liveApply() }
+        items += ui.switchRow("Gradient Fill", "Blend background with accent color", s.gradient) { s.gradient = it; liveApply() }
+
         if (target is TextView) {
             val effects = listOf("none", "shadow", "glow")
             items += colorRow(ui, "Text Color", s.textColor) { s.textColor = it; liveApply() }
@@ -1166,12 +1204,66 @@ object DesignStudio {
 
         items += ui.switchRow("Hide Element", "Hides when Edit Mode is turned off", s.hidden) { s.hidden = it; liveApply() }
 
-        // Build custom HALF-SCREEN sheet with NO dim so the edited element stays bright & visible!
+        // Build YT-Music-style collapsible HALF-SCREEN sheet (tap or slide handle bar down to minimize!)
         val d = android.app.Dialog(host)
         d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        val miniH = ui.dp(54)
+        var collapsed = false
         val body = ui.vstack(9, *items.toTypedArray()).apply {
-            setPadding(ui.dp(16), ui.dp(10), ui.dp(16), ui.dp(18))
+            setPadding(ui.dp(16), ui.dp(6), ui.dp(16), ui.dp(18))
         }
+        val contentScroll = ScrollView(host).apply {
+            isVerticalScrollBarEnabled = false
+            addView(body)
+        }
+        val handleChevron = ui.text("⌄", 16f, Palette.MUTED, Ui.Weight.BOLD)
+        val handleTitle = ui.text(viewLabel(target), 12f, Palette.TEXT_SOFT, Ui.Weight.BOLD).apply { visibility = View.GONE }
+        val handleBar = LinearLayout(host).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(ui.dp(14), ui.dp(6), ui.dp(14), ui.dp(4))
+            addView(
+                View(host).apply { background = ui.rounded(Palette.BORDER, 3) },
+                LinearLayout.LayoutParams(ui.dp(40), ui.dp(4)).apply { bottomMargin = ui.dp(3) },
+            )
+            addView(
+                LinearLayout(host).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(handleTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    addView(handleChevron)
+                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+            )
+        }
+
+        fun setCollapsed(collapse: Boolean) {
+            collapsed = collapse
+            contentScroll.visibility = if (collapse) View.GONE else View.VISIBLE
+            handleTitle.visibility = if (collapse) View.VISIBLE else View.GONE
+            handleTitle.text = if (collapse) "Editing ${viewLabel(target)} · Tap to expand" else ""
+            handleChevron.text = if (collapse) "⌃" else "⌄"
+            d.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, if (collapse) miniH else sheetH)
+        }
+
+        var handleDownY = 0f
+        @Suppress("ClickableViewAccessibility")
+        handleBar.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { handleDownY = ev.rawY; true }
+                MotionEvent.ACTION_UP -> {
+                    val dy = ev.rawY - handleDownY
+                    when {
+                        dy > ui.dp(24) -> setCollapsed(true)
+                        dy < -ui.dp(24) -> setCollapsed(false)
+                        else -> setCollapsed(!collapsed)
+                    }
+                    true
+                }
+                else -> true
+            }
+        }
+
         val sheetRoot = LinearLayout(host).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
@@ -1180,18 +1272,8 @@ object DesignStudio {
                 cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
                 setStroke(ui.dp(1), Palette.BORDER)
             }
-            addView(
-                View(host).apply { background = ui.rounded(Palette.BORDER, 3) },
-                LinearLayout.LayoutParams(ui.dp(40), ui.dp(4)).apply {
-                    gravity = Gravity.CENTER_HORIZONTAL
-                    topMargin = ui.dp(8)
-                    bottomMargin = ui.dp(4)
-                },
-            )
-            addView(ScrollView(host).apply {
-                isVerticalScrollBarEnabled = false
-                addView(body)
-            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            addView(handleBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(contentScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         }
         d.setContentView(sheetRoot)
         d.setOnDismissListener {
