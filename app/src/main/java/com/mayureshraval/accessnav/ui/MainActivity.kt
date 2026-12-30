@@ -836,6 +836,8 @@ class MainActivity : Activity() {
             isClickable = true
             isFocusable = true
             setOnClickListener {
+                DesignStudio.flushActiveInspector()
+                if (tabBarEditActive) mountTabBarSheet(null, 0)
                 DesignStudio.editMode = !DesignStudio.editMode
                 reapplyStudioUi()
             }
@@ -876,6 +878,21 @@ class MainActivity : Activity() {
             isClickable = true
             setOnClickListener { if (!DesignStudio.redo(this@MainActivity)) toast("Nothing to redo") }
         }
+        val layersBtn = TextView(this).apply {
+            text = "Layers"
+            textSize = 11f
+            typeface = ui.selectedTypeface(Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(Palette.ON_ACCENT)
+            background = ui.rounded(Accents.withAlpha(Palette.ON_ACCENT, 0x22), 12, Palette.BORDER)
+            setPadding(ui.dp(8), ui.dp(4), ui.dp(8), ui.dp(4))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                val key = if (tabBarEditActive) "_TABBAR_" else (currentTab ?: Tab.RIDE).name
+                DesignStudio.showLayersSheet(this@MainActivity, key)
+            }
+        }
         val studioBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -885,6 +902,7 @@ class MainActivity : Activity() {
             if (editActive) {
                 addView(undoBtn, LinearLayout.LayoutParams(ui.dp(28), ui.dp(26)).apply { marginEnd = ui.dp(4) })
                 addView(redoBtn, LinearLayout.LayoutParams(ui.dp(28), ui.dp(26)).apply { marginEnd = ui.dp(4) })
+                addView(layersBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(26)).apply { marginEnd = ui.dp(4) })
                 addView(barBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(26)).apply { marginEnd = ui.dp(6) })
             }
             addView(editToggle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(26)).apply { marginEnd = ui.dp(6) })

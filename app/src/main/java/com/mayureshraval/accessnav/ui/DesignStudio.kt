@@ -167,11 +167,22 @@ object DesignStudio {
         var textUppercase: Boolean = false,
         var textEffect: String = "none", // none, shadow, glow
         var hidden: Boolean = false,
+        var locked: Boolean = false,
+        var groupName: String = "",
     )
 
     private const val MAX_HISTORY = 100
     private val undoStack = ArrayDeque<String>()
     private val redoStack = ArrayDeque<String>()
+    private var activeInspectorFlush: (() -> Unit)? = null
+    private var styleClipboard: ElementStyle? = null
+    private val liveViewsByTab = mutableMapOf<String, MutableMap<String, java.lang.ref.WeakReference<View>>>()
+
+    fun flushActiveInspector() {
+        val fn = activeInspectorFlush
+        activeInspectorFlush = null
+        fn?.invoke()
+    }
 
     private var cached: Tokens? = null
     private fun sp(ctx: Context) = ctx.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
@@ -357,6 +368,7 @@ object DesignStudio {
         put("shs", s.shadowSpread); put("shc", s.shadowColor); put("gr", s.gradient)
         put("ts", s.textSizeSp); put("tb", s.textBold); put("tu", s.textUppercase)
         put("te", s.textEffect); put("h", s.hidden)
+        put("lk", s.locked); put("gn", s.groupName)
     }
 
     private fun parseElementStyle(o: JSONObject) = ElementStyle(
@@ -392,6 +404,8 @@ object DesignStudio {
         textUppercase = o.optBoolean("tu", false),
         textEffect = o.optString("te", "none"),
         hidden = o.optBoolean("h", false),
+        locked = o.optBoolean("lk", false),
+        groupName = o.optString("gn", ""),
     )
 
     // ---- Tokens JSON serialization -----------------------------------------
@@ -885,6 +899,7 @@ object DesignStudio {
         val density = host.resources.displayMetrics.density
         val savedMap = elementStyles(host, tabKey)
         val slop = ViewConfiguration.get(host).scaledTouchSlop.toFloat()
+        liveViewsByTab[tabKey] = mutableMapOf()
         val startNode = if (root is ScrollView && root.childCount > 0) root.getChildAt(0) else root
         walkAndBind(host, startNode, tabKey, "0", savedMap, density, slop, depth = 0)
     }
@@ -900,6 +915,7 @@ object DesignStudio {
         slop: Float,
         depth: Int,
     ) {
+        liveViewsByTab.getOrPut(tabKey) { mutableMapOf() }[path] = java.lang.ref.WeakReference(v)
         savedMap[path]?.let { applySingleElementStyle(v, it, density) }
 
         if (editMode && depth >= 1) {
@@ -913,6 +929,7 @@ object DesignStudio {
             var lastSwapY = 0f
             var origElevation = v.elevation
             var origForeground: Drawable? = v.foreground
+            var groupPeers: List<Triple<String, View, Pair<Float, Float>>> = emptyList()
 
             // Draw a subtle dashed/outlined selection guide in Edit Mode so divs are obvious
             if (v is ViewGroup && v.background == null && depth <= 2) {
@@ -923,7 +940,25 @@ object DesignStudio {
             }
 
             val pickupRunnable = Runnable {
+                val curStyle = elementStyles(host, tabKey)[path]
+                if (curStyle?.locked == true) {
+                    v.performHapticFeedback(android.view.HapticFeedbackConstants.REJECT)
+                    host.toast("🔒 Locked — tap to unlock")
+                    return@Runnable
+                }
                 pickedUp = true
+                val gName = curStyle?.groupName.orEmpty()
+                if (gName.isNotBlank()) {
+                    val allStyles = elementStyles(host, tabKey)
+                    val viewReg = liveViewsByTab[tabKey].orEmpty()
+                    groupPeers = allStyles.entries.mapNotNull { (p, st) ->
+                        if (p == path || st.groupName != gName || st.locked) return@mapNotNull null
+                        val pv = viewReg[p]?.get() ?: return@mapNotNull null
+                        Triple(p, pv, pv.translationX to pv.translationY)
+                    }
+                } else {
+                    groupPeers = emptyList()
+                }
                 origElevation = v.elevation
                 origForeground = v.foreground
                 v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
@@ -1014,9 +1049,13 @@ object DesignStudio {
                                 }
                             }
                         } else {
-                            // Free-position drag for inner elements
+                            // Free-position drag for inner elements (moves unlocked group peers together!)
                             view.translationX = startTx + dx
                             view.translationY = startTy + dy
+                            for ((_, pv, orig) in groupPeers) {
+                                pv.translationX = orig.first + dx
+                                pv.translationY = orig.second + dy
+                            }
                         }
                         true
                     }
@@ -1052,12 +1091,25 @@ object DesignStudio {
                             } else {
                                 view.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(160).start()
                                 view.elevation = origElevation
+                                pushHistory(host)
                                 val st = elementStyles(host, tabKey)[path]?.copy() ?: ElementStyle()
                                 st.offsetX = view.translationX / density
                                 st.offsetY = view.translationY / density
-                                saveElementStyle(host, tabKey, path, st)
-                                host.toast("Moved ${viewLabel(view)} (${st.offsetX.toInt()}, ${st.offsetY.toInt()} dp)")
+                                saveElementStyle(host, tabKey, path, st, recordHistory = false)
+                                for ((p, pv, _) in groupPeers) {
+                                    val pst = elementStyles(host, tabKey)[p]?.copy() ?: ElementStyle()
+                                    pst.offsetX = pv.translationX / density
+                                    pst.offsetY = pv.translationY / density
+                                    saveElementStyle(host, tabKey, p, pst, recordHistory = false)
+                                }
+                                val msg = if (groupPeers.isNotEmpty()) {
+                                    "Moved group ${st.groupName} (${groupPeers.size + 1} items)"
+                                } else {
+                                    "Moved ${viewLabel(view)} (${st.offsetX.toInt()}, ${st.offsetY.toInt()} dp)"
+                                }
+                                host.toast(msg)
                             }
+                            groupPeers = emptyList()
                             return@setOnTouchListener true
                         }
                         if (!movedBeforePickup && ev.actionMasked == MotionEvent.ACTION_UP) {
@@ -1130,16 +1182,21 @@ object DesignStudio {
         }
 
         var pushedThisSession = false
+        var dirty = false
         var statusLine: TextView? = null
         fun updateUndoStatus() {
-            statusLine?.text = "Node: $tabKey · $path  (Undo: $undoCount · Redo: $redoCount)"
+            val lk = if (s.locked) " · 🔒" else ""
+            val gp = if (s.groupName.isNotBlank()) " · Group ${s.groupName}" else ""
+            statusLine?.text = "Node: $tabKey · $path$lk$gp  (Undo: $undoCount · Redo: $redoCount)"
         }
         fun liveApply() {
             if (!pushedThisSession) {
                 pushHistory(host)
                 pushedThisSession = true
-                updateUndoStatus()
             }
+            dirty = true
+            saveElementStyle(host, tabKey, path, s, recordHistory = false)
+            updateUndoStatus()
             applySingleElementStyle(target, s, density)
             // Keep highlight outline visible during live edits
             target.foreground = GradientDrawable().apply {
@@ -1150,7 +1207,7 @@ object DesignStudio {
                     else -> detectCornerRadiusDp(target, density)
                 }
                 cornerRadius = hlR * density
-                setStroke((2f * density).toInt().coerceAtLeast(2), Palette.ACCENT)
+                setStroke((2f * density).toInt().coerceAtLeast(2), if (s.locked) 0xFFF5C451.toInt() else Palette.ACCENT)
             }
         }
 
@@ -1179,6 +1236,68 @@ object DesignStudio {
             childScroll.addView(childRow)
             navRow.addView(childScroll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }
+
+        val styleActionRow = ui.hstack(5,
+            ui.button("Match Parent", Ui.Btn.SECONDARY, 32) {
+                val pView = parentView
+                if (pView == null) {
+                    host.toast("No parent container")
+                    return@button
+                }
+                val pStyle = elementStyles(host, tabKey)[parentPath]
+                if (pStyle != null) {
+                    s.borderColor = pStyle.borderColor
+                    s.borderW = pStyle.borderW
+                    s.borderRadius = pStyle.borderRadius
+                    s.radius = if (pStyle.radius >= 0) pStyle.radius else detectCornerRadiusDp(pView, density)
+                    s.bgColor = pStyle.bgColor
+                    s.bgTransparent = pStyle.bgTransparent
+                    s.bgAlphaPct = pStyle.bgAlphaPct
+                    s.shadowColor = pStyle.shadowColor
+                    s.shadowSpread = pStyle.shadowSpread
+                    s.shadowX = pStyle.shadowX
+                    s.shadowY = pStyle.shadowY
+                    s.shadowZ = pStyle.shadowZ
+                    s.gradient = pStyle.gradient
+                } else {
+                    val pr = detectCornerRadiusDp(pView, density)
+                    s.radius = pr
+                    s.borderRadius = pr
+                }
+                liveApply()
+                host.toast("Matched parent border & style")
+            },
+            ui.button("Copy", Ui.Btn.SECONDARY, 32) {
+                styleClipboard = s.copy()
+                host.toast("Style copied")
+            },
+            ui.button("Paste", Ui.Btn.SECONDARY, 32) {
+                val cp = styleClipboard ?: run {
+                    host.toast("Copy a style first")
+                    return@button
+                }
+                s.borderColor = cp.borderColor
+                s.borderW = cp.borderW
+                s.borderRadius = cp.borderRadius
+                s.radius = cp.radius
+                s.bgColor = cp.bgColor
+                s.bgTransparent = cp.bgTransparent
+                s.bgAlphaPct = cp.bgAlphaPct
+                s.shadowColor = cp.shadowColor
+                s.shadowSpread = cp.shadowSpread
+                s.shadowX = cp.shadowX
+                s.shadowY = cp.shadowY
+                s.shadowZ = cp.shadowZ
+                s.gradient = cp.gradient
+                liveApply()
+                host.toast("Style pasted")
+            },
+            ui.button("Layers", Ui.Btn.SECONDARY, 32) {
+                dialog?.dismiss()
+                showLayersSheet(host, tabKey)
+            },
+            weighted = true,
+        )
 
         fun alignInParent(ax: Float, ay: Float) {
             val p = target.parent as? View ?: return
@@ -1214,9 +1333,10 @@ object DesignStudio {
         )
 
         statusLine = ui.text("Node: $tabKey · $path  (Undo: $undoCount · Redo: $redoCount)", 10.5f, Palette.MUTED)
+        updateUndoStatus()
         val items = mutableListOf<View>(
             ui.hstack(6,
-                ui.title(viewLabel(target), 16f),
+                ui.title((if (s.locked) "🔒 " else "") + viewLabel(target), 15.5f),
                 ui.spring(),
                 ui.button("↶", Ui.Btn.SECONDARY, 32) {
                     dialog?.dismiss()
@@ -1228,10 +1348,13 @@ object DesignStudio {
                 }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
                 ui.button("Save", Ui.Btn.PRIMARY, 32) {
                     saveElementStyle(host, tabKey, path, s, recordHistory = !pushedThisSession)
+                    dirty = false
                     dialog?.dismiss()
+                    host.toast("Saved")
                 }.apply { setPadding(ui.dp(10), 0, ui.dp(10), 0) },
                 ui.button("Reset", Ui.Btn.SECONDARY, 32) {
                     clearElementStyle(host, tabKey, path)
+                    dirty = false
                     dialog?.dismiss()
                     host.reapplyStudioUi()
                 }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
@@ -1239,6 +1362,19 @@ object DesignStudio {
             statusLine,
         )
         if (navRow.childCount > 0) items += navRow
+        items += styleActionRow
+        items += ui.switchRow("Lock Element", "Prevents accidental dragging in Edit Mode", s.locked) {
+            s.locked = it
+            liveApply()
+        }
+        items += ui.text("Layer Group (drag any member to move all)", 12f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM)
+        items += ui.hstack(4,
+            ui.button("A", Ui.Btn.SECONDARY, 30) { s.groupName = "A"; liveApply(); host.toast("Added to Group A") },
+            ui.button("B", Ui.Btn.SECONDARY, 30) { s.groupName = "B"; liveApply(); host.toast("Added to Group B") },
+            ui.button("C", Ui.Btn.SECONDARY, 30) { s.groupName = "C"; liveApply(); host.toast("Added to Group C") },
+            ui.button("Ungroup", Ui.Btn.SECONDARY, 30) { s.groupName = ""; liveApply(); host.toast("Removed from group") },
+            weighted = true,
+        )
 
         // Image / Free Icon picker pinned right at the TOP for ImageViews!
         if (target is ImageView) {
@@ -1500,6 +1636,11 @@ object DesignStudio {
         }
         d.setContentView(sheetRoot)
         d.setOnDismissListener {
+            activeInspectorFlush = null
+            if (dirty) {
+                saveElementStyle(host, tabKey, path, s, recordHistory = !pushedThisSession)
+                dirty = false
+            }
             target.foreground = origFg
             if (scrollChild != null) {
                 scrollChild.setPadding(scrollChild.paddingLeft, scrollChild.paddingTop, scrollChild.paddingRight, origPadBottom)
@@ -1511,8 +1652,89 @@ object DesignStudio {
             setGravity(Gravity.BOTTOM)
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, sheetH)
         }
+        activeInspectorFlush = {
+            if (dirty) {
+                saveElementStyle(host, tabKey, path, s, recordHistory = !pushedThisSession)
+                dirty = false
+            }
+            d.dismiss()
+        }
         d.show()
         dialog = d
+    }
+
+    /** Layers & Groups manager: select any element, lock/unlock or hide/show individuals or whole groups. */
+    fun showLayersSheet(host: MainActivity, tabKey: String) {
+        val ui = host.ui
+        var dialog: android.app.Dialog? = null
+        val listHost = ui.vstack(6)
+        fun render() {
+            listHost.removeAllViews()
+            val map = elementStyles(host, tabKey)
+            val reg = liveViewsByTab[tabKey].orEmpty()
+            if (map.isEmpty()) {
+                listHost.addView(ui.text("No styled/grouped layers yet. Tap any element in Edit Mode to customize, lock, or add it to a group.", 12.5f, Palette.MUTED))
+                return
+            }
+            val groups = map.entries.groupBy { it.value.groupName.ifBlank { "Ungrouped" } }
+                .entries.sortedBy { if (it.key == "Ungrouped") "zzz" else it.key }
+            for ((gName, entries) in groups) {
+                val allLocked = entries.all { it.value.locked }
+                val allHidden = entries.all { it.value.hidden }
+                listHost.addView(ui.hstack(6,
+                    ui.text(if (gName == "Ungrouped") "Ungrouped Layers" else "Group $gName (${entries.size})", 13f, Palette.ACCENT_SOFT, Ui.Weight.BOLD),
+                    ui.spring(),
+                    if (gName != "Ungrouped") ui.button(if (allLocked) "Unlock All" else "Lock All", Ui.Btn.SECONDARY, 28) {
+                        pushHistory(host)
+                        entries.forEach { (p, st) -> saveElementStyle(host, tabKey, p, st.copy(locked = !allLocked), recordHistory = false) }
+                        render()
+                    }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) } else View(host),
+                    if (gName != "Ungrouped") ui.button(if (allHidden) "Show All" else "Hide All", Ui.Btn.SECONDARY, 28) {
+                        pushHistory(host)
+                        entries.forEach { (p, st) -> saveElementStyle(host, tabKey, p, st.copy(hidden = !allHidden), recordHistory = false) }
+                        host.reapplyStudioUi()
+                        render()
+                    }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) } else View(host),
+                ))
+                for ((p, st) in entries) {
+                    val liveV = reg[p]?.get()
+                    val name = liveV?.let { viewLabel(it) } ?: "Node $p"
+                    listHost.addView(LinearLayout(ui.ctx).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        background = ui.rounded(Palette.INSET, 12, if (st.locked) 0xFFF5C451.toInt() else Palette.BORDER)
+                        setPadding(ui.dp(10), ui.dp(6), ui.dp(6), ui.dp(6))
+                        addView(ui.text((if (st.locked) "🔒 " else "") + name, 12f, if (st.hidden) Palette.MUTED else Palette.TEXT, Ui.Weight.MEDIUM),
+                            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                        if (liveV != null) {
+                            addView(ui.button("Edit", Ui.Btn.PRIMARY, 28) {
+                                dialog?.dismiss()
+                                showElementInspectorSheet(host, tabKey, p, liveV)
+                            }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
+                                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(28)).apply { marginEnd = ui.dp(4) })
+                        }
+                        addView(ui.button(if (st.locked) "Unlock" else "Lock", Ui.Btn.SECONDARY, 28) {
+                            saveElementStyle(host, tabKey, p, st.copy(locked = !st.locked))
+                            render()
+                        }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
+                            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(28)).apply { marginEnd = ui.dp(4) })
+                        addView(ui.button(if (st.hidden) "Show" else "Hide", Ui.Btn.SECONDARY, 28) {
+                            saveElementStyle(host, tabKey, p, st.copy(hidden = !st.hidden))
+                            host.reapplyStudioUi()
+                            render()
+                        }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
+                            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(28)))
+                    })
+                }
+            }
+        }
+        render()
+        dialog = ui.sheet(ui.vstack(10,
+            ui.title("Layers · $tabKey", 19f),
+            ui.text("Select any layer to edit, lock/unlock to prevent dragging, or group elements to move them together.", 12f, Palette.MUTED),
+            listHost,
+            ui.button("Close", Ui.Btn.PRIMARY, 42) { dialog?.dismiss() },
+        ))
     }
 
     // ---- Studio Sheets -----------------------------------------------------
