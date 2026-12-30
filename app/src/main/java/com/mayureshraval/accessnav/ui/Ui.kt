@@ -404,12 +404,6 @@ class Ui(val ctx: Context) {
         return RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE), base, feedback)
     }
 
-    internal fun designPreview(style: VisualTheme?, color: Int, radiusDp: Int, role: PanelRole,
-                               border: Int? = Palette.BORDER): Drawable =
-        if (style != null) ThemeDecor.drawable(density, color, radiusDp.toFloat(), border, role, preview = style)
-            ?: rounded(color, radiusDp, border)
-        else rounded(color, radiusDp, border)
-
     internal fun screenBackground(): Drawable =
         ThemeDecor.drawable(density, Palette.BG, 0f, null, PanelRole.SCREEN) ?: SpaceStarfieldBackground()
 
@@ -579,7 +573,18 @@ class Ui(val ctx: Context) {
         })
     }
 
-    fun title(s: String) = text(s, 26f, Palette.TEXT, Weight.BOLD).apply { letterSpacing = -0.01f }
+    fun title(s: String, sizeSp: Float = 26f) = text(s, sizeSp, Palette.TEXT, Weight.BOLD).apply {
+        val style = ThemeDecor.design
+        if (style == VisualTheme.HALFTONE && fontPrefs.fontStyle == "theme") {
+            applyTypography(this, sizeSp, Typeface.BOLD_ITALIC)
+        }
+        letterSpacing = when (style) {
+            VisualTheme.Y2K_FUTURISM -> .035f
+            VisualTheme.HALFTONE -> .016f
+            VisualTheme.NEO_SWISS -> -.035f
+            else -> -.01f
+        }
+    }
 
     /** Small grey label above or below a figure, e.g. "Range Left" or "km/h". */
     fun caption(s: String, sizeSp: Float = 12f, color: Int = Palette.MUTED) = text(s, sizeSp, color, Weight.MEDIUM)
@@ -644,7 +649,8 @@ class Ui(val ctx: Context) {
     /** A card of rows separated by hairlines. */
     fun listCard(vararg rows: View): LinearLayout = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
-        background = cardSurface(Palette.SURFACE, 20, Palette.BORDER)
+        background = if (ThemeDecor.design != null) themedSurface(Palette.SURFACE, 18, PanelRole.GROUP)
+            else cardSurface(Palette.SURFACE, 20, Palette.BORDER)
         if (Palette.surfaceStyle == Palette.SurfaceStyle.NEUMORPHISM ||
             Palette.surfaceStyle == Palette.SurfaceStyle.SKEUOMORPHISM ||
             Palette.surfaceStyle == Palette.SurfaceStyle.POLYMORPHISM
@@ -783,7 +789,8 @@ class Ui(val ctx: Context) {
     fun iconTile(resId: Int, boxDp: Int, iconDp: Int, tint: Int, bg: Int, radiusDp: Int): LinearLayout =
         LinearLayout(ctx).apply {
             gravity = Gravity.CENTER
-            background = themedSurface(bg, radiusDp, PanelRole.ICON, null)
+            val border = if (ThemeDecor.design != null) Accents.withAlpha(tint, 56) else null
+            background = themedSurface(bg, radiusDp, PanelRole.ICON, border)
             addView(icon(resId, iconDp, tint), LinearLayout.LayoutParams(dp(iconDp), dp(iconDp)))
             layoutParams = LinearLayout.LayoutParams(dp(boxDp), dp(boxDp))
             minimumWidth = dp(boxDp)

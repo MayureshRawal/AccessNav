@@ -61,7 +61,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         val riderCard = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = ui.pressable(Palette.SURFACE, 20)
+            background = ui.themedPressable(Palette.SURFACE, 18, PanelRole.PROFILE)
             setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12))
             isClickable = true
             isFocusable = true
@@ -83,7 +83,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
 
         searchBox = ui.input("", "Search Settings") { search(it) }.apply {
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            textSize = 15f
+            ui.applyTypography(this, 15f)
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
             setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12))
@@ -1216,24 +1216,12 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         ))
     }
 
-    private fun themeSample(design: VisualTheme): View = ui.vstack(4).apply {
-        background = ui.designPreview(design, Palette.SHEET, 11, PanelRole.CARD)
-        setPadding(ui.dp(8), ui.dp(6), ui.dp(8), ui.dp(5))
-        addView(ui.text("Ride", 12f, Palette.TEXT, Ui.Weight.BOLD).apply {
-            typeface = VisualTheme.typeface(host, design, android.graphics.Typeface.BOLD)
-        })
-        addView(ui.hstack(4,
-            ui.text("42", 16f, Palette.TEXT, Ui.Weight.BOLD).apply {
-                gravity = Gravity.CENTER
-                background = ui.designPreview(design, Palette.SURFACE, 8, PanelRole.INSTRUMENT)
-                typeface = VisualTheme.typeface(host, design, android.graphics.Typeface.BOLD)
-            },
-            ui.icon(R.drawable.ic_turn_right, 18, Palette.ACCENT_SOFT),
-        ).apply { gravity = Gravity.CENTER_VERTICAL })
-        addView(View(ui.ctx).apply {
-            background = ui.designPreview(design, Palette.ACCENT_BG, 4, PanelRole.NAVIGATION, Palette.BORDER)
-        }, LinearLayout.LayoutParams(-1, ui.dp(8)))
-        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+    private fun themeSample(design: VisualTheme): View = android.widget.ImageView(ui.ctx).apply {
+        scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+        setImageResource(design.thumbnail)
+        background = ui.rounded(Palette.SHEET, 9)
+        clipToOutline = true
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
     private fun appearancePreview(): View {
@@ -1282,9 +1270,10 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                     setPadding(ui.dp(10), ui.dp(10), ui.dp(10), ui.dp(10))
-                    background = ui.pressable(
-                        if (chosen) Palette.ACCENT_BG else Palette.INSET,
-                        12,
+                    background = ui.themedPressable(
+                        if (chosen) Palette.SURFACE else Palette.INSET,
+                        10,
+                        PanelRole.CHOOSER,
                         if (chosen) Palette.ACCENT_MID else Palette.BORDER,
                     )
                     isClickable = true
@@ -1325,9 +1314,10 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                     isSelected = selected
                     contentDescription = "${design.title}, ${design.fontName}" +
                         if (selected) ", selected" else ""
-                    background = ui.pressable(Palette.INSET, 13, if (selected) Palette.ACCENT else Palette.BORDER)
-                    setPadding(ui.dp(5), ui.dp(5), ui.dp(5), ui.dp(9))
-                    addView(themeSample(design), LinearLayout.LayoutParams(-1, ui.dp(86)))
+                    background = ui.themedPressable(Palette.SHEET, 13, PanelRole.CHOOSER,
+                        if (selected) Palette.ACCENT else Palette.BORDER)
+                    setPadding(ui.dp(5), ui.dp(5), ui.dp(5), ui.dp(10))
+                    addView(themeSample(design), LinearLayout.LayoutParams(-1, ui.dp(94)))
                     addView(ui.text(design.title + if (selected) " ✓" else "", 13f, Palette.TEXT).apply {
                         typeface = VisualTheme.typeface(host, design, android.graphics.Typeface.BOLD)
                         setPadding(ui.dp(5), 0, ui.dp(5), 0)
@@ -1411,7 +1401,14 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                     graphicThemes,
                     ui.button(if (prefs.visualTheme == 0) "Classic ✓" else "Classic", Ui.Btn.SECONDARY, 42) {
                         host.setVisualTheme(0)
+                    }.apply {
+                        background = ui.themedPressable(Palette.INSET, 11, PanelRole.CHOOSER,
+                            if (prefs.visualTheme == 0) Palette.ACCENT else Palette.BORDER)
                     },
+                    if (VisualTheme.find(prefs.visualTheme) != null) ui.button("Preview launch wallpaper", Ui.Btn.SECONDARY, 44) {
+                        LaunchExperience.show(host, prefs)
+                    }.apply { background = ui.themedPressable(Palette.INSET, 11, PanelRole.CHOOSER) }
+                    else View(ui.ctx).apply { visibility = View.GONE },
                     ui.text("Colour Mode", 15f, Palette.TEXT, Ui.Weight.BOLD),
                     themeGrid,
                     ui.text("Decoration Intensity", 15f, Palette.TEXT, Ui.Weight.BOLD),
@@ -1421,9 +1418,6 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                     ui.switchRow("Decorative Backgrounds", "Artwork in panels and behind screens",
                         prefs.themeDecorations, host::setThemeDecorations),
                     appearancePreview(),
-                    if (VisualTheme.find(prefs.visualTheme) != null) ui.button("Preview launch wallpaper", Ui.Btn.SECONDARY, 44) {
-                        LaunchExperience.show(host, prefs)
-                    } else View(ui.ctx).apply { visibility = View.GONE },
                     ui.vstack(
                         2,
                         ui.text("Accent", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
@@ -1810,7 +1804,7 @@ class SettingsPage(
                 setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8))
             }
             addView(back)
-            addView(ui.text(title, 22f, Palette.TEXT, Ui.Weight.BOLD))
+            addView(ui.title(title, 22f))
         }
         view = host.page(header, *content.toTypedArray())
     }

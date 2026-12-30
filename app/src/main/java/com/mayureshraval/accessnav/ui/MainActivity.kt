@@ -765,7 +765,7 @@ class MainActivity : Activity() {
                     null,
                 )
                 addView(ui.icon(tab.icon, 21, Palette.MUTED), LinearLayout.LayoutParams(ui.dp(21), ui.dp(21)))
-                addView(ui.text(tab.label.uppercase(), 8.5f, Palette.MUTED, Ui.Weight.MEDIUM).apply {
+                addView(ui.text(tab.label.uppercase(), 9f, Palette.MUTED, Ui.Weight.MEDIUM).apply {
                     gravity = Gravity.CENTER
                     maxLines = 1
                     isSingleLine = true
@@ -848,7 +848,7 @@ class MainActivity : Activity() {
         tabDock.visibility = View.VISIBLE
         padContent()
         for ((t, item) in tabViews) {
-            val color = if (t == tab) Palette.ACCENT_SOFT else Palette.MUTED
+            val color = if (t == tab) Palette.ACCENT_SOFT else if (ThemeDecor.design != null) Palette.TEXT_SOFT else Palette.MUTED
             (item.getChildAt(0) as android.widget.ImageView).imageTintList = android.content.res.ColorStateList.valueOf(color)
             (item.getChildAt(1) as TextView).apply {
                 setTextColor(color)

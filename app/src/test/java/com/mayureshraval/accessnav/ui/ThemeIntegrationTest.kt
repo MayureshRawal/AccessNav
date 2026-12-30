@@ -34,6 +34,20 @@ class ThemeIntegrationTest {
         }
     }
 
+    @Test fun adjacentSurfaceRolesKeepDistinctArtworkAndQuietControls() {
+        assertEquals(PanelArtworkKind.AMBIENT, PanelRole.SCREEN.artworkKind)
+        assertEquals(PanelArtworkKind.EMBLEM, PanelRole.HEADER.artworkKind)
+        assertEquals(PanelArtworkKind.PROFILE, PanelRole.PROFILE.artworkKind)
+        assertEquals(PanelArtworkKind.GROUP_EDGE, PanelRole.GROUP.artworkKind)
+        assertEquals(PanelArtworkKind.CARD_CORNER, PanelRole.CARD.artworkKind)
+        assertEquals(PanelArtworkKind.GAUGE, PanelRole.INSTRUMENT.artworkKind)
+        assertEquals(PanelArtworkKind.KEYLINE, PanelRole.NAVIGATION.artworkKind)
+        assertEquals(PanelArtworkKind.ACTIVE_MARK, PanelRole.SELECTED.artworkKind)
+        for (quiet in listOf(PanelRole.ROW, PanelRole.ICON, PanelRole.BUTTON, PanelRole.CHOOSER)) {
+            assertEquals(PanelArtworkKind.BARE, quiet.artworkKind)
+        }
+    }
+
     @Test fun everyDesignAccentSupportsReadableButtonsInEveryMode() {
         for (style in VisualTheme.entries) for (mode in Palette.Mode.entries) {
             val palette = style.accentFor(mode, mode == Palette.Mode.LIGHT || mode == Palette.Mode.PAPER)
