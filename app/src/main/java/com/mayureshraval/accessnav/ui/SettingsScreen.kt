@@ -1397,6 +1397,21 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             host, "Appearance",
             listOf(
                 ui.card(
+                    ui.text("Design Studio (Native)", 17f, Palette.TEXT, Ui.Weight.BOLD),
+                    ui.text("CSS-like controls for buttons, cards, texts, images, shadows X/Y/Z, gradients, animations, Home Screen order, Bottom Bar & per-screen ⋮ styles.", 12f, Palette.MUTED),
+                    ui.hstack(6,
+                        ui.button("Design Tokens", Ui.Btn.PRIMARY, 42) { DesignStudio.showGlobalTokensSheet(host) },
+                        ui.button("Home Order", Ui.Btn.SECONDARY, 42) { DesignStudio.showHomeReorderSheet(host) },
+                        weighted = true,
+                    ),
+                    ui.hstack(6,
+                        ui.button("Bottom Bar", Ui.Btn.SECONDARY, 42) { DesignStudio.showTabBarStudioSheet(host) },
+                        ui.button("Screen ⋮ Style", Ui.Btn.SECONDARY, 42) { DesignStudio.showScreenSheet(host, MainActivity.Tab.SETTINGS) },
+                        weighted = true,
+                    ),
+                    gapDp = 8, padDp = 14, radiusDp = 16,
+                ),
+                ui.card(
                     ui.text("Theme Style", 17f, Palette.TEXT, Ui.Weight.BOLD),
                     graphicThemes,
                     ui.button(if (prefs.visualTheme == 0) "Classic ✓" else "Classic", Ui.Btn.SECONDARY, 42) {

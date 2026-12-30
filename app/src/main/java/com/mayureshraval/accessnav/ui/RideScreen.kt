@@ -223,7 +223,28 @@ class RideScreen(host: MainActivity) : Screen(host) {
             addView(scooterImg, LinearLayout.LayoutParams(ui.dp(132), ui.dp(84)))
         }
 
-        view = host.page(header, scooterHeroCard, linkButton, bondedCard, lowRangeCard, panel.view, panel.chips, roadSense.view, musicStrip.view, rideCard, monthCard.view)
+        val sections = mapOf<String, View>(
+            "scooter" to scooterHeroCard,
+            "connect" to linkButton,
+            "bonded" to bondedCard,
+            "low_range" to lowRangeCard,
+            "panel" to panel.view,
+            "chips" to panel.chips,
+            "roadsense" to roadSense.view,
+            "music" to musicStrip.view,
+            "ride" to rideCard,
+            "month" to monthCard.view,
+        )
+        val dt = DesignStudio.tokens(host)
+        val ordered = ArrayList<View>()
+        ordered += header
+        for (key in dt.homeOrder) {
+            val v = sections[key] ?: continue
+            if (key in dt.homeHidden) v.visibility = View.GONE
+            ordered += v
+        }
+        sections.forEach { (k, v) -> if (k !in dt.homeOrder) ordered += v }
+        view = host.page(*ordered.toTypedArray())
         // The month card only fills spare room: re-checked whenever the page is laid out.
         view.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitMonthCard() }
     }

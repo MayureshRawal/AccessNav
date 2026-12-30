@@ -707,17 +707,31 @@ class Ui(val ctx: Context) {
         layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
     }
 
-    fun card(vararg views: View, gapDp: Int = 12, padDp: Int = 16, radiusDp: Int = 20): LinearLayout =
-        vstack(gapDp, *views).apply {
-            background = cardSurface(Palette.SURFACE, radiusDp, Palette.BORDER)
-            if (Palette.surfaceStyle == Palette.SurfaceStyle.NEUMORPHISM ||
+    fun card(vararg views: View, gapDp: Int = 12, padDp: Int = 16, radiusDp: Int = 20): LinearLayout {
+        val dt = DesignStudio.tokens(ctx)
+        val effectiveGap = if (dt.cardEnabled) dt.cardGap else gapDp
+        val effectivePad = if (dt.cardEnabled) dt.cardPad else padDp
+        return vstack(effectiveGap, *views).apply {
+            background = if (dt.cardEnabled) {
+                val endCol = if (dt.cardGradient) Accents.blend(Palette.SURFACE, Palette.ACCENT, 0.16f) else null
+                DesignStudio.buildBoxDrawable(
+                    density, Palette.SURFACE, endCol, dt.cardRadius, dt.cardBorderW, Palette.BORDER,
+                    dt.cardShadowX, dt.cardShadowY, dt.cardElevation,
+                )
+            } else {
+                cardSurface(Palette.SURFACE, radiusDp, Palette.BORDER)
+            }
+            if (dt.cardEnabled) {
+                elevation = dp(dt.cardElevation).toFloat()
+            } else if (Palette.surfaceStyle == Palette.SurfaceStyle.NEUMORPHISM ||
                 Palette.surfaceStyle == Palette.SurfaceStyle.SKEUOMORPHISM ||
                 Palette.surfaceStyle == Palette.SurfaceStyle.POLYMORPHISM
             ) {
                 elevation = dp(4).toFloat()
             }
-            setPadding(dp(padDp), dp(padDp), dp(padDp), dp(padDp))
+            setPadding(dp(effectivePad), dp(effectivePad), dp(effectivePad), dp(effectivePad))
         }
+    }
 
     /** A card of rows separated by hairlines. */
     fun listCard(vararg rows: View): LinearLayout = LinearLayout(ctx).apply {
@@ -800,14 +814,16 @@ class Ui(val ctx: Context) {
         }
     }
 
-    fun button(label: String, style: Btn = Btn.PRIMARY, heightDp: Int = 52, onClick: () -> Unit): Button =
-        Button(ctx).apply {
+    fun button(label: String, style: Btn = Btn.PRIMARY, heightDp: Int = 52, onClick: () -> Unit): Button {
+        val dt = DesignStudio.tokens(ctx)
+        return Button(ctx).apply {
             text = label
-            isAllCaps = false
+            isAllCaps = dt.textUppercase
             stateListAnimator = null
             minHeight = dp(heightDp)
             minimumHeight = dp(heightDp)
-            setPadding(dp(14), 0, dp(14), 0)
+            val ph = if (dt.btnEnabled) dp(dt.btnPadH) else dp(14)
+            setPadding(ph, 0, ph, 0)
             val (bg, fg, stroke) = when (style) {
                 Btn.PRIMARY -> Triple(Palette.ACCENT, Palette.ON_ACCENT, null)
                 Btn.SECONDARY -> Triple(Palette.SURFACE, Palette.TEXT, Palette.INPUT_BORDER)
@@ -815,11 +831,25 @@ class Ui(val ctx: Context) {
                 Btn.OK -> Triple(Palette.OK_BG, Palette.OK, Palette.OK_BORDER)
                 Btn.WARN -> Triple(Palette.WARN_BG, Palette.WARN, Palette.WARN_BORDER)
             }
-            background = if (style == Btn.PRIMARY) accentPressable(16) else pressable(bg, 16, stroke)
+            background = if (dt.btnEnabled) {
+                val endCol = if (dt.btnGradient && style == Btn.PRIMARY) Palette.BUTTON_END
+                    else if (dt.btnGradient) Accents.blend(bg, Palette.ACCENT, 0.14f) else null
+                val box = DesignStudio.buildBoxDrawable(
+                    density, bg, endCol, dt.btnRadius, dt.btnBorderW, stroke ?: Palette.INPUT_BORDER,
+                    dt.btnShadowX, dt.btnShadowY, dt.btnShadowZ,
+                )
+                RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE), box, null)
+            } else {
+                if (style == Btn.PRIMARY) accentPressable(16) else pressable(bg, 16, stroke)
+            }
+            if (dt.btnEnabled) elevation = dp(dt.btnShadowZ).toFloat()
+            DesignStudio.attachPressAnim(this, dt.btnAnim)
             setTextColor(fg)
             applyTypography(this, 15f, Typeface.BOLD)
+            if (dt.textShadowR > 0) setShadowLayer(dt.textShadowR * density, 0f, density, 0x88000000.toInt())
             setOnClickListener { onClick() }
         }
+    }
 
     /** Small rounded label, e.g. "Connected". */
     fun pill(label: String, fg: Int, bg: Int): TextView = text(label, 12f, fg, Weight.BOLD).apply {

@@ -734,28 +734,46 @@ class MainActivity : Activity() {
 
     private fun buildRoot(): View {
         content = FrameLayout(this)
+        val dt = DesignStudio.tokens(this)
         val glass = Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM
+        val tabBarBgColor = if (dt.tabBg != 0) dt.tabBg else Palette.NAV_BG
         tabBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            if (ThemeDecor.design != null) background = ui.themedSurface(Palette.NAV_BG, 18, PanelRole.NAVIGATION)
-            else if (glass) background = ui.cardSurface(Palette.NAV_BG, 22, Palette.GLASS_BORDER)
-            else setBackgroundColor(android.graphics.Color.TRANSPARENT)
-            setPadding(ui.dp(if (glass) 4 else 0), ui.dp(5), ui.dp(if (glass) 4 else 0), ui.dp(3))
+            when {
+                dt.tabStyle == "flat" -> setBackgroundColor(if (dt.tabBg != 0) dt.tabBg else android.graphics.Color.TRANSPARENT)
+                dt.tabStyle == "pill" || dt.tabStyle == "floating" -> {
+                    background = DesignStudio.buildBoxDrawable(
+                        resources.displayMetrics.density, tabBarBgColor, null,
+                        if (dt.tabStyle == "pill") 999 else dt.tabRadius,
+                        dt.tabBorderW, Palette.BORDER, 0, 4, dt.tabElevation,
+                    )
+                    elevation = ui.dp(dt.tabElevation).toFloat()
+                }
+                ThemeDecor.design != null -> background = ui.themedSurface(tabBarBgColor, dt.tabRadius, PanelRole.NAVIGATION)
+                glass -> background = ui.cardSurface(tabBarBgColor, dt.tabRadius, Palette.GLASS_BORDER)
+                else -> background = if (dt.tabBg != 0) ui.rounded(dt.tabBg, dt.tabRadius, Palette.BORDER)
+                    else { setBackgroundColor(android.graphics.Color.TRANSPARENT); null }
+            }
+            setPadding(ui.dp(if (glass || dt.tabStyle == "pill" || dt.tabStyle == "floating") 6 else 0), ui.dp(5),
+                ui.dp(if (glass || dt.tabStyle == "pill" || dt.tabStyle == "floating") 6 else 0), ui.dp(3))
         }
         tabDock = FrameLayout(this).apply {
-            setPadding(ui.dp(8), ui.dp(5), ui.dp(8), ui.dp(8))
+            val sidePad = if (dt.tabStyle == "floating" || dt.tabStyle == "pill") 14 else 8
+            setPadding(ui.dp(sidePad), ui.dp(5), ui.dp(sidePad), ui.dp(8))
             clipToPadding = false
             setBackgroundColor(android.graphics.Color.TRANSPARENT)
-            if (!glass && ThemeDecor.design == null) addView(View(this@MainActivity).apply {
+            if (!glass && ThemeDecor.design == null && dt.tabStyle == "dock") addView(View(this@MainActivity).apply {
                 setBackgroundColor(Palette.DIVIDER)
             }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(1), Gravity.TOP))
             addView(tabBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        for (tab in Tab.entries) {
+        val orderedTabs = dt.tabOrder.mapNotNull { n -> Tab.entries.firstOrNull { it.name == n } }
+            .let { list -> list + Tab.entries.filter { it !in list } }
+        for (tab in orderedTabs) {
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setPadding(0, ui.dp(7), 0, ui.dp(7))
+                setPadding(0, ui.dp(dt.tabPadV), 0, ui.dp(dt.tabPadV))
                 isClickable = true
                 isFocusable = true
                 contentDescription = tab.label
@@ -764,21 +782,45 @@ class MainActivity : Activity() {
                     null,
                     null,
                 )
-                addView(ui.icon(tab.icon, 21, Palette.MUTED), LinearLayout.LayoutParams(ui.dp(21), ui.dp(21)))
+                addView(ui.icon(tab.icon, dt.tabIconSize, Palette.MUTED),
+                    LinearLayout.LayoutParams(ui.dp(dt.tabIconSize), ui.dp(dt.tabIconSize)))
                 addView(ui.text(tab.label.uppercase(), 9f, Palette.MUTED, Ui.Weight.MEDIUM).apply {
                     gravity = Gravity.CENTER
                     maxLines = 1
                     isSingleLine = true
                     letterSpacing = 0.04f
+                    visibility = if (dt.tabShowLabels) View.VISIBLE else View.GONE
                 })
                 setOnClickListener { showTab(tab) }
             }
             tabBar.addView(item, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             tabViews += tab to item
         }
+        // Subtle 3-dot per-activity customize button anchored cleanly at top-right
+        val dotsBtn = TextView(this).apply {
+            text = "⋮"
+            textSize = 18f
+            gravity = Gravity.CENTER
+            setTextColor(Palette.TEXT_SOFT)
+            background = ui.rounded(Accents.withAlpha(Palette.SURFACE, 210), 17, Palette.BORDER)
+            elevation = ui.dp(6).toFloat()
+            contentDescription = "Customize screen"
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                DesignStudio.showScreenSheet(this@MainActivity, currentTab ?: Tab.RIDE)
+            }
+        }
+        val contentHost = FrameLayout(this).apply {
+            addView(content, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            addView(dotsBtn, FrameLayout.LayoutParams(ui.dp(34), ui.dp(34), Gravity.TOP or Gravity.END).apply {
+                topMargin = ui.dp(10)
+                marginEnd = ui.dp(10)
+            })
+        }
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            addView(contentHost, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             addView(tabDock, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         val wallpaper = prefs.customThemeImage.takeIf { VisualTheme.launchArt(prefs) == null }
@@ -805,7 +847,8 @@ class MainActivity : Activity() {
             root.setOnApplyWindowInsetsListener { _, insets ->
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
                 layout.setPadding(bars.left, bars.top, bars.right, 0)
-                tabDock.setPadding(ui.dp(8), ui.dp(5), ui.dp(8), ui.dp(8) + bars.bottom)
+                val sidePad = if (dt.tabStyle == "floating" || dt.tabStyle == "pill") 14 else 8
+                tabDock.setPadding(ui.dp(sidePad), ui.dp(5), ui.dp(sidePad), ui.dp(8) + bars.bottom)
                 navInset = bars.bottom
                 padContent()
                 insets
@@ -814,9 +857,20 @@ class MainActivity : Activity() {
         return root
     }
 
+    /** Rebuilds the active Activity UI live after changing DesignStudio tokens/layout/bottom bar. */
+    fun reapplyStudioUi() {
+        val activeTab = currentTab ?: Tab.RIDE
+        screens.clear()
+        tabViews.clear()
+        setContentView(buildRoot())
+        showTab(activeTab, recordHistory = false)
+    }
+
     /** Wraps a screen's content in a padded, scrolling page. */
     fun page(vararg views: View): ScrollView {
-        val column = ui.vstack(14, *views).apply {
+        val dt = DesignStudio.tokens(this)
+        val gap = if (dt.cardEnabled) dt.cardGap else 14
+        val column = ui.vstack(gap, *views).apply {
             setPadding(ui.dp(16), ui.dp(20), ui.dp(16), ui.dp(24))
         }
         return ScrollView(this).apply {
@@ -835,6 +889,8 @@ class MainActivity : Activity() {
         current = next
         content.removeAllViews()
         content.addView(next.view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val tabKey = currentTab?.name ?: "RIDE"
+        DesignStudio.applyScreenStyle(next.view, DesignStudio.screenStyle(this, tabKey), resources.displayMetrics.density)
         if (resumed) next.onShow()
     }
 
@@ -847,22 +903,35 @@ class MainActivity : Activity() {
         currentTab = tab
         tabDock.visibility = View.VISIBLE
         padContent()
+        val dt = DesignStudio.tokens(this)
+        val activeFg = if (dt.tabActiveFg != 0) dt.tabActiveFg else Palette.ACCENT_SOFT
+        val inactiveFg = if (dt.tabInactiveFg != 0) dt.tabInactiveFg
+            else if (ThemeDecor.design != null) Palette.TEXT_SOFT else Palette.MUTED
+        val activeBg = if (dt.tabActiveBg != 0) dt.tabActiveBg else Palette.ACCENT_BG
         for ((t, item) in tabViews) {
-            val color = if (t == tab) Palette.ACCENT_SOFT else if (ThemeDecor.design != null) Palette.TEXT_SOFT else Palette.MUTED
+            val selected = t == tab
+            val color = if (selected) activeFg else inactiveFg
             (item.getChildAt(0) as android.widget.ImageView).imageTintList = android.content.res.ColorStateList.valueOf(color)
             (item.getChildAt(1) as TextView).apply {
                 setTextColor(color)
-                typeface = ui.selectedTypeface(if (t == tab) Typeface.BOLD else Typeface.NORMAL)
+                typeface = ui.selectedTypeface(if (selected) Typeface.BOLD else Typeface.NORMAL)
+                visibility = if (dt.tabShowLabels) View.VISIBLE else View.GONE
             }
-            if (ThemeDecor.design != null) {
-                item.background = if (t == tab) ui.themedPressable(Palette.ACCENT_BG, 11, PanelRole.SELECTED, Palette.INPUT_BORDER)
-                    else android.graphics.drawable.RippleDrawable(
-                        android.content.res.ColorStateList.valueOf(Palette.RIPPLE), null, ui.rounded(android.graphics.Color.WHITE, 11))
-            } else if (Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM) {
-                item.background = ui.pressable(if (t == tab) Palette.ACCENT_BG else android.graphics.Color.TRANSPARENT,
-                    15, if (t == tab) Palette.GLASS_BORDER else android.graphics.Color.TRANSPARENT)
+            when {
+                dt.tabActiveBg != 0 || dt.tabStyle == "pill" || dt.tabStyle == "floating" -> {
+                    item.background = if (selected) ui.rounded(activeBg, 14) else null
+                }
+                ThemeDecor.design != null -> {
+                    item.background = if (selected) ui.themedPressable(activeBg, 11, PanelRole.SELECTED, Palette.INPUT_BORDER)
+                        else android.graphics.drawable.RippleDrawable(
+                            android.content.res.ColorStateList.valueOf(Palette.RIPPLE), null, ui.rounded(android.graphics.Color.WHITE, 11))
+                }
+                Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM -> {
+                    item.background = ui.pressable(if (selected) activeBg else android.graphics.Color.TRANSPARENT,
+                        15, if (selected) Palette.GLASS_BORDER else android.graphics.Color.TRANSPARENT)
+                }
             }
-            item.isSelected = t == tab
+            item.isSelected = selected
         }
         swapTo(
             when (tab) {
