@@ -270,6 +270,30 @@ internal class PanelArtwork(
                 stripe(shapes, x + span * .28f, height, width - span * .10f, 0f, span * .14f)
                 stripe(highlight, x + span * .54f, height, width + 4f, 0f, 3f)
             }
+            VisualTheme.FLAT_UI -> {
+                shapes.addRect(width - span * .44f, height * .16f, width - 10f, height * .84f, Path.Direction.CW)
+                circle(highlight, width - span * .22f, height * .50f, min(height * .18f, 16f))
+            }
+            VisualTheme.MINIMAL_UI -> {
+                line(lines, x + span * .35f, height * .25f, width - 14f, height * .25f)
+                line(lines, x + span * .55f, height * .75f, width - 14f, height * .75f)
+                circle(points, width - 18f, height * .50f, 3.2f)
+            }
+            VisualTheme.CLAYMORPHISM -> {
+                shapes.addRoundRect(width - span * .48f, height * .18f, width + 8f, height * .82f, 26f, 26f, Path.Direction.CW)
+                circle(highlight, width - span * .24f, height * .42f, min(height * .16f, 14f))
+            }
+            VisualTheme.NEUBRUTALISM -> {
+                val left = width - span * .42f
+                shapes.addRect(left + 4f, height * .22f + 4f, width - 10f + 4f, height * .78f + 4f, Path.Direction.CW)
+                lines.addRect(left, height * .22f, width - 10f, height * .78f, Path.Direction.CW)
+            }
+            VisualTheme.MAKING_IT_MOVE -> {
+                fadeDots(width - span * .62f, height * .12f, span * .58f, height * .76f, 5.5f)
+                line(lines, width - span * .45f, height * .72f, width - span * .15f, height * .24f)
+                line(lines, width - span * .15f, height * .24f, width - 12f, height * .64f)
+                circle(highlight, width - span * .15f, height * .24f, 3.5f)
+            }
         }
     }
 
