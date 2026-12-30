@@ -2398,6 +2398,7 @@
   }
 
   root.installFlyoverViaduct = installFlyoverViaduct;
+  root.FlyoverTopology = { buildDeckTopology, packWays, deckLayerAt };
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       MIN_3D_ZOOM,

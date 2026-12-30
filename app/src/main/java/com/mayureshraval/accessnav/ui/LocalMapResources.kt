@@ -20,7 +20,12 @@ internal class LocalMapResources(private val ctx: Context) {
             return WebResourceResponse(if(path.endsWith("js")) "application/javascript" else "text/css",
                 "UTF-8",ctx.assets.open("libre/$path"))
         }
-        if (path=="coverage.js") return WebResourceResponse("application/javascript","UTF-8",ctx.assets.open("libre/coverage.js"))
+        val script = when (path) {
+            "coverage.js", "flyover_mesh.js" -> "libre/$path"
+            "flyover_viaduct.js" -> path
+            else -> null
+        }
+        if (script != null) return WebResourceResponse("application/javascript", "UTF-8", ctx.assets.open(script))
         if (!path.startsWith("local/")) return if (offline) empty else null
         val key = path.removePrefix("local/")
         val safe = when {

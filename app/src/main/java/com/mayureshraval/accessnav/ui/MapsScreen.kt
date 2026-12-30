@@ -4175,7 +4175,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     AppLog.d("Flyover3D", "pack ready! streaming ${result.count} flyovers to WebView")
                     jsEval("if (window.loadFlyoverPack) window.loadFlyoverPack();")
                     if (mapLibreReady) {
-                        mapLibreWebView?.evaluateJavascript("if (window.loadFlyoverPack) window.loadFlyoverPack();", null)
+                        mapLibreWebView?.evaluateJavascript("if (window.loadFlyoverPack) window.loadFlyoverPack(true);", null)
                     }
                     if (flyover3dOn || mapLibreOn) {
                         val verb = if (isUpdate) "updated" else "saved"
