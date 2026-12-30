@@ -133,7 +133,8 @@ internal class MapSettingsPanel(
         addView(section("Offline behaviour"))
         addView(toggle("Automatically switch to offline maps","auto",{prefs.autoOffline}) { prefs.autoOffline=it })
         addView(manager)
-        addView(label("⌖   Show downloaded coverage",14f).apply {
+        addView(label("", 14f).apply {
+            refreshers += { text = if (coverageVisible()) "Hide downloaded coverage" else "Show downloaded coverage" }
             clickable {
                 prefs.coverageRequested=true
                 prefs.mapsView3d=true

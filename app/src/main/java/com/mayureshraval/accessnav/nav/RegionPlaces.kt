@@ -7,7 +7,7 @@ import kotlin.math.*
 /** Small index of labelled point features in downloaded OpenMapTiles, independent of the viewport. */
 internal object RegionPlaces {
     data class Place(val name:String,val kind:String,val lat:Double,val lng:Double)
-    private class Reader(val bytes:ByteArray,var at:Int=0,val end:Int=bytes.size) {
+    internal class Reader(val bytes:ByteArray,var at:Int=0,val end:Int=bytes.size) {
         fun number():Int {
             var value=0
             for (shift in 0..63 step 7) {

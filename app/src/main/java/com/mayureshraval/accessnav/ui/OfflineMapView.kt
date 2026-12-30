@@ -15,6 +15,8 @@ import android.view.ScaleGestureDetector
 import android.view.View
 import com.mayureshraval.accessnav.nav.OfflineMapTiles
 import com.mayureshraval.accessnav.nav.OfflineStreetMaps
+import com.mayureshraval.accessnav.nav.RegionRoads
+import com.mayureshraval.accessnav.nav.VectorRegions
 import java.util.concurrent.Executors
 import kotlin.math.*
 
@@ -35,6 +37,10 @@ internal class OfflineMapView(context: Context, private val onPan: () -> Unit) :
     private var tiles = emptyList<OfflineMapTiles.CachedTile>()
     private var overview = emptyList<OfflineMapTiles.CachedTile>()
     private var areas = emptyList<StreetArea>()
+    private var vectorRegions = emptyList<VectorRegions.Saved>()
+    private val vectorTiles = LruCache<String, StreetArea>(32)
+    private val vectorPending = mutableSetOf<String>()
+    private var vectorGeneration = 0
     private var route: List<XY> = emptyList()
     private var rider: XY? = null
     private var center = XY(0.5, 0.5)
@@ -113,13 +119,70 @@ internal class OfflineMapView(context: Context, private val onPan: () -> Unit) :
         }
     }
 
+    fun showVectorRegions(regions: List<VectorRegions.Saved>, lat: Double, lng: Double, mapZoom: Double) {
+        if (regions.map { it.dir } != vectorRegions.map { it.dir }) {
+            vectorGeneration++
+            vectorTiles.evictAll()
+            vectorPending.clear()
+        }
+        vectorRegions = regions
+        center = project(lat, lng)
+        zoom = (mapZoom + 1).coerceIn(1.0, 19.0)
+        invalidate()
+    }
+
+    private fun drawVectors(canvas: Canvas) {
+        val z = floor(zoom).toInt().coerceIn(0, 14)
+        val span = 1 shl z
+        val halfWidth = width / (worldSize * 2)
+        val halfHeight = height / (worldSize * 2)
+        val xs = floor((center.x - halfWidth) * span).toInt().coerceIn(0, span - 1)..
+            floor((center.x + halfWidth) * span).toInt().coerceIn(0, span - 1)
+        val ys = floor((center.y - halfHeight) * span).toInt().coerceIn(0, span - 1)..
+            floor((center.y + halfHeight) * span).toInt().coerceIn(0, span - 1)
+        val regions = vectorRegions
+        for (x in xs) for (y in ys) {
+            val key = "tile/$z/$x/$y"
+            val cached = vectorTiles.get(key)
+            if (cached != null) {
+                drawStreets(canvas, cached)
+            } else if (vectorPending.add(key)) {
+                val generation = vectorGeneration
+                executor.execute {
+                    val streets = mutableListOf<Street>()
+                    runCatching {
+                        val bytes = VectorRegions.input(regions, key)?.use { it.readBytes() }
+                        if (bytes != null) RegionRoads.extract(bytes, z, x, y) { points ->
+                            val path = points.map { XY(it.first, it.second) }
+                            streets.add(Street(path, XYBounds(path.minOf { it.x }, path.minOf { it.y },
+                                path.maxOf { it.x }, path.maxOf { it.y }), 2, ""))
+                        }
+                    }
+                    val bounds = XYBounds(x.toDouble() / span, y.toDouble() / span,
+                        (x + 1.0) / span, (y + 1.0) / span)
+                    post {
+                        if (generation == vectorGeneration) {
+                            vectorPending.remove(key)
+                            vectorTiles.put(key, StreetArea(bounds, streets))
+                            invalidate()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fun fitCoverage() {
         if (width <= 0 || height <= 0) {
             fitPending = true
             return
         }
         fitPending = false
-        val bounds = areas.map { it.limits } + overview.map { tile ->
+        val bounds = if (vectorRegions.isNotEmpty()) vectorRegions.map {
+            val nw = project(it.shape.north, it.shape.west)
+            val se = project(it.shape.south, it.shape.east)
+            XYBounds(nw.x, nw.y, se.x, se.y)
+        } else areas.map { it.limits } + overview.map { tile ->
             val span = 2.0.pow(tile.coord.z)
             XYBounds(tile.coord.x / span, tile.coord.y / span, (tile.coord.x + 1) / span, (tile.coord.y + 1) / span)
         }
@@ -184,6 +247,13 @@ internal class OfflineMapView(context: Context, private val onPan: () -> Unit) :
 
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(0xFF172331.toInt())
+        if (vectorRegions.isEmpty()) drawLegacyTiles(canvas)
+        if (vectorRegions.isNotEmpty()) drawVectors(canvas)
+        else for (area in areas) drawStreets(canvas, area)
+        drawOverlays(canvas)
+    }
+
+    private fun drawLegacyTiles(canvas: Canvas) {
         val lowest = tiles.minOfOrNull { it.coord.z } ?: 0
         val level = max(lowest, ceil(zoom).toInt())
         val preferred = if (showAerial) "sat" else "osm"
@@ -200,10 +270,12 @@ internal class OfflineMapView(context: Context, private val onPan: () -> Unit) :
             else requestTile(tile)
         }
 
-        for (area in areas) drawStreets(canvas, area)
+    }
+
+    private fun drawOverlays(canvas: Canvas) {
         val coverage = Path()
-        if (highlight) for (area in areas) coverage.addRect(screen(area.limits), Path.Direction.CW)
-        if (highlight) for (tile in overview) frame(tile)?.let {
+        if (highlight && vectorRegions.isEmpty()) for (area in areas) coverage.addRect(screen(area.limits), Path.Direction.CW)
+        if (highlight && vectorRegions.isEmpty()) for (tile in overview) frame(tile)?.let {
             coverage.op(Path().apply { addRect(it.box, Path.Direction.CW) }, Path.Op.UNION)
         }
         paint.style = Paint.Style.FILL
@@ -236,11 +308,12 @@ internal class OfflineMapView(context: Context, private val onPan: () -> Unit) :
         paint.color = Color.WHITE
         paint.textSize = 12 * d
         val label = when {
+            vectorRegions.isNotEmpty() -> "Downloaded streets · © OpenStreetMap contributors"
             tiles.isEmpty() && areas.isEmpty() -> "No offline coverage. Download a street map."
             tiles.isNotEmpty() -> "Downloaded coverage · © OpenStreetMap contributors / Esri"
             else -> "Downloaded coverage · © OpenStreetMap contributors"
         }
-        canvas.drawText(label, 12 * d, height * 0.66f, paint)
+        canvas.drawText(label, 12 * d, height * 0.69f, paint)
     }
 
     private fun screen(limits: XYBounds) = RectF(screenX(limits.west), screenY(limits.top),

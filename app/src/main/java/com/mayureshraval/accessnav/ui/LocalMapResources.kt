@@ -26,7 +26,7 @@ internal class LocalMapResources(private val ctx: Context) {
         val safe = when {
             key.matches(Regex("""tile/\d+/\d+/\d+""")) -> key
             key.matches(Regex("""font/[^/]+/\d+-\d+""")) -> "font/"+key.substringAfterLast('/')
-            key.matches(Regex("""icons(@2x)?\.(png|json)""")) || key=="light.json" || key=="dark.json" -> key
+            key.matches(Regex("""icons(@2x)?\.(png|json)""")) -> key
             else -> return empty
         }
         val input = VectorRegions.input(regions,safe) ?: run {
@@ -35,7 +35,17 @@ internal class LocalMapResources(private val ctx: Context) {
             } else if (!safe.startsWith("font/")) missing=true
             return empty
         }
-        if (key=="light.json" || key=="dark.json") {
+        val type = when {
+            safe.endsWith("png") -> "image/png"
+            safe.endsWith("json") -> "application/json"
+            else -> "application/x-protobuf"
+        }
+        return WebResourceResponse(type,null,input)
+    }
+    fun offlineStyle(theme: String): JSONObject? {
+        val file = if (theme == "light") "light.json" else "dark.json"
+        val input = VectorRegions.input(regions, file) ?: return null
+        return runCatching {
             val style=JSONObject(input.bufferedReader().use { it.readText() })
             val source=JSONObject().put("type","vector").put("minzoom",0).put("maxzoom",14)
                 .put("tiles",JSONArray().put("https://localhost/local/tile/{z}/{x}/{y}"))
@@ -49,13 +59,8 @@ internal class LocalMapResources(private val ctx: Context) {
                 else layer.optJSONObject("layout")?.takeIf { it.has("text-font") }
                     ?.put("text-font",JSONArray().put("Noto Sans Regular"))
             }
-            return WebResourceResponse("application/json","UTF-8",style.toString().byteInputStream())
-        }
-        val type = when {
-            safe.endsWith("png") -> "image/png"
-            safe.endsWith("json") -> "application/json"
-            else -> "application/x-protobuf"
-        }
-        return WebResourceResponse(type,null,input)
+            style
+        }.getOrNull()
     }
+
 }

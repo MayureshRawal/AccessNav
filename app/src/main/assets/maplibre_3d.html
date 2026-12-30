@@ -244,8 +244,10 @@
 
   function resolveStyle(theme) {
     if (init.local) {
-      const url = 'https://localhost/local/' + (theme === 'light' ? 'light' : 'dark') + '.json';
-      return fetch(url).then(r=>r.json()).then(s=>theme === 'light' ? s : softenDarkStyle(s));
+      const light = theme === 'light';
+      const style = (light ? init.lightStyle : init.darkStyle) || init.lightStyle || init.darkStyle;
+      return style ? Promise.resolve(light ? style : softenDarkStyle(style)) :
+        Promise.reject(new Error('Saved style unavailable'));
     }
     if (theme === 'light') {
       return Promise.resolve('https://tiles.openfreemap.org/styles/liberty');
@@ -273,17 +275,23 @@
       return;
     }
   }
-  const map = new maplibregl.Map({
+  let map;
+  try {
+    map = new maplibregl.Map({
     container: 'map',
     style: initialStyle,
-    center: [init.lng, init.lat],
-    zoom: Math.max(0, Math.min(20, init.zoom || 16.5)),
-    pitch: Math.max(0, Math.min(65, init.pitch ?? 58)),
-    bearing: init.bearing || 0,
-    maxPitch: 70,
-    antialias: true,
-    attributionControl: false,
-  });
+      center: [init.lng, init.lat],
+      zoom: Math.max(0, Math.min(20, init.zoom || 16.5)),
+      pitch: Math.max(0, Math.min(65, init.pitch ?? 58)),
+      bearing: init.bearing || 0,
+      maxPitch: 70,
+      antialias: true,
+      attributionControl: false,
+    });
+  } catch (err) {
+    showError('MapLibre could not start');
+    return;
+  }
 
   let regions=[], coverageShown=false;
   window.setCoverage = function(items,show,fit) {
