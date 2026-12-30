@@ -136,12 +136,19 @@ object DesignStudio {
     /** Per-element ("div", inner box, text, button, image) style override. */
     data class ElementStyle(
         var bgColor: Int = 0,
+        var bgTransparent: Boolean = false,
+        var bgAlphaPct: Int = 100,
+        var bgImagePath: String = "",
         var textColor: Int = 0,
+        var textTexturePath: String = "",
+        var imgReplacePath: String = "",
         var borderColor: Int = 0,
         var borderW: Int = 0,
         var radius: Int = -1,
         var padH: Int = -1,
         var padV: Int = -1,
+        var widthDp: Int = 0,
+        var heightDp: Int = 0,
         var offsetX: Float = 0f, // dp
         var offsetY: Float = 0f, // dp
         var zIndex: Int = -1,
@@ -159,8 +166,87 @@ object DesignStudio {
         var hidden: Boolean = false,
     )
 
+    private const val MAX_HISTORY = 100
+    private val undoStack = ArrayDeque<String>()
+    private val redoStack = ArrayDeque<String>()
+
     private var cached: Tokens? = null
     private fun sp(ctx: Context) = ctx.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+
+    val undoCount: Int get() = undoStack.size
+    val redoCount: Int get() = redoStack.size
+
+    private fun captureState(ctx: Context): String {
+        val o = JSONObject()
+        o.put("tokens", encodeTokens(tokens(ctx)))
+        val screensObj = JSONObject()
+        val elementsObj = JSONObject()
+        for (tab in DEFAULT_TAB_ORDER) {
+            screensObj.put(tab, encodeScreenStyle(screenStyle(ctx, tab)))
+            val elMap = elementStyles(ctx, tab)
+            if (elMap.isNotEmpty()) {
+                val m = JSONObject()
+                elMap.forEach { (k, v) -> m.put(k, encodeElementStyle(v)) }
+                elementsObj.put(tab, m)
+            }
+        }
+        o.put("screens", screensObj)
+        o.put("elements", elementsObj)
+        return o.toString()
+    }
+
+    private fun restoreState(ctx: Context, raw: String) {
+        val o = JSONObject(raw)
+        o.optJSONObject("tokens")?.let { saveTokens(ctx, parseTokens(it)) }
+        o.optJSONObject("screens")?.let { sObj ->
+            for (tab in DEFAULT_TAB_ORDER) {
+                if (sObj.has(tab)) saveScreenStyle(ctx, tab, parseScreenStyle(sObj.getJSONObject(tab)))
+                else clearScreenStyle(ctx, tab)
+            }
+        }
+        val eObj = o.optJSONObject("elements")
+        for (tab in DEFAULT_TAB_ORDER) {
+            val mObj = eObj?.optJSONObject(tab)
+            if (mObj == null) {
+                clearAllElementStyles(ctx, tab)
+            } else {
+                val map = mutableMapOf<String, ElementStyle>()
+                val mk = mObj.keys()
+                while (mk.hasNext()) {
+                    val path = mk.next()
+                    map[path] = parseElementStyle(mObj.getJSONObject(path))
+                }
+                saveElementStyles(ctx, tab, map)
+            }
+        }
+    }
+
+    /** Records a snapshot before mutating any style (capped at 100 steps). */
+    fun pushHistory(ctx: Context) {
+        val snap = runCatching { captureState(ctx) }.getOrNull() ?: return
+        if (undoStack.lastOrNull() == snap) return
+        if (undoStack.size >= MAX_HISTORY) undoStack.removeFirst()
+        undoStack.addLast(snap)
+        redoStack.clear()
+    }
+
+    fun undo(host: MainActivity): Boolean {
+        if (undoStack.isEmpty()) return false
+        runCatching { redoStack.addLast(captureState(host)) }
+        val prev = undoStack.removeLast()
+        runCatching { restoreState(host, prev) }
+        host.reapplyStudioUi()
+        return true
+    }
+
+    fun redo(host: MainActivity): Boolean {
+        if (redoStack.isEmpty()) return false
+        runCatching { undoStack.addLast(captureState(host)) }
+        val next = redoStack.removeLast()
+        runCatching { restoreState(host, next) }
+        host.reapplyStudioUi()
+        return true
+    }
 
     fun tokens(ctx: Context): Tokens {
         cached?.let { return it }
@@ -252,8 +338,11 @@ object DesignStudio {
     }
 
     private fun encodeElementStyle(s: ElementStyle) = JSONObject().apply {
-        put("bg", s.bgColor); put("fg", s.textColor); put("bc", s.borderColor)
+        put("bg", s.bgColor); put("bgt", s.bgTransparent); put("bga", s.bgAlphaPct)
+        put("bgi", s.bgImagePath); put("fg", s.textColor); put("ttp", s.textTexturePath)
+        put("irp", s.imgReplacePath); put("bc", s.borderColor)
         put("bw", s.borderW); put("r", s.radius); put("ph", s.padH); put("pv", s.padV)
+        put("wd", s.widthDp); put("hd", s.heightDp)
         put("ox", s.offsetX.toDouble()); put("oy", s.offsetY.toDouble())
         put("zi", s.zIndex); put("sc", s.scalePct); put("rot", s.rotation); put("al", s.alphaPct)
         put("sx", s.shadowX); put("sy", s.shadowY); put("sz", s.shadowZ); put("gr", s.gradient)
@@ -263,12 +352,19 @@ object DesignStudio {
 
     private fun parseElementStyle(o: JSONObject) = ElementStyle(
         bgColor = o.optInt("bg", 0),
+        bgTransparent = o.optBoolean("bgt", false),
+        bgAlphaPct = o.optInt("bga", 100),
+        bgImagePath = o.optString("bgi", ""),
         textColor = o.optInt("fg", 0),
+        textTexturePath = o.optString("ttp", ""),
+        imgReplacePath = o.optString("irp", ""),
         borderColor = o.optInt("bc", 0),
         borderW = o.optInt("bw", 0),
         radius = o.optInt("r", -1),
         padH = o.optInt("ph", -1),
         padV = o.optInt("pv", -1),
+        widthDp = o.optInt("wd", 0),
+        heightDp = o.optInt("hd", 0),
         offsetX = o.optDouble("ox", 0.0).toFloat(),
         offsetY = o.optDouble("oy", 0.0).toFloat(),
         zIndex = o.optInt("zi", -1),
@@ -549,19 +645,73 @@ object DesignStudio {
         v.scaleY = s.scalePct.coerceIn(50, 150) / 100f
         v.rotation = s.rotation.toFloat()
         if (s.zIndex >= 0) v.elevation = s.zIndex * density
+        if (s.widthDp > 0 || s.heightDp > 0) {
+            v.layoutParams = v.layoutParams?.apply {
+                if (s.widthDp > 0) width = (s.widthDp * density).toInt()
+                if (s.heightDp > 0) height = (s.heightDp * density).toInt()
+            }
+        }
         if (s.padH >= 0 || s.padV >= 0) {
             val ph = if (s.padH >= 0) (s.padH * density).toInt() else v.paddingLeft
             val pv = if (s.padV >= 0) (s.padV * density).toInt() else v.paddingTop
             v.setPadding(ph, pv, ph, pv)
         }
-        if (s.bgColor != 0 || s.borderW > 0 || s.radius >= 0 || s.shadowZ > 0) {
-            val fill = if (s.bgColor != 0) s.bgColor else Color.TRANSPARENT
-            val end = if (s.gradient && s.bgColor != 0) Accents.blend(fill, Palette.ACCENT, 0.35f) else null
-            val bCol = if (s.borderColor != 0) s.borderColor else Palette.ACCENT
-            val r = if (s.radius >= 0) s.radius else 12
-            v.background = buildBoxDrawable(density, fill, end, r, s.borderW, bCol, s.shadowX, s.shadowY, s.shadowZ)
+        val r = if (s.radius >= 0) s.radius else 12
+        val bCol = if (s.borderColor != 0) s.borderColor else Palette.ACCENT
+        when {
+            s.bgImagePath.isNotBlank() -> {
+                val bmp = runCatching { android.graphics.BitmapFactory.decodeFile(s.bgImagePath) }.getOrNull()
+                if (bmp != null) {
+                    val tex = android.graphics.drawable.ShapeDrawable(
+                        android.graphics.drawable.shapes.RoundRectShape(FloatArray(8) { r * density }, null, null),
+                    ).apply {
+                        paint.shader = android.graphics.BitmapShader(bmp, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP)
+                        paint.alpha = (s.bgAlphaPct.coerceIn(0, 100) * 255 / 100)
+                    }
+                    v.background = if (s.borderW > 0) {
+                        val rim = GradientDrawable().apply {
+                            setColor(Color.TRANSPARENT)
+                            cornerRadius = r * density
+                            setStroke((s.borderW * density).toInt().coerceAtLeast(1), bCol)
+                        }
+                        LayerDrawable(arrayOf<Drawable>(tex, rim))
+                    } else tex
+                }
+            }
+            s.bgTransparent -> {
+                v.background = if (s.borderW > 0) {
+                    GradientDrawable().apply {
+                        setColor(Color.TRANSPARENT)
+                        cornerRadius = r * density
+                        setStroke((s.borderW * density).toInt().coerceAtLeast(1), bCol)
+                    }
+                } else null
+            }
+            s.bgColor != 0 || s.borderW > 0 || s.radius >= 0 || s.shadowZ > 0 -> {
+                val alphaByte = (s.bgAlphaPct.coerceIn(0, 100) * 255 / 100)
+                val fill = if (s.bgColor != 0) Accents.withAlpha(s.bgColor, alphaByte) else Color.TRANSPARENT
+                val end = if (s.gradient && s.bgColor != 0) Accents.withAlpha(Accents.blend(s.bgColor, Palette.ACCENT, 0.35f), alphaByte) else null
+                v.background = buildBoxDrawable(density, fill, end, r, s.borderW, bCol, s.shadowX, s.shadowY, s.shadowZ)
+            }
+        }
+        if (v is ImageView && s.imgReplacePath.isNotBlank()) {
+            val bmp = runCatching { android.graphics.BitmapFactory.decodeFile(s.imgReplacePath) }.getOrNull()
+            if (bmp != null) {
+                v.imageTintList = null
+                v.setImageBitmap(bmp)
+                v.scaleType = ImageView.ScaleType.FIT_CENTER
+            }
         }
         if (v is TextView) {
+            if (s.textTexturePath.isNotBlank()) {
+                val bmp = runCatching { android.graphics.BitmapFactory.decodeFile(s.textTexturePath) }.getOrNull()
+                if (bmp != null) {
+                    v.paint.shader = android.graphics.BitmapShader(bmp, android.graphics.Shader.TileMode.REPEAT, android.graphics.Shader.TileMode.REPEAT)
+                    v.invalidate()
+                }
+            } else {
+                v.paint.shader = null
+            }
             if (s.textColor != 0) v.setTextColor(s.textColor)
             if (s.textSizeSp > 0) v.textSize = s.textSizeSp.toFloat()
             if (s.textBold) v.setTypeface(v.typeface, Typeface.BOLD)
@@ -863,32 +1013,96 @@ object DesignStudio {
             navRow.addView(childScroll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }
 
+        fun alignInParent(ax: Float, ay: Float) {
+            val p = target.parent as? View ?: return
+            if (p.width <= 0 || p.height <= 0) return
+            val baseX = target.left - target.paddingLeft.coerceAtLeast(0)
+            val baseY = target.top - target.paddingTop.coerceAtLeast(0)
+            val availW = (p.width - p.paddingLeft - p.paddingRight - target.width).coerceAtLeast(0)
+            val availH = (p.height - p.paddingTop - p.paddingBottom - target.height).coerceAtLeast(0)
+            val targetX = p.paddingLeft + availW * ax
+            val targetY = p.paddingTop + availH * ay
+            s.offsetX = (targetX - target.left) / density
+            s.offsetY = (targetY - target.top) / density
+            liveApply()
+            if (baseX < 0 && baseY < 0) Unit // silence unused
+        }
+
+        val alignGrid = ui.vstack(4,
+            ui.hstack(4,
+                ui.button("↖ TL", Ui.Btn.SECONDARY, 32) { alignInParent(0f, 0f) },
+                ui.button("↑ TC", Ui.Btn.SECONDARY, 32) { alignInParent(0.5f, 0f) },
+                ui.button("↗ TR", Ui.Btn.SECONDARY, 32) { alignInParent(1f, 0f) },
+                weighted = true,
+            ),
+            ui.hstack(4,
+                ui.button("← ML", Ui.Btn.SECONDARY, 32) { alignInParent(0f, 0.5f) },
+                ui.button("• C", Ui.Btn.SECONDARY, 32) { alignInParent(0.5f, 0.5f) },
+                ui.button("→ MR", Ui.Btn.SECONDARY, 32) { alignInParent(1f, 0.5f) },
+                weighted = true,
+            ),
+            ui.hstack(4,
+                ui.button("↙ BL", Ui.Btn.SECONDARY, 32) { alignInParent(0f, 1f) },
+                ui.button("↓ BC", Ui.Btn.SECONDARY, 32) { alignInParent(0.5f, 1f) },
+                ui.button("↘ BR", Ui.Btn.SECONDARY, 32) { alignInParent(1f, 1f) },
+                weighted = true,
+            ),
+        )
+
         val items = mutableListOf<View>(
-            ui.hstack(8,
-                ui.title(viewLabel(target), 17f),
+            ui.hstack(6,
+                ui.title(viewLabel(target), 16f),
                 ui.spring(),
+                ui.button("↶", Ui.Btn.SECONDARY, 32) {
+                    dialog?.dismiss()
+                    if (!undo(host)) host.toast("Nothing to undo")
+                }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
+                ui.button("↷", Ui.Btn.SECONDARY, 32) {
+                    dialog?.dismiss()
+                    if (!redo(host)) host.toast("Nothing to redo")
+                }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
                 ui.button("Save", Ui.Btn.PRIMARY, 32) {
+                    pushHistory(host)
                     saveElementStyle(host, tabKey, path, s)
                     dialog?.dismiss()
-                }.apply { setPadding(ui.dp(12), 0, ui.dp(12), 0) },
+                }.apply { setPadding(ui.dp(10), 0, ui.dp(10), 0) },
                 ui.button("Reset", Ui.Btn.SECONDARY, 32) {
+                    pushHistory(host)
                     clearElementStyle(host, tabKey, path)
                     dialog?.dismiss()
                     host.reapplyStudioUi()
-                }.apply { setPadding(ui.dp(10), 0, ui.dp(10), 0) },
+                }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
             ),
-            ui.text("Node: $tabKey · $path  (Hold any item to drag & reorder)", 10.5f, Palette.MUTED),
+            ui.text("Node: $tabKey · $path  (Undo: $undoCount · Redo: $redoCount)", 10.5f, Palette.MUTED),
         )
         if (navRow.childCount > 0) items += navRow
 
-        items += colorRow(ui, "Background Color", s.bgColor) { s.bgColor = it; liveApply() }
+        items += ui.text("Align Inside Parent Div", 12.5f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM)
+        items += alignGrid
+        items += colorRow(ui, "Background Color", s.bgColor) { s.bgColor = it; s.bgTransparent = false; liveApply() }
+        items += ui.switchRow("Transparent Background", "Clears fill completely", s.bgTransparent) { s.bgTransparent = it; liveApply() }
+        items += sliderRow(ui, "Background Opacity", 0, 100, s.bgAlphaPct, "%") { s.bgAlphaPct = it; liveApply() }
+        items += ui.hstack(6,
+            ui.button("Bg Texture Image", Ui.Btn.SECONDARY, 36) {
+                host.pickStudioImage { imgPath ->
+                    if (imgPath != null) {
+                        s.bgImagePath = imgPath
+                        liveApply()
+                    }
+                }
+            },
+            ui.button("Clear Bg Img", Ui.Btn.SECONDARY, 36) { s.bgImagePath = ""; liveApply() },
+            weighted = true,
+        )
         items += colorRow(ui, "Border Color", s.borderColor) { s.borderColor = it; liveApply() }
         items += sliderRow(ui, "Corner Radius", 0, 40, s.radius.coerceAtLeast(0)) { s.radius = it; liveApply() }
         items += sliderRow(ui, "Border Width", 0, 6, s.borderW) { s.borderW = it; liveApply() }
-        items += sliderRow(ui, "Padding H", 0, 32, s.padH.coerceAtLeast(0)) { s.padH = it; liveApply() }
-        items += sliderRow(ui, "Padding V", 0, 32, s.padV.coerceAtLeast(0)) { s.padV = it; liveApply() }
-        items += sliderRow(ui, "Position X", -120, 120, s.offsetX.toInt()) { s.offsetX = it.toFloat(); liveApply() }
-        items += sliderRow(ui, "Position Y", -120, 120, s.offsetY.toInt()) { s.offsetY = it.toFloat(); liveApply() }
+        items += sliderRow(ui, "Width (0 = auto)", 0, 380, s.widthDp) { s.widthDp = it; liveApply() }
+        items += sliderRow(ui, "Height (0 = auto)", 0, 380, s.heightDp) { s.heightDp = it; liveApply() }
+        items += sliderRow(ui, "Padding H", 0, 36, s.padH.coerceAtLeast(0)) { s.padH = it; liveApply() }
+        items += sliderRow(ui, "Padding V", 0, 36, s.padV.coerceAtLeast(0)) { s.padV = it; liveApply() }
+        items += sliderRow(ui, "Position X", -160, 160, s.offsetX.toInt()) { s.offsetX = it.toFloat(); liveApply() }
+        items += sliderRow(ui, "Position Y", -160, 160, s.offsetY.toInt()) { s.offsetY = it.toFloat(); liveApply() }
         items += sliderRow(ui, "Z-Index / Elevation", 0, 24, s.zIndex.coerceAtLeast(0)) { s.zIndex = it; liveApply() }
         items += sliderRow(ui, "Scale", 50, 150, s.scalePct, "%") { s.scalePct = it; liveApply() }
         items += sliderRow(ui, "Rotation", -30, 30, s.rotation, "°") { s.rotation = it; liveApply() }
@@ -898,9 +1112,51 @@ object DesignStudio {
         items += sliderRow(ui, "Shadow Depth (Z)", 0, 20, s.shadowZ) { s.shadowZ = it; liveApply() }
         items += ui.switchRow("Gradient Fill", "Blend background with accent color", s.gradient) { s.gradient = it; liveApply() }
 
+        if (target is ImageView) {
+            items += ui.hstack(6,
+                ui.button("Replace Image", Ui.Btn.SECONDARY, 38) {
+                    host.pickStudioImage { imgPath ->
+                        if (imgPath != null) {
+                            s.imgReplacePath = imgPath
+                            liveApply()
+                        }
+                    }
+                },
+                ui.button("Free Icon (Search)", Ui.Btn.PRIMARY, 38) {
+                    host.openIconPicker { iconPath ->
+                        if (iconPath != null) {
+                            s.imgReplacePath = iconPath
+                            liveApply()
+                        }
+                    }
+                },
+                weighted = true,
+            )
+            if (s.imgReplacePath.isNotBlank()) {
+                items += ui.button("Restore Original Image", Ui.Btn.SECONDARY, 34) {
+                    s.imgReplacePath = ""
+                    saveElementStyle(host, tabKey, path, s)
+                    dialog?.dismiss()
+                    host.reapplyStudioUi()
+                }
+            }
+        }
+
         if (target is TextView) {
             val effects = listOf("none", "shadow", "glow")
             items += colorRow(ui, "Text Color", s.textColor) { s.textColor = it; liveApply() }
+            items += ui.hstack(6,
+                ui.button("Font Texture Image", Ui.Btn.SECONDARY, 36) {
+                    host.pickStudioImage { imgPath ->
+                        if (imgPath != null) {
+                            s.textTexturePath = imgPath
+                            liveApply()
+                        }
+                    }
+                },
+                ui.button("Clear Font Tex", Ui.Btn.SECONDARY, 36) { s.textTexturePath = ""; liveApply() },
+                weighted = true,
+            )
             items += sliderRow(ui, "Text Size", 10, 42, if (s.textSizeSp > 0) s.textSizeSp else 15, "sp") { s.textSizeSp = it; liveApply() }
             items += ui.switchRow("Bold Text", null, s.textBold) { s.textBold = it; liveApply() }
             items += ui.switchRow("Uppercase Text", null, s.textUppercase) { s.textUppercase = it; liveApply() }

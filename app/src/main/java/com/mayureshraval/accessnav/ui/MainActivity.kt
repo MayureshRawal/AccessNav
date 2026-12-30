@@ -851,12 +851,38 @@ class MainActivity : Activity() {
                 DesignStudio.showScreenSheet(this@MainActivity, currentTab ?: Tab.RIDE)
             }
         }
+        val undoBtn = TextView(this).apply {
+            text = "↶"
+            textSize = 15f
+            typeface = ui.selectedTypeface(Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(Palette.ON_ACCENT)
+            background = ui.rounded(Accents.withAlpha(Palette.ON_ACCENT, 0x22), 12, Palette.BORDER)
+            contentDescription = "Undo"
+            isClickable = true
+            setOnClickListener { if (!DesignStudio.undo(this@MainActivity)) toast("Nothing to undo") }
+        }
+        val redoBtn = TextView(this).apply {
+            text = "↷"
+            textSize = 15f
+            typeface = ui.selectedTypeface(Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(Palette.ON_ACCENT)
+            background = ui.rounded(Accents.withAlpha(Palette.ON_ACCENT, 0x22), 12, Palette.BORDER)
+            contentDescription = "Redo"
+            isClickable = true
+            setOnClickListener { if (!DesignStudio.redo(this@MainActivity)) toast("Nothing to redo") }
+        }
         val studioBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(ui.dp(14), ui.dp(4), ui.dp(12), ui.dp(4))
             setBackgroundColor(if (editActive) Palette.ACCENT else android.graphics.Color.TRANSPARENT)
             addView(studioHint, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = ui.dp(6) })
+            if (editActive) {
+                addView(undoBtn, LinearLayout.LayoutParams(ui.dp(28), ui.dp(26)).apply { marginEnd = ui.dp(4) })
+                addView(redoBtn, LinearLayout.LayoutParams(ui.dp(28), ui.dp(26)).apply { marginEnd = ui.dp(6) })
+            }
             addView(barBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(26)).apply { marginEnd = ui.dp(6) })
             addView(editToggle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(26)).apply { marginEnd = ui.dp(6) })
             addView(dotsBtn, LinearLayout.LayoutParams(ui.dp(30), ui.dp(26)))
@@ -1491,6 +1517,31 @@ class MainActivity : Activity() {
             if (request != null) TripMapExport.finishSave(this, request, if (resultCode == RESULT_OK) data?.data else null)
             return
         }
+        if (requestCode == REQ_STUDIO_IMAGE) {
+            val cb = studioPathCallback
+            studioPathCallback = null
+            val uri = if (resultCode == RESULT_OK) data?.data else null
+            if (uri == null) { cb?.invoke(null); return }
+            try {
+                val dir = java.io.File(filesDir, "studio_textures").apply { mkdirs() }
+                val out = java.io.File(dir, "tex_${System.currentTimeMillis()}.png")
+                contentResolver.openInputStream(uri)?.use { input ->
+                    out.outputStream().use { input.copyTo(it) }
+                }
+                cb?.invoke(out.absolutePath)
+            } catch (_: Exception) {
+                cb?.invoke(null)
+                toast("Could not import image")
+            }
+            return
+        }
+        if (requestCode == REQ_ICON_PICKER) {
+            val cb = studioPathCallback
+            studioPathCallback = null
+            val path = if (resultCode == RESULT_OK) data?.getStringExtra(IconPickerActivity.EXTRA_ICON_PATH) else null
+            cb?.invoke(path)
+            return
+        }
         if (requestCode == REQ_BACKUP_CREATE || requestCode == REQ_BACKUP_OPEN || requestCode == REQ_PAPER ||
             requestCode == REQ_STYLE_EXPORT || requestCode == REQ_STYLE_IMPORT) {
             val cb = fileCallback
@@ -1770,6 +1821,31 @@ class MainActivity : Activity() {
         }
     }
 
+    private var studioPathCallback: ((String?) -> Unit)? = null
+
+    /** Picks a local image for background textures, font textures, or replacing an ImageView. */
+    fun pickStudioImage(cb: (String?) -> Unit) {
+        studioPathCallback = cb
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+        }
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, REQ_STUDIO_IMAGE)
+        } catch (_: Exception) {
+            studioPathCallback = null
+            toast("No image picker found")
+        }
+    }
+
+    /** Opens the free live Iconify icon search & color-tint subactivity. */
+    fun openIconPicker(cb: (String?) -> Unit) {
+        studioPathCallback = cb
+        @Suppress("DEPRECATION")
+        startActivityForResult(Intent(this, IconPickerActivity::class.java), REQ_ICON_PICKER)
+    }
+
     companion object {
         /** Opens the refill form for this refill id (from the "Refuelled?" notification). */
         const val EXTRA_REFILL = "refill"
@@ -1796,6 +1872,8 @@ class MainActivity : Activity() {
         private const val REQ_SCREEN_RECORD = 18
         private const val REQ_STYLE_EXPORT = 19
         private const val REQ_STYLE_IMPORT = 20
+        private const val REQ_STUDIO_IMAGE = 21
+        private const val REQ_ICON_PICKER = 22
         private const val REQ_BACKUP_CREATE = 5
         private const val REQ_BACKUP_OPEN = 6
         private const val REQ_WAKE = 7

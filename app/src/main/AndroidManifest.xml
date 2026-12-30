@@ -77,6 +77,11 @@
             android:exported="false"
             android:screenOrientation="portrait" />
 
+        <activity
+            android:name=".ui.IconPickerActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+
 
         <activity-alias
             android:name=".ui.IconBlue"
