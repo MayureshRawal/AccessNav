@@ -496,7 +496,7 @@ class Prefs(context: Context) {
 
     /** Typeface choice: system, rounded, serif, mono, condensed, or imported. */
     var fontStyle: String
-        get() = sp.getString("font_style", "system") ?: "system"
+        get() = sp.getString("font_style", "theme") ?: "theme"
         set(v) = sp.edit().putString("font_style", v).apply()
     var customFontPath: String?
         get() = sp.getString("custom_font_path", null)
@@ -844,6 +844,11 @@ class Prefs(context: Context) {
         const val THEME_GLASSMORPHIC = 9
         const val THEME_SKEUOMORPHIC = 10
         const val THEME_POLYMORPHIC = 11
+        const val THEME_Y2K_FUTURISM = 12
+        const val THEME_K_DESIGN = 13
+        const val THEME_HALFTONE = 14
+        const val THEME_HYPERBLOOM = 15
+        const val THEME_NEO_SWISS = 16
         private const val K_ACCENT = "accent"
         private const val K_AVATAR = "avatar"
         private const val K_FUEL_TANK = "fuel_tank"
@@ -943,8 +948,5 @@ class Prefs(context: Context) {
         get() = sp.getString("launch_canvas_items_json", "") ?: ""
         set(v) = sp.edit().putString("launch_canvas_items_json", v).apply()
 
-    /** Wallpaper scale mode for the launch screen: "fit", "fill", or "stretch". */
-    var launchWallpaperScale: String
-        get() = sp.getString("launch_wallpaper_scale", "fit") ?: "fit"
-        set(v) = sp.edit().putString("launch_wallpaper_scale", v).apply()
+
 }

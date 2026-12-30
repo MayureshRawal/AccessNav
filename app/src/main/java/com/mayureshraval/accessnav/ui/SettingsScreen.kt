@@ -881,12 +881,6 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 setOnClickListener { click() }
             }
 
-            fun scaleLabel(mode: String) = when (mode) {
-                "fill" -> "BG: Fill"
-                "stretch" -> "BG: Stretch"
-                else -> "BG: Fit"
-            }
-
             // Full-screen root container with full-bleed canvas behind floating top bar & collapsible bottom drawer.
             val root = android.widget.FrameLayout(host).apply {
                 setBackgroundColor(android.graphics.Color.BLACK)
@@ -963,7 +957,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                         text = "$label  ·  $sample"
                         textSize = 17f
                         setTextColor(if (cur.font == key) Palette.ACCENT else Palette.TEXT)
-                        typeface = LaunchCanvasModel.resolveTypeface(prefs, cur.copy(font = key))
+                        typeface = LaunchCanvasModel.resolveTypeface(prefs, cur.copy(font = key), ui::selectedTypeface)
                         setPadding(ui.dp(10), ui.dp(11), ui.dp(10), ui.dp(11))
                         setOnClickListener {
                             canvas.updateSelected { it.copy(font = key) }
@@ -1154,22 +1148,8 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 }
             }
 
-            // Floating top toolbar: Done/Close, Wallpaper Scale (Fit/Fill/Stretch), Tools collapse toggle!
+            // Floating toolbar above the cover-cropped wallpaper.
             lateinit var dialog: android.app.Dialog
-            val scaleBtn = ui.text(scaleLabel(prefs.launchWallpaperScale), 12f, Palette.TEXT, Ui.Weight.BOLD).apply {
-                setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8))
-                background = ui.pressable(0xCC161B22.toInt(), 18, Palette.BORDER)
-                setOnClickListener {
-                    val next = when (prefs.launchWallpaperScale) {
-                        "fit" -> "fill"
-                        "fill" -> "stretch"
-                        else -> "fit"
-                    }
-                    prefs.launchWallpaperScale = next
-                    text = scaleLabel(next)
-                    canvas.refresh()
-                }
-            }
             val toggleToolsBtn = ui.text("Tools ⌄", 12f, 0xFFFFFFFF.toInt(), Ui.Weight.BOLD).apply {
                 setPadding(ui.dp(13), ui.dp(8), ui.dp(13), ui.dp(8))
                 background = ui.pressable(Palette.ACCENT, 18, Palette.ACCENT)
@@ -1190,9 +1170,6 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 setPadding(ui.dp(12), ui.dp(14), ui.dp(12), ui.dp(8))
                 addView(closeBtn)
                 addView(View(host), LinearLayout.LayoutParams(0, 1, 1f))
-                addView(scaleBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    marginEnd = ui.dp(8)
-                })
                 addView(toggleToolsBtn)
             }
             root.addView(topBar, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
@@ -1290,6 +1267,41 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             }
             themeGrid.addView(row)
         }
+        val graphicThemes = ui.vstack(8)
+        VisualTheme.entries.chunked(2).forEach { designs ->
+            val row = LinearLayout(ui.ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            for ((index, design) in designs.withIndex()) {
+                val selected = prefs.theme == design.id
+                val card = ui.vstack(6).apply {
+                    isClickable = true
+                    isFocusable = true
+                    isSelected = selected
+                    contentDescription = "${design.title}, ${design.fontName}" +
+                        if (selected) ", selected" else ""
+                    background = ui.pressable(Palette.INSET, 13, if (selected) Palette.ACCENT else Palette.BORDER)
+                    setPadding(ui.dp(5), ui.dp(5), ui.dp(5), ui.dp(9))
+                    addView(android.widget.ImageView(ui.ctx).apply {
+                        scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                        setImageResource(design.thumbnail)
+                        background = ui.rounded(Palette.INSET, 8)
+                        clipToOutline = true
+                    }, LinearLayout.LayoutParams(-1, ui.dp(88)))
+                    addView(ui.text(design.title + if (selected) " ✓" else "", 13f, Palette.TEXT).apply {
+                        typeface = VisualTheme.typeface(host, design, android.graphics.Typeface.BOLD)
+                        setPadding(ui.dp(5), 0, ui.dp(5), 0)
+                    })
+                    addView(ui.text(design.fontName, 11f, Palette.MUTED).apply {
+                        setPadding(ui.dp(5), 0, ui.dp(5), 0)
+                    })
+                    setOnClickListener { host.setThemeChoice(design.id) }
+                }
+                row.addView(card, LinearLayout.LayoutParams(0, -2, 1f).apply {
+                    if (index == 0) marginEnd = ui.dp(8)
+                })
+            }
+            if (designs.size == 1) row.addView(View(ui.ctx), LinearLayout.LayoutParams(0, 1, 1f))
+            graphicThemes.addView(row)
+        }
         fun roleButton(label: String, role: String, selected: Int): View {
             val swatches = prefs.customThemeColors.orEmpty().split(",")
                 .mapNotNull { it.toLongOrNull(16)?.toInt() }.take(6)
@@ -1353,6 +1365,10 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             listOf(
                 ui.card(
                     ui.text("Theme", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
+                    graphicThemes,
+                    if (VisualTheme.find(prefs.theme) != null) ui.button("Preview launch wallpaper", Ui.Btn.SECONDARY, 44) {
+                        LaunchExperience.show(host, prefs)
+                    } else View(ui.ctx).apply { visibility = View.GONE },
                     themeGrid,
                     ui.vstack(
                         2,
@@ -1364,6 +1380,9 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                         ),
                     ),
                     ui.accentPicker(prefs.accent) { host.setAccentChoice(it) },
+                    if (VisualTheme.find(prefs.theme) != null) ui.button("Use theme accent", Ui.Btn.SECONDARY, 42) {
+                        host.setAccentChoice(VisualTheme.ACCENT_KEY)
+                    } else View(ui.ctx).apply { visibility = View.GONE },
                     ui.text("Custom image theme", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
                     ui.text("Choose any photo. Colours are analysed on this phone and can be customised later.", 12f, Palette.MUTED),
                     LinearLayout(ui.ctx).apply {
@@ -1399,6 +1418,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                     ui.text("Typography", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
                     ui.text("Control the typeface and how every screen reads. Imported fonts stay on this phone.", 12f, Palette.MUTED),
                     ui.button("Font style · " + when (prefs.fontStyle) {
+                        "theme" -> VisualTheme.find(prefs.theme)?.fontName ?: "System"
                         "custom" -> "Imported"
                         "rounded" -> "Rounded"
                         "serif" -> "Serif"
@@ -1407,14 +1427,14 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                         else -> "System"
                     }, Ui.Btn.SECONDARY, 42) {
                         val choices = if (prefs.customFontPath.isNullOrBlank()) {
-                            arrayOf("System", "Rounded", "Serif", "Monospace", "Condensed")
+                            arrayOf("Theme font", "System", "Rounded", "Serif", "Monospace", "Condensed")
                         } else {
-                            arrayOf("System", "Rounded", "Serif", "Monospace", "Condensed", "Imported font")
+                            arrayOf("Theme font", "System", "Rounded", "Serif", "Monospace", "Condensed", "Imported font")
                         }
                         val keys = if (prefs.customFontPath.isNullOrBlank()) {
-                            arrayOf("system", "rounded", "serif", "mono", "condensed")
+                            arrayOf("theme", "system", "rounded", "serif", "mono", "condensed")
                         } else {
-                            arrayOf("system", "rounded", "serif", "mono", "condensed", "custom")
+                            arrayOf("theme", "system", "rounded", "serif", "mono", "condensed", "custom")
                         }
                         android.app.AlertDialog.Builder(host, host.dialogTheme)
                             .setTitle("Choose font style")

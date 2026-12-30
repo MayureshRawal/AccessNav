@@ -131,7 +131,7 @@ object LaunchCanvasModel {
         return list
     }
 
-    fun resolveTypeface(prefs: Prefs, item: CanvasItem): Typeface? {
+    fun resolveTypeface(prefs: Prefs, item: CanvasItem, appTypeface: (Int) -> Typeface): Typeface? {
         val style = when {
             item.bold && item.italic -> Typeface.BOLD_ITALIC
             item.bold -> Typeface.BOLD
@@ -151,8 +151,8 @@ object LaunchCanvasModel {
             item.font == "mono" -> Typeface.create("monospace", style)
             item.font == "condensed" -> Typeface.create("sans-serif-condensed", style)
             item.font == "global" && prefs.launchFont != "global" && prefs.launchFont != "custom" ->
-                resolveTypeface(prefs, item.copy(font = prefs.launchFont))
-            else -> Typeface.create(Typeface.DEFAULT, style)
+                resolveTypeface(prefs, item.copy(font = prefs.launchFont), appTypeface)
+            else -> appTypeface(style)
         }
     }
 

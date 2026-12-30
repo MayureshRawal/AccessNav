@@ -192,7 +192,15 @@ object Palette {
     init { apply(null, Mode.DARK, Accents.DEFAULT) }
 
     fun apply(ctx: Context?, mode: Mode, accentKey: String) {
-        val spec = specs.getValue(mode)
+        val design = ctx?.let { VisualTheme.find(Prefs(it).theme) }
+        val base = specs.getValue(mode)
+        val spec = if (design == null) base else base.copy(
+            bg = design.background, surface = design.surface, sheet = design.surface,
+            navBg = design.background,
+            inset = design.background,
+            glow1Alpha = if (base.light) 0x17 else 0x28,
+            glow2Alpha = if (base.light) 0x09 else 0x15,
+        )
         val light = spec.light
         currentMode = mode
         isLight = light
@@ -232,7 +240,8 @@ object Palette {
         GLASS_BORDER = spec.glassBorder.toInt()
         TRACK = spec.track.toInt()
 
-        val a = Accents.resolve(ctx, accentKey, light)
+        val a = if (design != null && accentKey == VisualTheme.ACCENT_KEY) design.accent
+            else Accents.resolve(ctx, accentKey, light)
         ACCENT = a[0]
         ACCENT_MID = a[1]
         ACCENT_END = a[2]
@@ -306,7 +315,10 @@ class Ui(val ctx: Context) {
     private val density = ctx.resources.displayMetrics.density
     private val fontPrefs = Prefs(ctx)
 
-    private fun selectedTypeface(style: Int): Typeface {
+    internal fun selectedTypeface(style: Int): Typeface {
+        if (fontPrefs.fontStyle == "theme") {
+            VisualTheme.find(fontPrefs.theme)?.let { return VisualTheme.typeface(ctx, it, style) }
+        }
         // An imported face is active only when the rider explicitly selected it.
         // Built-in System/Rounded/Serif/etc. must never be shadowed by a stale file.
         val imported = if (fontPrefs.fontStyle == "custom") {

@@ -270,7 +270,7 @@ class MainActivity : Activity() {
         pendingRideExport?.let { outState.putBundle("rideExport", it.toBundle()) }
     }
 
-    private fun themeMode(): Palette.Mode = when (prefs.theme) {
+    private fun themeMode(): Palette.Mode = VisualTheme.find(prefs.theme)?.baseMode ?: when (prefs.theme) {
         Prefs.THEME_LIGHT -> Palette.Mode.LIGHT
         Prefs.THEME_DARK -> Palette.Mode.DARK
         Prefs.THEME_AMOLED -> Palette.Mode.AMOLED
@@ -291,6 +291,10 @@ class MainActivity : Activity() {
     fun setThemeChoice(choice: Int) {
         if (prefs.theme == choice) return
         prefs.theme = choice
+        if (VisualTheme.find(choice) != null) {
+            prefs.accent = VisualTheme.ACCENT_KEY
+            prefs.fontStyle = "theme"
+        }
         recreate()
     }
 
@@ -769,7 +773,7 @@ class MainActivity : Activity() {
             addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             addView(tabDock, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        val wallpaper = prefs.customThemeImage
+        val wallpaper = prefs.customThemeImage.takeIf { VisualTheme.launchArt(prefs) == null }
         val root = FrameLayout(this).apply {
             if (glass) {
                 addView(View(this@MainActivity).apply {

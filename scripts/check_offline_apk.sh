@@ -11,3 +11,11 @@ done
 deck=mumbai_thane_150km_v5.json
 cmp <(unzip -p "$apk" "assets/$deck") <(gzip -dc "data/flyovers/$deck.gz")
 echo 'Offline MapLibre resources and flyover pack verified'
+
+for design in y2k_futurism k_design halftone hyperbloom neo_swiss; do
+  for suffix in .ttf -OFL.txt; do
+    asset="assets/theme_fonts/$design$suffix"
+    cmp <(unzip -p "$apk" "$asset") "app/src/main/$asset"
+  done
+done
+echo 'Bundled theme fonts and licenses verified'

@@ -5,11 +5,13 @@ import android.app.Activity
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsetsController
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
@@ -18,10 +20,9 @@ import com.mayureshraval.accessnav.util.Prefs
 /** Full-image launch screen with a bottom anchored, three-second accent fill button. */
 object LaunchExperience {
     fun show(activity: Activity, prefs: Prefs) {
-        val image = prefs.customThemeImage?.takeIf { it.isNotBlank() } ?: return
-        if (loadSafeDrawable(activity, image) == null) return
+        val artwork = wallpaper(activity, prefs) ?: return
         val decor = activity.window.decorView as? ViewGroup ?: return
-        val overlay = LaunchLayout(activity, prefs).apply {
+        val overlay = LaunchLayout(activity, prefs, artwork).apply {
             layoutParams = ViewGroup.LayoutParams(-1, -1)
             isClickable = true
             playTextAnimation()
@@ -29,6 +30,7 @@ object LaunchExperience {
         val button = overlay.button
         val fill = overlay.fill
 
+        val restoreBars = useLightIcons(decor)
         decor.addView(overlay)
         var finished = false
         val handler = Handler(Looper.getMainLooper())
@@ -63,9 +65,30 @@ object LaunchExperience {
             override fun onViewDetachedFromWindow(v: View) {
                 handler.removeCallbacksAndMessages(null)
                 animator?.cancel()
+                restoreBars()
             }
         })
     }
+
+    @Suppress("DEPRECATION")
+    private fun useLightIcons(decor: View): () -> Unit {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val controller = decor.windowInsetsController ?: return {}
+            val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            val saved = controller.systemBarsAppearance and mask
+            controller.setSystemBarsAppearance(0, mask)
+            return { controller.setSystemBarsAppearance(saved, mask) }
+        }
+        val saved = decor.systemUiVisibility
+        val mask = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        decor.systemUiVisibility = saved and mask.inv()
+        return { decor.systemUiVisibility = saved }
+    }
+
+    internal fun wallpaper(context: android.content.Context, prefs: Prefs): android.graphics.drawable.Drawable? =
+        VisualTheme.launchArt(prefs)?.let { context.getDrawable(it.wallpaper) }
+            ?: prefs.customThemeImage?.takeIf { it.isNotBlank() }?.let { loadSafeDrawable(context, it) }
 
     /** Eagerly opens and decodes an image URI so stale restored content:// URIs never throw in ImageView.onMeasure(). */
     internal fun loadSafeDrawable(context: android.content.Context, uriStr: String): android.graphics.drawable.Drawable? {
@@ -83,7 +106,13 @@ object LaunchExperience {
  * Multi-layer launch layout used identically at launch and inside the Canvas Design Studio.
  * Supports unlimited text layers, buttons, and added image overlays with per-item styling.
  */
-internal class LaunchLayout(context: android.content.Context, private val prefs: Prefs) : FrameLayout(context) {
+internal class LaunchLayout(
+    context: android.content.Context,
+    private val prefs: Prefs,
+    artwork: android.graphics.drawable.Drawable? = LaunchExperience.wallpaper(context, prefs),
+) : FrameLayout(context) {
+    private val typography = Ui(context)
+    private val theme = VisualTheme.launchArt(prefs)
     private val density = resources.displayMetrics.density
     private fun dp(value: Int) = (value * density + .5f).toInt()
     private val itemViews = ArrayList<Pair<CanvasItem, View>>()
@@ -96,28 +125,22 @@ internal class LaunchLayout(context: android.content.Context, private val prefs:
         private set
 
     private val backdrop = ImageView(context).apply {
+        scaleType = ImageView.ScaleType.CENTER_CROP
         setBackgroundColor(prefs.customThemeBackground.takeIf { it != 0 } ?: Color.BLACK)
-        prefs.customThemeImage?.takeIf { it.isNotBlank() }?.let { uriStr ->
-            LaunchExperience.loadSafeDrawable(context, uriStr)?.let { setImageDrawable(it) }
+        setImageDrawable(artwork)
+        if (theme != null) {
+            foreground = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0xBB050713.toInt(), 0x00050713, 0xD0050713.toInt()))
         }
-    }
-
-    private fun applyWallpaperScale() {
-        backdrop.scaleType = when (prefs.launchWallpaperScale) {
-            "fill" -> ImageView.ScaleType.CENTER_CROP
-            "stretch" -> ImageView.ScaleType.FIT_XY
-            else -> ImageView.ScaleType.FIT_CENTER
-        }
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
     init {
-        applyWallpaperScale()
         addView(backdrop, LayoutParams(-1, -1))
         refresh()
     }
 
     fun refresh(overrideItems: List<CanvasItem>? = null) {
-        applyWallpaperScale()
         if (overrideItems != null) items = overrideItems.toMutableList()
         else items = LaunchCanvasModel.load(prefs)
 
@@ -125,8 +148,8 @@ internal class LaunchLayout(context: android.content.Context, private val prefs:
         itemViews.clear()
         val colors = prefs.customThemeColors.orEmpty().split(",")
             .mapNotNull { it.toLongOrNull(16)?.toInt() }
-        val accent = colors.getOrNull(0) ?: 0xFF19D66B.toInt()
-        val secondary = prefs.customThemeSecondary.takeIf { it != 0 } ?: colors.getOrNull(1) ?: accent
+        val accent = theme?.accent?.get(0) ?: colors.getOrNull(0) ?: 0xFF19D66B.toInt()
+        val secondary = theme?.accent?.get(2) ?: prefs.customThemeSecondary.takeIf { it != 0 } ?: colors.getOrNull(1) ?: accent
 
         var primaryButton: FrameLayout? = null
         var primaryFill: View? = null
@@ -139,7 +162,7 @@ internal class LaunchLayout(context: android.content.Context, private val prefs:
                     letterSpacing = if (item.bold) .06f else .03f
                     setTextColor(item.color)
                     gravity = Gravity.CENTER
-                    typeface = LaunchCanvasModel.resolveTypeface(prefs, item)
+                    typeface = LaunchCanvasModel.resolveTypeface(prefs, item, typography::selectedTypeface)
                     if (item.shadow && item.shadowRadius > 0f) {
                         setShadowLayer(dp(item.shadowRadius.toInt()).toFloat(), 0f, dp(2).toFloat(), 0xCC000000.toInt())
                     } else {
@@ -171,7 +194,9 @@ internal class LaunchLayout(context: android.content.Context, private val prefs:
                     val fillView = View(context).apply {
                         background = GradientDrawable(
                             GradientDrawable.Orientation.LEFT_RIGHT,
-                            intArrayOf(accent, secondary, accent),
+                            if (theme == null) intArrayOf(accent, secondary, accent)
+                            else intArrayOf(Accents.blend(accent, Color.BLACK, .53f),
+                                Accents.blend(secondary, Color.BLACK, .53f), Accents.blend(accent, Color.BLACK, .53f)),
                         ).apply { cornerRadius = dp(40).toFloat() }
                     }
                     btn.addView(fillView, FrameLayout.LayoutParams(0, -1, Gravity.START))
@@ -181,7 +206,7 @@ internal class LaunchLayout(context: android.content.Context, private val prefs:
                         gravity = Gravity.CENTER
                         setTextColor(item.color)
                         textSize = (14f * item.scale).coerceIn(9f, 44f)
-                        typeface = LaunchCanvasModel.resolveTypeface(prefs, item)
+                        typeface = LaunchCanvasModel.resolveTypeface(prefs, item, typography::selectedTypeface)
                         if (item.shadow && item.shadowRadius > 0f) {
                             setShadowLayer(dp(item.shadowRadius.toInt()).toFloat(), 0f, dp(1).toFloat(), 0x99000000.toInt())
                         }
