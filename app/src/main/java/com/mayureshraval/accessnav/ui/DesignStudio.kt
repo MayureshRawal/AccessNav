@@ -144,6 +144,7 @@ object DesignStudio {
         var imgReplacePath: String = "",
         var borderColor: Int = 0,
         var borderW: Int = 0,
+        var borderRadius: Int = -1, // -1 = follow corner radius
         var radius: Int = -1,
         var padH: Int = -1,
         var padV: Int = -1,
@@ -158,6 +159,8 @@ object DesignStudio {
         var shadowX: Int = 0,
         var shadowY: Int = 0,
         var shadowZ: Int = 0,
+        var shadowSpread: Int = 0,
+        var shadowColor: Int = 0,
         var gradient: Boolean = false,
         var textSizeSp: Int = 0, // 0 = unchanged
         var textBold: Boolean = false,
@@ -346,11 +349,12 @@ object DesignStudio {
         put("bg", s.bgColor); put("bgt", s.bgTransparent); put("bga", s.bgAlphaPct)
         put("bgi", s.bgImagePath); put("fg", s.textColor); put("ttp", s.textTexturePath)
         put("irp", s.imgReplacePath); put("bc", s.borderColor)
-        put("bw", s.borderW); put("r", s.radius); put("ph", s.padH); put("pv", s.padV)
+        put("bw", s.borderW); put("br", s.borderRadius); put("r", s.radius); put("ph", s.padH); put("pv", s.padV)
         put("wd", s.widthDp); put("hd", s.heightDp)
         put("ox", s.offsetX.toDouble()); put("oy", s.offsetY.toDouble())
         put("zi", s.zIndex); put("sc", s.scalePct); put("rot", s.rotation); put("al", s.alphaPct)
-        put("sx", s.shadowX); put("sy", s.shadowY); put("sz", s.shadowZ); put("gr", s.gradient)
+        put("sx", s.shadowX); put("sy", s.shadowY); put("sz", s.shadowZ)
+        put("shs", s.shadowSpread); put("shc", s.shadowColor); put("gr", s.gradient)
         put("ts", s.textSizeSp); put("tb", s.textBold); put("tu", s.textUppercase)
         put("te", s.textEffect); put("h", s.hidden)
     }
@@ -365,6 +369,7 @@ object DesignStudio {
         imgReplacePath = o.optString("irp", ""),
         borderColor = o.optInt("bc", 0),
         borderW = o.optInt("bw", 0),
+        borderRadius = o.optInt("br", -1),
         radius = o.optInt("r", -1),
         padH = o.optInt("ph", -1),
         padV = o.optInt("pv", -1),
@@ -379,6 +384,8 @@ object DesignStudio {
         shadowX = o.optInt("sx", 0),
         shadowY = o.optInt("sy", 0),
         shadowZ = o.optInt("sz", 0),
+        shadowSpread = o.optInt("shs", 0),
+        shadowColor = o.optInt("shc", 0),
         gradient = o.optBoolean("gr", false),
         textSizeSp = o.optInt("ts", 0),
         textBold = o.optBoolean("tb", false),
@@ -543,31 +550,87 @@ object DesignStudio {
         shadowXdp: Int,
         shadowYdp: Int,
         shadowZdp: Int,
+        borderRadiusDp: Int = -1,
+        shadowColor: Int = 0,
+        shadowSpreadDp: Int = 0,
     ): Drawable {
         val r = radiusDp * density
+        val effBorderR = (if (borderRadiusDp >= 0) borderRadiusDp else radiusDp) * density
+        val strokePx = if (borderWdp > 0 && Color.alpha(borderColor) > 0) (borderWdp * density).toInt().coerceAtLeast(1) else 0
+        val sameRadius = effBorderR == r
+
         val face = if (endColor != null && endColor != fill) {
             GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(fill, endColor))
         } else {
             GradientDrawable().apply { setColor(fill) }
         }
         face.cornerRadius = r
-        if (borderWdp > 0 && Color.alpha(borderColor) > 0) {
-            face.setStroke((borderWdp * density).toInt().coerceAtLeast(1), borderColor)
+        if (strokePx > 0 && sameRadius) {
+            face.setStroke(strokePx, borderColor)
         }
-        if (shadowZdp <= 0 && shadowXdp == 0 && shadowYdp == 0) return face
-        val sh = GradientDrawable().apply {
-            setColor(0x55000000)
-            cornerRadius = r
+
+        val borderRim: Drawable? = if (strokePx > 0 && !sameRadius) {
+            GradientDrawable().apply {
+                setColor(Color.TRANSPARENT)
+                cornerRadius = effBorderR
+                setStroke(strokePx, borderColor)
+            }
+        } else null
+
+        val hasShadow = shadowZdp > 0 || shadowSpreadDp != 0 || shadowXdp != 0 || shadowYdp != 0
+        if (!hasShadow) {
+            return if (borderRim != null) LayerDrawable(arrayOf<Drawable>(face, borderRim)) else face
         }
+
+        val baseCol = if (shadowColor != 0) (shadowColor and 0x00FFFFFF) else 0x000000
         val sx = (shadowXdp * density).toInt()
         val sy = (shadowYdp * density).toInt()
-        val padL = (-sx).coerceAtLeast(0)
-        val padT = (-sy).coerceAtLeast(0)
-        val padR = sx.coerceAtLeast(0)
-        val padB = sy.coerceAtLeast(0)
-        return LayerDrawable(arrayOf<Drawable>(sh, face)).apply {
-            setLayerInset(0, sx.coerceAtLeast(0), sy.coerceAtLeast(0), (-sx).coerceAtLeast(0), (-sy).coerceAtLeast(0))
-            setLayerInset(1, padL, padT, padR, padB)
+        val spreadPx = (shadowSpreadDp * density).toInt()
+        val blurPx = (shadowZdp * density).toInt().coerceAtLeast(0)
+        // Shadow starts right after the border stroke: expand shadow box outward by spread + stroke + blur
+        val outerExpand = (spreadPx + strokePx + blurPx).coerceAtLeast(0)
+        val faceL = (outerExpand - sx).coerceAtLeast(0)
+        val faceT = (outerExpand - sy).coerceAtLeast(0)
+        val faceR = (outerExpand + sx).coerceAtLeast(0)
+        val faceB = (outerExpand + sy).coerceAtLeast(0)
+
+        val layers = mutableListOf<Drawable>()
+        val insets = mutableListOf<IntArray>()
+
+        // Soft multi-layer outer blur halo (outermost -> innermost) starting after border
+        val haloSteps = if (blurPx > 0) 3 else 1
+        val shadowR = effBorderR
+        for (step in haloSteps downTo 1) {
+            val frac = step.toFloat() / haloSteps.toFloat()
+            val alpha = if (shadowColor != 0) {
+                (0x99 * (1.15f - frac * 0.72f)).toInt().coerceIn(22, 0xCC)
+            } else {
+                (0x66 * (1.1f - frac * 0.70f)).toInt().coerceIn(18, 0x88)
+            }
+            val expand = (spreadPx + strokePx + (blurPx * frac)).toInt()
+            val shL = (faceL - expand + sx).coerceAtLeast(0)
+            val shT = (faceT - expand + sy).coerceAtLeast(0)
+            val shR = (faceR - expand - sx).coerceAtLeast(0)
+            val shB = (faceB - expand - sy).coerceAtLeast(0)
+            layers += GradientDrawable().apply {
+                setColor((alpha shl 24) or baseCol)
+                cornerRadius = (shadowR + (expand.coerceAtLeast(0) * 0.35f)).coerceAtLeast(0f)
+            }
+            insets += intArrayOf(shL, shT, shR, shB)
+        }
+
+        layers += face
+        insets += intArrayOf(faceL, faceT, faceR, faceB)
+        if (borderRim != null) {
+            layers += borderRim
+            insets += intArrayOf(faceL, faceT, faceR, faceB)
+        }
+
+        return LayerDrawable(layers.toTypedArray()).apply {
+            for (i in insets.indices) {
+                val ins = insets[i]
+                setLayerInset(i, ins[0], ins[1], ins[2], ins[3])
+            }
         }
     }
 
@@ -715,13 +778,15 @@ object DesignStudio {
             v.setPadding(ph, pv, ph, pv)
         }
         val r = if (s.radius >= 0) s.radius else detectCornerRadiusDp(v, density)
+        val effBorderR = if (s.borderRadius >= 0) s.borderRadius else r
         val bCol = if (s.borderColor != 0) s.borderColor else Palette.ACCENT
+        val hasShadow = s.shadowZ > 0 || s.shadowSpread != 0 || s.shadowX != 0 || s.shadowY != 0
         when {
             s.bgTransparent -> {
                 v.background = if (s.borderW > 0) {
                     GradientDrawable().apply {
                         setColor(Color.TRANSPARENT)
-                        cornerRadius = r * density
+                        cornerRadius = effBorderR * density
                         setStroke((s.borderW * density).toInt().coerceAtLeast(1), bCol)
                     }
                 } else null
@@ -738,18 +803,24 @@ object DesignStudio {
                     v.background = if (s.borderW > 0) {
                         val rim = GradientDrawable().apply {
                             setColor(Color.TRANSPARENT)
-                            cornerRadius = r * density
+                            cornerRadius = effBorderR * density
                             setStroke((s.borderW * density).toInt().coerceAtLeast(1), bCol)
                         }
                         LayerDrawable(arrayOf<Drawable>(tex, rim))
                     } else tex
                 }
             }
-            s.bgColor != 0 || s.borderW > 0 || s.shadowZ > 0 -> {
+            s.bgColor != 0 || s.borderW > 0 || hasShadow -> {
                 val alphaByte = (s.bgAlphaPct.coerceIn(0, 100) * 255 / 100)
                 val fill = if (s.bgColor != 0) Accents.withAlpha(s.bgColor, alphaByte) else Color.TRANSPARENT
                 val end = if (s.gradient && s.bgColor != 0) Accents.withAlpha(Accents.blend(s.bgColor, Palette.ACCENT, 0.35f), alphaByte) else null
-                v.background = buildBoxDrawable(density, fill, end, r, s.borderW, bCol, s.shadowX, s.shadowY, s.shadowZ)
+                v.background = buildBoxDrawable(
+                    density, fill, end, r, s.borderW, bCol,
+                    s.shadowX, s.shadowY, s.shadowZ,
+                    borderRadiusDp = s.borderRadius,
+                    shadowColor = s.shadowColor,
+                    shadowSpreadDp = s.shadowSpread,
+                )
             }
             s.radius >= 0 -> {
                 // Mutate existing drawable corner radius in place so the original surface/theme fill is preserved!
@@ -757,8 +828,14 @@ object DesignStudio {
                 v.background?.invalidateSelf()
             }
         }
-        // Override hardcoded ViewOutlineProvider clipping (e.g., YT Music card's fixed 20dp outline)
-        if (s.radius >= 0) {
+        if (hasShadow) {
+            v.clipToOutline = false
+            (v.parent as? ViewGroup)?.let { p ->
+                p.clipChildren = false
+                p.clipToPadding = false
+            }
+        } else if (s.radius >= 0) {
+            // Override hardcoded ViewOutlineProvider clipping (e.g., YT Music card's fixed 20dp outline)
             val rPx = s.radius * density
             v.outlineProvider = object : android.view.ViewOutlineProvider() {
                 override fun getOutline(view: View, outline: android.graphics.Outline) {
@@ -1067,7 +1144,11 @@ object DesignStudio {
             // Keep highlight outline visible during live edits
             target.foreground = GradientDrawable().apply {
                 setColor(0x1438E8FF)
-                val hlR = if (s.radius >= 0) s.radius else detectCornerRadiusDp(target, density)
+                val hlR = when {
+                    s.borderRadius >= 0 -> s.borderRadius
+                    s.radius >= 0 -> s.radius
+                    else -> detectCornerRadiusDp(target, density)
+                }
                 cornerRadius = hlR * density
                 setStroke((2f * density).toInt().coerceAtLeast(2), Palette.ACCENT)
             }
@@ -1261,6 +1342,50 @@ object DesignStudio {
             ),
         )
         items += sliderRow(ui, "Border Width", 0, 6, s.borderW) { s.borderW = it; liveApply() }
+        val initBorderR = if (s.borderRadius >= 0) s.borderRadius else realRadius
+        val borderRValTv = ui.text(if (s.borderRadius >= 0) "${s.borderRadius}dp" else "Auto (${realRadius}dp)", 12f, Palette.ACCENT_SOFT, Ui.Weight.BOLD)
+        val borderRSeek = SeekBar(ui.ctx).apply {
+            ui.styleSlider(this)
+            max = 40
+            progress = initBorderR.coerceIn(0, 40)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        s.borderRadius = p
+                        borderRValTv.text = "${p}dp"
+                        liveApply()
+                    }
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        items += ui.vstack(4,
+            ui.hstack(8, ui.text("Border Radius", 12.5f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM), ui.spring(), borderRValTv),
+            borderRSeek,
+            ui.hstack(4,
+                ui.button("Match Corner", Ui.Btn.SECONDARY, 30) {
+                    s.borderRadius = -1
+                    val follow = if (s.radius >= 0) s.radius else realRadius
+                    borderRSeek.progress = follow.coerceIn(0, 40)
+                    borderRValTv.text = "Auto (${follow}dp)"
+                    liveApply()
+                },
+                ui.button("Square (0)", Ui.Btn.SECONDARY, 30) {
+                    s.borderRadius = 0
+                    borderRSeek.progress = 0
+                    borderRValTv.text = "0dp"
+                    liveApply()
+                },
+                ui.button("Round (20)", Ui.Btn.SECONDARY, 30) {
+                    s.borderRadius = 20
+                    borderRSeek.progress = 20
+                    borderRValTv.text = "20dp"
+                    liveApply()
+                },
+                weighted = true,
+            ),
+        )
         items += sliderRow(ui, "Width (0 = auto)", 0, 380, s.widthDp) { s.widthDp = it; liveApply() }
         items += sliderRow(ui, "Height (0 = auto)", 0, 380, s.heightDp) { s.heightDp = it; liveApply() }
         items += sliderRow(ui, "Padding H", 0, 36, s.padH.coerceAtLeast(0)) { s.padH = it; liveApply() }
@@ -1271,9 +1396,11 @@ object DesignStudio {
         items += sliderRow(ui, "Scale", 50, 150, s.scalePct, "%") { s.scalePct = it; liveApply() }
         items += sliderRow(ui, "Rotation", -30, 30, s.rotation, "°") { s.rotation = it; liveApply() }
         items += sliderRow(ui, "Opacity", 15, 100, s.alphaPct, "%") { s.alphaPct = it; liveApply() }
-        items += sliderRow(ui, "Shadow X", -12, 12, s.shadowX) { s.shadowX = it; liveApply() }
-        items += sliderRow(ui, "Shadow Y", -12, 14, s.shadowY) { s.shadowY = it; liveApply() }
-        items += sliderRow(ui, "Shadow Depth (Z)", 0, 20, s.shadowZ) { s.shadowZ = it; liveApply() }
+        items += colorRow(ui, "Shadow Color", s.shadowColor) { s.shadowColor = it; liveApply() }
+        items += sliderRow(ui, "Shadow Spread (Shrink / Grow)", -12, 24, s.shadowSpread) { s.shadowSpread = it; liveApply() }
+        items += sliderRow(ui, "Shadow X (Move)", -16, 16, s.shadowX) { s.shadowX = it; liveApply() }
+        items += sliderRow(ui, "Shadow Y (Move)", -16, 16, s.shadowY) { s.shadowY = it; liveApply() }
+        items += sliderRow(ui, "Shadow Blur / Depth (Z)", 0, 24, s.shadowZ) { s.shadowZ = it; liveApply() }
         items += ui.switchRow("Gradient Fill", "Blend background with accent color", s.gradient) { s.gradient = it; liveApply() }
 
         if (target is TextView) {
@@ -1626,10 +1753,25 @@ object DesignStudio {
 
     fun showTabBarStudioSheet(host: MainActivity) {
         val ui = host.ui
+        val screenH = host.resources.displayMetrics.heightPixels
+        val sheetH = (screenH * 0.46f).toInt()
+        val miniH = ui.dp(54)
         val t = tokens(host).copy()
         val order = t.tabOrder.toMutableList()
-        var dialog: android.app.Dialog? = null
         val styles = listOf("dock", "pill", "floating", "flat")
+        var pushedThisSession = false
+        var collapsed = false
+
+        fun applyLive() {
+            if (!pushedThisSession) {
+                pushHistory(host)
+                pushedThisSession = true
+            }
+            t.tabOrder = order.toList()
+            saveTokens(host, t, recordHistory = false)
+            host.refreshTabBarLive()
+        }
+
         val listHost = ui.vstack(6)
         fun renderTabs() {
             listHost.removeAllViews()
@@ -1638,59 +1780,144 @@ object DesignStudio {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                     background = ui.rounded(Palette.INSET, 12, Palette.BORDER)
-                    setPadding(ui.dp(12), ui.dp(6), ui.dp(8), ui.dp(6))
-                    addView(ui.text(name, 13f, Palette.TEXT, Ui.Weight.BOLD),
+                    setPadding(ui.dp(12), ui.dp(5), ui.dp(8), ui.dp(5))
+                    addView(ui.text(name, 12.5f, Palette.TEXT, Ui.Weight.BOLD),
                         LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                    addView(ui.button("↑", Ui.Btn.SECONDARY, 32) {
-                        if (idx > 0) { val tmp = order[idx - 1]; order[idx - 1] = order[idx]; order[idx] = tmp; renderTabs() }
+                    addView(ui.button("↑", Ui.Btn.SECONDARY, 30) {
+                        if (idx > 0) { val tmp = order[idx - 1]; order[idx - 1] = order[idx]; order[idx] = tmp; renderTabs(); applyLive() }
                     }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
-                        LinearLayout.LayoutParams(ui.dp(36), ui.dp(32)).apply { marginEnd = ui.dp(4) })
-                    addView(ui.button("↓", Ui.Btn.SECONDARY, 32) {
-                        if (idx < order.lastIndex) { val tmp = order[idx + 1]; order[idx + 1] = order[idx]; order[idx] = tmp; renderTabs() }
+                        LinearLayout.LayoutParams(ui.dp(34), ui.dp(30)).apply { marginEnd = ui.dp(4) })
+                    addView(ui.button("↓", Ui.Btn.SECONDARY, 30) {
+                        if (idx < order.lastIndex) { val tmp = order[idx + 1]; order[idx + 1] = order[idx]; order[idx] = tmp; renderTabs(); applyLive() }
                     }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
-                        LinearLayout.LayoutParams(ui.dp(36), ui.dp(32)))
+                        LinearLayout.LayoutParams(ui.dp(34), ui.dp(30)))
                 }
                 listHost.addView(row)
             }
         }
         renderTabs()
-        dialog = ui.sheet(
-            ui.vstack(
-                11,
-                ui.title("Bottom Bar Studio", 20f),
-                ui.text("Reorder navigation tabs and customize bar shape, colors, icons, borders & elevation.", 12f, Palette.MUTED),
-                listHost,
-                ui.text("Bar Style", 12.5f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM),
-                ui.segmented(styles, styles.indexOf(t.tabStyle).coerceAtLeast(0), padDp = 6, fill = true) { t.tabStyle = styles[it] },
-                ui.switchRow("Show Text Labels", "Hide for clean icon-only bar", t.tabShowLabels) { t.tabShowLabels = it },
-                sliderRow(ui, "Bar Corner Radius", 0, 36, t.tabRadius) { t.tabRadius = it },
-                sliderRow(ui, "Icon Size", 16, 30, t.tabIconSize) { t.tabIconSize = it },
-                sliderRow(ui, "Tab Padding V", 2, 16, t.tabPadV) { t.tabPadV = it },
-                sliderRow(ui, "Border Width", 0, 4, t.tabBorderW) { t.tabBorderW = it },
-                sliderRow(ui, "Elevation (Z)", 0, 20, t.tabElevation) { t.tabElevation = it },
-                colorRow(ui, "Bar Background", t.tabBg) { t.tabBg = it },
-                colorRow(ui, "Active Pill Bg", t.tabActiveBg) { t.tabActiveBg = it },
-                colorRow(ui, "Active Icon/Text", t.tabActiveFg) { t.tabActiveFg = it },
-                colorRow(ui, "Inactive Icon/Text", t.tabInactiveFg) { t.tabInactiveFg = it },
-                ui.hstack(8,
-                    ui.button("Apply Bar", Ui.Btn.PRIMARY, 46) {
-                        t.tabOrder = order
-                        saveTokens(host, t)
-                        dialog?.dismiss()
-                        host.reapplyStudioUi()
-                    },
-                    ui.button("Reset", Ui.Btn.SECONDARY, 46) {
-                        t.tabOrder = DEFAULT_TAB_ORDER
-                        t.tabStyle = "dock"; t.tabRadius = 20; t.tabPadV = 7
-                        t.tabBorderW = 1; t.tabElevation = 6; t.tabShowLabels = true; t.tabIconSize = 21
-                        t.tabBg = 0; t.tabActiveBg = 0; t.tabActiveFg = 0; t.tabInactiveFg = 0
-                        saveTokens(host, t)
-                        dialog?.dismiss()
-                        host.reapplyStudioUi()
-                    },
-                    weighted = true,
-                ),
-            ),
+
+        val headerRow = ui.hstack(6,
+            ui.title("Bottom Bar Studio", 16f),
+            ui.spring(),
+            ui.button("Reset", Ui.Btn.SECONDARY, 32) {
+                t.tabOrder = DEFAULT_TAB_ORDER
+                t.tabStyle = "dock"; t.tabRadius = 20; t.tabPadV = 7
+                t.tabBorderW = 1; t.tabElevation = 6; t.tabShowLabels = true; t.tabIconSize = 21
+                t.tabBg = 0; t.tabActiveBg = 0; t.tabActiveFg = 0; t.tabInactiveFg = 0
+                order.clear(); order.addAll(DEFAULT_TAB_ORDER)
+                saveTokens(host, t)
+                clearAllElementStyles(host, "_TABBAR_")
+                host.refreshTabBarLive()
+                renderTabs()
+            }.apply { setPadding(ui.dp(10), 0, ui.dp(10), 0) },
+            ui.button("Done", Ui.Btn.PRIMARY, 32) {
+                host.mountTabBarSheet(null, 0)
+            }.apply { setPadding(ui.dp(12), 0, ui.dp(12), 0) },
         )
+
+        val body = ui.vstack(9,
+            headerRow,
+            ui.text("Bar is pushed above — tap the bar or any tab/icon/label above to style it directly.", 11.5f, Palette.MUTED),
+            ui.text("Bar Style", 12.5f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM),
+            ui.segmented(styles, styles.indexOf(t.tabStyle).coerceAtLeast(0), padDp = 6, fill = true) { t.tabStyle = styles[it]; applyLive() },
+            ui.switchRow("Show Text Labels", "Hide for clean icon-only bar", t.tabShowLabels) { t.tabShowLabels = it; applyLive() },
+            sliderRow(ui, "Bar Corner Radius", 0, 36, t.tabRadius) { t.tabRadius = it; applyLive() },
+            sliderRow(ui, "Icon Size", 16, 30, t.tabIconSize) { t.tabIconSize = it; applyLive() },
+            sliderRow(ui, "Tab Padding V", 2, 16, t.tabPadV) { t.tabPadV = it; applyLive() },
+            sliderRow(ui, "Border Width", 0, 4, t.tabBorderW) { t.tabBorderW = it; applyLive() },
+            sliderRow(ui, "Elevation (Z)", 0, 20, t.tabElevation) { t.tabElevation = it; applyLive() },
+            colorRow(ui, "Bar Background", t.tabBg) { t.tabBg = it; applyLive() },
+            colorRow(ui, "Active Pill Bg", t.tabActiveBg) { t.tabActiveBg = it; applyLive() },
+            colorRow(ui, "Active Icon/Text", t.tabActiveFg) { t.tabActiveFg = it; applyLive() },
+            colorRow(ui, "Inactive Icon/Text", t.tabInactiveFg) { t.tabInactiveFg = it; applyLive() },
+            ui.text("Reorder Tabs", 12.5f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM),
+            listHost,
+        ).apply {
+            setPadding(ui.dp(16), ui.dp(6), ui.dp(16), ui.dp(18))
+        }
+
+        val contentScroll = ScrollView(host).apply {
+            isVerticalScrollBarEnabled = false
+            addView(body)
+        }
+        val handleChevron = ui.text("⌄", 16f, Palette.MUTED, Ui.Weight.BOLD)
+        val handleTitle = ui.text("Bottom Bar Studio · Tap to expand", 12f, Palette.TEXT_SOFT, Ui.Weight.BOLD).apply { visibility = View.GONE }
+        val handleBar = LinearLayout(host).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(ui.dp(14), ui.dp(6), ui.dp(14), ui.dp(4))
+            addView(
+                View(host).apply { background = ui.rounded(Palette.BORDER, 3) },
+                LinearLayout.LayoutParams(ui.dp(40), ui.dp(4)).apply { bottomMargin = ui.dp(3) },
+            )
+            addView(
+                LinearLayout(host).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(handleTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    addView(handleChevron)
+                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+            )
+        }
+
+        val sheetRoot = LinearLayout(host).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Palette.SHEET)
+                val r = ui.dp(22).toFloat()
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+                setStroke(ui.dp(1), Palette.BORDER)
+            }
+            addView(handleBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(contentScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        }
+
+        fun setCollapsed(collapse: Boolean) {
+            collapsed = collapse
+            contentScroll.visibility = if (collapse) View.GONE else View.VISIBLE
+            handleTitle.visibility = if (collapse) View.VISIBLE else View.GONE
+            handleChevron.text = if (collapse) "⌃" else "⌄"
+            host.setTabBarSheetHeight(if (collapse) miniH else sheetH)
+        }
+
+        var handleDownY = 0f
+        @Suppress("ClickableViewAccessibility")
+        handleBar.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { handleDownY = ev.rawY; true }
+                MotionEvent.ACTION_UP -> {
+                    val dy = ev.rawY - handleDownY
+                    when {
+                        dy > ui.dp(24) -> setCollapsed(true)
+                        dy < -ui.dp(24) -> setCollapsed(false)
+                        else -> setCollapsed(!collapsed)
+                    }
+                    true
+                }
+                else -> true
+            }
+        }
+
+        host.mountTabBarSheet(sheetRoot, sheetH)
+    }
+
+    /** Re-applies per-element styles on the bottom bar and makes it tappable to inspect when editing. */
+    fun bindTabBarInspector(host: MainActivity, tabBarRoot: View, interactive: Boolean) {
+        val density = host.resources.displayMetrics.density
+        val savedMap = elementStyles(host, "_TABBAR_")
+        fun walk(v: View, path: String) {
+            savedMap[path]?.let { applySingleElementStyle(v, it, density) }
+            if (interactive) {
+                v.setOnClickListener {
+                    showElementInspectorSheet(host, "_TABBAR_", path, v)
+                }
+            }
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) walk(v.getChildAt(i), "$path.$i")
+            }
+        }
+        walk(tabBarRoot, "bar")
     }
 }

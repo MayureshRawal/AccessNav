@@ -45,6 +45,8 @@ class MainActivity : Activity() {
     private lateinit var content: FrameLayout
     private lateinit var tabBar: LinearLayout
     private lateinit var tabDock: FrameLayout
+    private lateinit var tabBarSheetSlot: FrameLayout
+    internal var tabBarEditActive: Boolean = false
     private var navInset = 0
 
     /** Without the tab bar (Setup or immersive Ride mode), the page itself keeps clear of the gesture bar. */
@@ -798,6 +800,7 @@ class MainActivity : Activity() {
             tabBar.addView(item, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             tabViews += tab to item
         }
+        DesignStudio.bindTabBarInspector(this, tabBar, interactive = DesignStudio.editMode || tabBarEditActive)
         // Dedicated slim Studio Bar ABOVE content — zero overlap with avatar, ! button, or Maps search!
         val editActive = DesignStudio.editMode
         val studioHint = ui.text(
@@ -887,11 +890,13 @@ class MainActivity : Activity() {
             addView(editToggle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(26)).apply { marginEnd = ui.dp(6) })
             addView(dotsBtn, LinearLayout.LayoutParams(ui.dp(30), ui.dp(26)))
         }
+        tabBarSheetSlot = FrameLayout(this).apply { visibility = View.GONE }
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(studioBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(34)))
             addView(content, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             addView(tabDock, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(tabBarSheetSlot, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0))
         }
         val wallpaper = prefs.customThemeImage.takeIf { VisualTheme.launchArt(prefs) == null }
         val root = FrameLayout(this).apply {
@@ -934,6 +939,110 @@ class MainActivity : Activity() {
         tabViews.clear()
         setContentView(buildRoot())
         showTab(activeTab, recordHistory = false)
+    }
+
+    /** Mounts (or closes when null) the collapsible Bottom Bar Studio directly below tabDock, pushing the bar above it. */
+    internal fun mountTabBarSheet(view: View?, heightPx: Int) {
+        if (!::tabBarSheetSlot.isInitialized) return
+        tabBarSheetSlot.removeAllViews()
+        if (view == null) {
+            tabBarEditActive = false
+            tabBarSheetSlot.visibility = View.GONE
+            tabBarSheetSlot.layoutParams = (tabBarSheetSlot.layoutParams as LinearLayout.LayoutParams).apply { height = 0 }
+            val dt = DesignStudio.tokens(this)
+            val sidePad = if (dt.tabStyle == "floating" || dt.tabStyle == "pill") 14 else 8
+            tabDock.setPadding(ui.dp(sidePad), ui.dp(5), ui.dp(sidePad), ui.dp(8) + navInset)
+            refreshTabBarLive()
+        } else {
+            tabBarEditActive = true
+            tabBarSheetSlot.visibility = View.VISIBLE
+            tabBarSheetSlot.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            tabBarSheetSlot.layoutParams = (tabBarSheetSlot.layoutParams as LinearLayout.LayoutParams).apply { height = heightPx }
+            val dt = DesignStudio.tokens(this)
+            val sidePad = if (dt.tabStyle == "floating" || dt.tabStyle == "pill") 14 else 8
+            tabDock.setPadding(ui.dp(sidePad), ui.dp(5), ui.dp(sidePad), ui.dp(6))
+            refreshTabBarLive()
+        }
+    }
+
+    /** Smoothly resizes the docked Bottom Bar Studio drawer (expand / collapse to mini-bar). */
+    internal fun setTabBarSheetHeight(heightPx: Int) {
+        if (!::tabBarSheetSlot.isInitialized) return
+        tabBarSheetSlot.layoutParams = (tabBarSheetSlot.layoutParams as LinearLayout.LayoutParams).apply { height = heightPx }
+        tabBarSheetSlot.requestLayout()
+    }
+
+    /** Rebuilds the bottom bar styling, order, icons, labels, and tap-to-edit bindings live without closing the drawer. */
+    internal fun refreshTabBarLive() {
+        if (!::tabBar.isInitialized) return
+        val dt = DesignStudio.tokens(this)
+        val glass = Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM
+        val tabBarBgColor = if (dt.tabBg != 0) dt.tabBg else Palette.NAV_BG
+        when {
+            dt.tabStyle == "flat" -> tabBar.setBackgroundColor(if (dt.tabBg != 0) dt.tabBg else android.graphics.Color.TRANSPARENT)
+            dt.tabStyle == "pill" || dt.tabStyle == "floating" -> {
+                tabBar.background = DesignStudio.buildBoxDrawable(
+                    resources.displayMetrics.density, tabBarBgColor, null,
+                    if (dt.tabStyle == "pill") 999 else dt.tabRadius,
+                    dt.tabBorderW, Palette.BORDER, 0, 4, dt.tabElevation,
+                )
+                tabBar.elevation = ui.dp(dt.tabElevation).toFloat()
+            }
+            ThemeDecor.design != null -> tabBar.background = ui.themedSurface(tabBarBgColor, dt.tabRadius, PanelRole.NAVIGATION)
+            glass -> tabBar.background = ui.cardSurface(tabBarBgColor, dt.tabRadius, Palette.GLASS_BORDER)
+            else -> tabBar.background = if (dt.tabBg != 0) ui.rounded(dt.tabBg, dt.tabRadius, Palette.BORDER)
+                else { tabBar.setBackgroundColor(android.graphics.Color.TRANSPARENT); null }
+        }
+        tabBar.setPadding(
+            ui.dp(if (glass || dt.tabStyle == "pill" || dt.tabStyle == "floating") 6 else 4), ui.dp(5),
+            ui.dp(if (glass || dt.tabStyle == "pill" || dt.tabStyle == "floating") 6 else 4), ui.dp(7),
+        )
+        tabBar.removeAllViews()
+        tabViews.clear()
+        val orderedTabs = dt.tabOrder.mapNotNull { n -> Tab.entries.firstOrNull { it.name == n } }
+            .let { list -> list + Tab.entries.filter { it !in list } }
+        for (tab in orderedTabs) {
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(0, ui.dp(dt.tabPadV), 0, ui.dp(dt.tabPadV))
+                isClickable = true
+                isFocusable = true
+                contentDescription = tab.label
+                background = android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(Palette.RIPPLE), null, null,
+                )
+                addView(ui.icon(tab.icon, dt.tabIconSize, Palette.MUTED),
+                    LinearLayout.LayoutParams(ui.dp(dt.tabIconSize), ui.dp(dt.tabIconSize)))
+                addView(ui.text(tab.label.uppercase(), 9f, Palette.MUTED, Ui.Weight.MEDIUM).apply {
+                    gravity = Gravity.CENTER
+                    maxLines = 1
+                    isSingleLine = true
+                    letterSpacing = 0.04f
+                    visibility = if (dt.tabShowLabels) View.VISIBLE else View.GONE
+                })
+                setOnClickListener { showTab(tab) }
+            }
+            tabBar.addView(item, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            tabViews += tab to item
+        }
+        currentTab?.let { active ->
+            for ((t, item) in tabViews) {
+                val selected = t == active
+                val fg = when {
+                    selected && dt.tabActiveFg != 0 -> dt.tabActiveFg
+                    selected -> Palette.ACCENT_SOFT
+                    dt.tabInactiveFg != 0 -> dt.tabInactiveFg
+                    else -> Palette.MUTED
+                }
+                (item.getChildAt(0) as? android.widget.ImageView)?.imageTintList = android.content.res.ColorStateList.valueOf(fg)
+                (item.getChildAt(1) as? TextView)?.setTextColor(fg)
+                if (selected && dt.tabActiveBg != 0) {
+                    item.background = ui.rounded(dt.tabActiveBg, dt.tabRadius.coerceAtLeast(10))
+                }
+            }
+        }
+        DesignStudio.bindTabBarInspector(this, tabBar, interactive = DesignStudio.editMode || tabBarEditActive)
     }
 
     /** Wraps a screen's content in a padded, scrolling page. */
