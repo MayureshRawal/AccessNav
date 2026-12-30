@@ -201,8 +201,10 @@ object Palette {
         ThemeDecor.configure(design, preferences?.themeIntensity ?: 1, preferences?.themeDecorations ?: true)
         val light = spec.light
         currentMode = mode
-        DashFonts.themeNumbers = if (ctx != null && design != null && preferences?.fontStyle == "theme")
-            VisualTheme.typeface(ctx, design, Typeface.BOLD) else null
+        if (ctx != null) {
+            DashFonts.themeNumbers = if (design != null && preferences?.fontStyle == "theme")
+                VisualTheme.typeface(ctx, design, Typeface.BOLD) else null
+        }
         isLight = light
         isAmoled = spec.amoled
         surfaceStyle = spec.style
