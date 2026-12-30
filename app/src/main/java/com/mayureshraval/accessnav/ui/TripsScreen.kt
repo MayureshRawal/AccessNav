@@ -131,7 +131,7 @@ class TripsScreen(host: MainActivity) : Screen(host) {
             host.toast("No 0 m parked rides to clean")
             return
         }
-        android.app.AlertDialog.Builder(host, host.dialogTheme)
+        ThemeDialogBuilder(host, host.dialogTheme)
             .setTitle("Fix Old 0 m Parked Rides")
             .setMessage("Found $count stationary 0 m ride${if (count == 1) "" else "s"} recorded in parking.\n\nDelete them or clear only their noisy GPS lines?")
             .setPositiveButton("Delete $count Rides") { _, _ ->
@@ -385,7 +385,7 @@ object LogRideSheet {
         val box = ui.vstack(8, titleIn, distIn, minsIn, topIn, odoIn).apply {
             setPadding(ui.dp(18), ui.dp(8), ui.dp(18), 0)
         }
-        android.app.AlertDialog.Builder(host, host.dialogTheme)
+        ThemeDialogBuilder(host, host.dialogTheme)
             .setTitle("Log A Ride")
             .setView(box)
             .setPositiveButton("Save") { _, _ ->

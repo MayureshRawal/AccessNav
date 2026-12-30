@@ -151,7 +151,7 @@ class DashPanel(private val host: MainActivity) {
         }
         content.addView(etaRow)
 
-        content.background = ui.cardSurface(Palette.SURFACE, 22, Palette.BORDER)
+        content.background = ui.themedSurface(Palette.SURFACE, 22, PanelRole.INSTRUMENT)
         if (Palette.surfaceStyle == Palette.SurfaceStyle.NEUMORPHISM ||
             Palette.surfaceStyle == Palette.SurfaceStyle.SKEUOMORPHISM ||
             Palette.surfaceStyle == Palette.SurfaceStyle.POLYMORPHISM

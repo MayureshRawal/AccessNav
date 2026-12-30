@@ -2,7 +2,6 @@ package com.mayureshraval.accessnav.ui
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -106,7 +105,7 @@ class MainActivity : Activity() {
             }
         }
         try {
-            val mode = themeMode()
+            val mode = Palette.modeFor(this, prefs.theme)
             val light = mode == Palette.Mode.LIGHT || mode == Palette.Mode.PAPER
             Palette.apply(this, mode, prefs.accent)
             runCatching { AppIcon.apply(this, prefs.appIconColor, Palette.ACCENT) }
@@ -119,6 +118,11 @@ class MainActivity : Activity() {
             // After a theme change the app reopens on the tab it was on.
             val reopen = savedInstanceState?.getString(STATE_TAB)?.let { n -> Tab.entries.firstOrNull { it.name == n } }
             showTab(reopen ?: Tab.RIDE)
+            if (reopen == Tab.SETTINGS && savedInstanceState?.getBoolean(STATE_APPEARANCE) == true) {
+                showSettingsPage(SettingsScreen.PAGE_APPEARANCE)
+                val scroll = current?.view as? ScrollView
+                scroll?.post { scroll.scrollTo(0, savedInstanceState?.getInt(STATE_APPEARANCE_SCROLL) ?: 0) }
+            }
             val afterUpdate = com.mayureshraval.accessnav.update.PostUpdate.consumeFirstLaunch(this, intent)
             if (savedInstanceState == null && !afterUpdate) {
                 runCatching { LaunchExperience.show(this, prefs) }
@@ -183,6 +187,7 @@ class MainActivity : Activity() {
                 prefs.launchCanvasItemsJson = ""
                 prefs.launchCustomFontPath = null
                 prefs.theme = Prefs.THEME_DARK
+                prefs.visualTheme = 0
                 prefs.accent = "blue"
                 AppLog.clearLastCrash(this@MainActivity)
                 startActivity(Intent(this@MainActivity, MainActivity::class.java).apply {
@@ -268,34 +273,36 @@ class MainActivity : Activity() {
         super.onSaveInstanceState(outState)
         currentTab?.let { outState.putString(STATE_TAB, it.name) }
         pendingRideExport?.let { outState.putBundle("rideExport", it.toBundle()) }
+        if (current === screens["settings:${SettingsScreen.PAGE_APPEARANCE}"] && current is SettingsPage) {
+            outState.putBoolean(STATE_APPEARANCE, true)
+            outState.putInt(STATE_APPEARANCE_SCROLL, current?.view?.scrollY ?: 0)
+        }
     }
 
-    private fun themeMode(): Palette.Mode = VisualTheme.find(prefs.theme)?.baseMode ?: when (prefs.theme) {
-        Prefs.THEME_LIGHT -> Palette.Mode.LIGHT
-        Prefs.THEME_DARK -> Palette.Mode.DARK
-        Prefs.THEME_AMOLED -> Palette.Mode.AMOLED
-        Prefs.THEME_NORDIC -> Palette.Mode.NORDIC
-        Prefs.THEME_CRIMSON -> Palette.Mode.CRIMSON
-        Prefs.THEME_FOREST -> Palette.Mode.FOREST
-        Prefs.THEME_PAPER -> Palette.Mode.PAPER
-        Prefs.THEME_NEUMORPHIC -> Palette.Mode.NEUMORPHIC
-        Prefs.THEME_GLASSMORPHIC -> Palette.Mode.GLASSMORPHIC
-        Prefs.THEME_SKEUOMORPHIC -> Palette.Mode.SKEUOMORPHIC
-        Prefs.THEME_POLYMORPHIC -> Palette.Mode.POLYMORPHIC
-        else -> if ((resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-            android.content.res.Configuration.UI_MODE_NIGHT_YES
-        ) Palette.Mode.DARK else Palette.Mode.LIGHT
-    }
-
-    /** Switches app surface theme; always recreates so Midnight <-> System transitions take effect. */
     fun setThemeChoice(choice: Int) {
         if (prefs.theme == choice) return
         prefs.theme = choice
-        if (VisualTheme.find(choice) != null) {
-            prefs.accent = VisualTheme.ACCENT_KEY
-            prefs.fontStyle = "theme"
-        }
         recreate()
+    }
+
+    fun setVisualTheme(choice: Int) {
+        if (prefs.visualTheme == choice) return
+        prefs.visualTheme = choice
+        prefs.accent = if (choice == 0) Accents.DEFAULT else VisualTheme.ACCENT_KEY
+        if (choice != 0) prefs.fontStyle = "theme"
+        recreate()
+    }
+
+    fun setThemeIntensity(value: Int) {
+        if (prefs.themeIntensity == value) return
+        prefs.themeIntensity = value
+        ThemeDecor.setDecorationOptions(value, prefs.themeDecorations)
+    }
+
+    fun setThemeDecorations(enabled: Boolean) {
+        if (prefs.themeDecorations == enabled) return
+        prefs.themeDecorations = enabled
+        ThemeDecor.setDecorationOptions(prefs.themeIntensity, enabled)
     }
 
     /** Switches the accent colours; the screen is rebuilt in them. */
@@ -529,7 +536,7 @@ class MainActivity : Activity() {
 
     private fun showLaunchUpdateDialog(release: com.mayureshraval.accessnav.update.Release) {
         if (!resumed || isFinishing || isDestroyed) return
-        AlertDialog.Builder(this, dialogTheme)
+        ThemeDialogBuilder(this, dialogTheme)
             .setTitle("Update Required: AccessNav ${release.version}")
             .setMessage(release.notes.take(1800).ifBlank { "A newer signed release is ready to install." })
             .setCancelable(false)
@@ -730,7 +737,8 @@ class MainActivity : Activity() {
         val glass = Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM
         tabBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            if (glass) background = ui.cardSurface(Palette.NAV_BG, 22, Palette.GLASS_BORDER)
+            if (ThemeDecor.design != null) background = ui.themedSurface(Palette.NAV_BG, 18, PanelRole.NAVIGATION)
+            else if (glass) background = ui.cardSurface(Palette.NAV_BG, 22, Palette.GLASS_BORDER)
             else setBackgroundColor(android.graphics.Color.TRANSPARENT)
             setPadding(ui.dp(if (glass) 4 else 0), ui.dp(5), ui.dp(if (glass) 4 else 0), ui.dp(3))
         }
@@ -738,7 +746,7 @@ class MainActivity : Activity() {
             setPadding(ui.dp(8), ui.dp(5), ui.dp(8), ui.dp(8))
             clipToPadding = false
             setBackgroundColor(android.graphics.Color.TRANSPARENT)
-            if (!glass) addView(View(this@MainActivity).apply {
+            if (!glass && ThemeDecor.design == null) addView(View(this@MainActivity).apply {
                 setBackgroundColor(Palette.DIVIDER)
             }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(1), Gravity.TOP))
             addView(tabBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -775,7 +783,7 @@ class MainActivity : Activity() {
         }
         val wallpaper = prefs.customThemeImage.takeIf { VisualTheme.launchArt(prefs) == null }
         val root = FrameLayout(this).apply {
-            if (glass) {
+            if (glass && ThemeDecor.design == null) {
                 addView(View(this@MainActivity).apply {
                     background = wallpaper?.let { CustomImageBackground(this@MainActivity, it) }
                         ?: GlassBackdrop()
@@ -788,7 +796,7 @@ class MainActivity : Activity() {
                     setBackgroundColor(0xAD090C17.toInt())
                 }, FrameLayout.LayoutParams(-1, -1))
             } else {
-                background = wallpaper?.let { CustomImageBackground(this@MainActivity, it) } ?: SpaceStarfieldBackground()
+                background = wallpaper?.let { CustomImageBackground(this@MainActivity, it) } ?: ui.screenBackground()
             }
             addView(layout, FrameLayout.LayoutParams(-1, -1))
         }
@@ -823,6 +831,7 @@ class MainActivity : Activity() {
     private fun swapTo(next: Screen) {
         if (current === next) { next.onShow(); return }
         if (resumed) current?.onHide()
+        ThemeDecor.setRiding(false)
         current = next
         content.removeAllViews()
         content.addView(next.view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -843,9 +852,13 @@ class MainActivity : Activity() {
             (item.getChildAt(0) as android.widget.ImageView).imageTintList = android.content.res.ColorStateList.valueOf(color)
             (item.getChildAt(1) as TextView).apply {
                 setTextColor(color)
-                typeface = if (t == tab) Typeface.DEFAULT_BOLD else Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                typeface = ui.selectedTypeface(if (t == tab) Typeface.BOLD else Typeface.NORMAL)
             }
-            if (Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM) {
+            if (ThemeDecor.design != null) {
+                item.background = if (t == tab) ui.themedPressable(Palette.ACCENT_BG, 11, PanelRole.SELECTED, Palette.INPUT_BORDER)
+                    else android.graphics.drawable.RippleDrawable(
+                        android.content.res.ColorStateList.valueOf(Palette.RIPPLE), null, ui.rounded(android.graphics.Color.WHITE, 11))
+            } else if (Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM) {
                 item.background = ui.pressable(if (t == tab) Palette.ACCENT_BG else android.graphics.Color.TRANSPARENT,
                     15, if (t == tab) Palette.GLASS_BORDER else android.graphics.Color.TRANSPARENT)
             }
@@ -917,7 +930,7 @@ class MainActivity : Activity() {
 
     /** A titled explanation, for the ⓘ notes. */
     fun showInfo(title: String, body: String) {
-        AlertDialog.Builder(this, dialogTheme).setTitle(title).setMessage(body).setPositiveButton("OK", null).show()
+        ThemeDialogBuilder(this, dialogTheme).setTitle(title).setMessage(body).setPositiveButton("OK", null).show()
     }
 
     /** Opens About & Support, with the Settings tab still selected. */
@@ -987,7 +1000,7 @@ class MainActivity : Activity() {
 
     fun requestNotificationPermission() {
         if (Build.VERSION.SDK_INT < 33 || hasNotificationPermission()) return
-        AlertDialog.Builder(this, dialogTheme)
+        ThemeDialogBuilder(this, dialogTheme)
             .setTitle("Allow notifications?")
             .setMessage("Notifications show bike connection status and important ride alerts while Mayuresh Nav is in the background. You can still use the app if you decline.")
             .setPositiveButton("Continue") { _, _ ->
@@ -1007,7 +1020,7 @@ class MainActivity : Activity() {
             toast("Allow Contacts under Permissions")
             openAppInfo(packageName)
         } else {
-            AlertDialog.Builder(this, dialogTheme)
+            ThemeDialogBuilder(this, dialogTheme)
                 .setTitle("Show caller names?")
                 .setMessage("Contacts access lets Mayuresh Nav match incoming phone numbers to names saved on your phone. Contacts are read on this device and are not needed for navigation.")
                 .setPositiveButton("Continue") { _, _ ->
@@ -1048,7 +1061,7 @@ class MainActivity : Activity() {
 
     fun requestBlePermissions() {
         if (hasBlePermissions()) return
-        AlertDialog.Builder(this, dialogTheme)
+        ThemeDialogBuilder(this, dialogTheme)
             .setTitle("Connect to your bike")
             .setMessage(
                 "Nearby devices access lets Mayuresh Nav find and connect to your bike's dashboard over Bluetooth. " +
@@ -1101,7 +1114,7 @@ class MainActivity : Activity() {
     /** Asks foreground location permission for the in-app native 3D map. */
     fun requestMapLocation() {
         if (Places.hasForeground(this)) return
-        AlertDialog.Builder(this, dialogTheme)
+        ThemeDialogBuilder(this, dialogTheme)
             .setTitle("Show your location on the map?")
             .setMessage("Location lets the map show your current position, recenter the view and follow your progress while navigating. You can search for places without granting it.")
             .setPositiveButton("Continue") { _, _ ->
@@ -1130,7 +1143,7 @@ class MainActivity : Activity() {
         if (Places.hasPermission(this)) { done(true); return }
         locationDone = done
         if (!Places.hasForeground(this)) {
-            AlertDialog.Builder(this, dialogTheme)
+            ThemeDialogBuilder(this, dialogTheme)
                 .setTitle("Record ride start and end places?")
                 .setMessage("Location lets Mayuresh Nav automatically note where each ride begins and ends. Background location is requested separately only if you want the end place recorded after the ride finishes.")
                 .setPositiveButton("Continue") { _, _ ->
@@ -1149,7 +1162,7 @@ class MainActivity : Activity() {
 
     private fun askBackgroundLocation() {
         val label = if (Build.VERSION.SDK_INT >= 30) packageManager.backgroundPermissionOptionLabel else "Allow all the time"
-        AlertDialog.Builder(this, dialogTheme)
+        ThemeDialogBuilder(this, dialogTheme)
             .setTitle("Location While Riding")
             .setMessage("To note where a ride ends, Mayuresh Nav needs location after the ignition is off, when the app is in the background. On the next screen choose \"$label\".")
             .setPositiveButton("Continue") { _, _ ->
@@ -1249,7 +1262,7 @@ class MainActivity : Activity() {
             setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(8))
         }
         val scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; addView(body) }
-        AlertDialog.Builder(this, dialogTheme)
+        ThemeDialogBuilder(this, dialogTheme)
             .setTitle("Log")
             .setView(scroll)
             .setPositiveButton("Close", null)
@@ -1531,7 +1544,7 @@ class MainActivity : Activity() {
                         return@runOnUiThread
                     }
                     val made = backupTime(info.createdAt)
-                    AlertDialog.Builder(this, dialogTheme)
+                    ThemeDialogBuilder(this, dialogTheme)
                         .setTitle("Restore This Backup?")
                         .setMessage(
                             "From $made (SuperAccess v${info.appVersion})\n" +
@@ -1594,6 +1607,8 @@ class MainActivity : Activity() {
         private const val REQ_LOCATION = 2
         private const val REQ_LOCATION_BG = 3
         private const val STATE_TAB = "tab"
+        private const val STATE_APPEARANCE = "appearance_open"
+        private const val STATE_APPEARANCE_SCROLL = "appearance_scroll"
         private const val REQ_AVATAR = 4
         private const val REQ_CUSTOM_THEME = 13
         private const val REQ_CUSTOM_FONT = 14

@@ -87,13 +87,18 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
             setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12))
-            background = ui.rounded(Palette.SURFACE, 14, Palette.BORDER)
+            background = ui.themedSurface(Palette.SURFACE, 14, PanelRole.INPUT)
             setCompoundDrawablesRelativeWithIntrinsicBounds(android.R.drawable.ic_menu_search, 0, 0, 0)
             compoundDrawablePadding = ui.dp(8)
             compoundDrawablesRelative[0]?.setTint(Palette.MUTED)
         }
         view = host.page(
-            ui.title("Settings").apply { setPadding(ui.dp(4), 0, 0, 0) },
+            ui.title("Settings").apply {
+                if (ThemeDecor.design != null) {
+                    background = ui.themedSurface(Palette.INSET, 15, PanelRole.HEADER)
+                    setPadding(ui.dp(16), ui.dp(15), ui.dp(16), ui.dp(13))
+                } else setPadding(ui.dp(4), 0, 0, 0)
+            },
             searchBox,
             results,
             noResults,
@@ -206,7 +211,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             "rejecting unknown".takeIf { prefs.rejectUnknown },
         ).joinToString(" · ")
         summaries[PAGE_MESSAGES]?.text = if (prefs.messageAlerts) "On · WhatsApp and SMS" else "Off"
-        summaries[PAGE_APPEARANCE]?.text = themeName(prefs.theme) + " · " + Accents.name(prefs.accent)
+        summaries[PAGE_APPEARANCE]?.text = listOfNotNull(VisualTheme.find(prefs.visualTheme)?.title, themeName(prefs.theme)).joinToString(" · ")
         summaries[PAGE_UPDATES]?.text = "Installed v${host.versionName()}"
         summaries[PAGE_BACKUP]?.text = if (prefs.backupLastAt > 0) "Last backup " + whenText(prefs.backupLastAt) else "No backup yet"
         summaries[PAGE_TROUBLESHOOTING]?.text = "Dash Test, arrows, logs"
@@ -269,7 +274,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
     private fun onWakeTap() {
         val wake = com.mayureshraval.accessnav.service.Wake
         if (wake.isSetUp(host)) {
-            android.app.AlertDialog.Builder(host, host.dialogTheme)
+            ThemeDialogBuilder(host, host.dialogTheme)
                 .setTitle("Wake On Ignition")
                 .setMessage(
                     "While the bike is parked, SuperAccess stops completely. Android watches for your bike with the phone's own " +
@@ -287,7 +292,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             host.toast("Set up your bike first")
             return
         }
-        android.app.AlertDialog.Builder(host, host.dialogTheme)
+        ThemeDialogBuilder(host, host.dialogTheme)
             .setTitle("Turn The Ignition On")
             .setMessage(
                 "Android needs to see your bike once. Turn the ignition on and tap Continue: SuperAccess lets go of the dash " +
@@ -315,7 +320,8 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             setPadding(0, ui.dp(8), 0, ui.dp(8))
             isClickable = true
             isFocusable = true
-            background = android.graphics.drawable.RippleDrawable(
+            background = if (ThemeDecor.design != null) ui.themedPressable(android.graphics.Color.TRANSPARENT, 9, PanelRole.ROW, null)
+            else android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(Palette.RIPPLE), null, ui.rounded(android.graphics.Color.WHITE, 8),
             )
             addView(icon(iconRes), iconParams())
@@ -336,7 +342,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         Prefs.THEME_LIGHT -> "Light"
         Prefs.THEME_DARK -> "Midnight"
         Prefs.THEME_AMOLED -> "AMOLED"
-        Prefs.THEME_NORDIC -> "Nordic"
+        Prefs.THEME_NORDIC -> "Nordic Slate"
         Prefs.THEME_CRIMSON -> "Crimson"
         Prefs.THEME_FOREST -> "Forest"
         Prefs.THEME_PAPER -> "Paper"
@@ -521,7 +527,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 topMargin = ui.dp(10)
             })
 
-            val b = android.app.AlertDialog.Builder(host, host.dialogTheme)
+            val b = ThemeDialogBuilder(host, host.dialogTheme)
                 .setTitle("Google Maps API Key Pool")
                 .setView(dialogBox)
                 .setPositiveButton("Add & Save") { _, _ ->
@@ -806,7 +812,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12))
                 background = ui.rounded(Palette.INSET, 12, Palette.BORDER)
             }
-            android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle(title).setView(field)
+            ThemeDialogBuilder(host, host.dialogTheme).setTitle(title).setView(field)
                 .setPositiveButton("Apply") { _, _ -> save(field.text.toString()); host.showSettingsPage(PAGE_LAUNCH) }
                 .setNegativeButton("Cancel", null).show()
         }
@@ -929,7 +935,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                         setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12))
                         background = ui.rounded(Palette.INSET, 12, Palette.BORDER)
                     }
-                    android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle("Edit label").setView(field)
+                    ThemeDialogBuilder(host, host.dialogTheme).setTitle("Edit label").setView(field)
                         .setPositiveButton("Apply") { _, _ ->
                             canvas.updateSelected { it.copy(text = field.text.toString()) }
                             refreshChips?.invoke()
@@ -974,7 +980,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                     setOnClickListener { fontDlg.dismiss(); host.pickLaunchCustomFont() }
                 }
                 list.addView(importRow)
-                fontDlg = android.app.AlertDialog.Builder(host, host.dialogTheme)
+                fontDlg = ThemeDialogBuilder(host, host.dialogTheme)
                     .setTitle("Live Font Preview")
                     .setView(android.widget.ScrollView(host).apply { addView(list) })
                     .setNegativeButton("Cancel", null)
@@ -1006,7 +1012,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                     row.addView(ui.text(name, 14f, Palette.TEXT))
                     grid.addView(row)
                 }
-                colorDlg = android.app.AlertDialog.Builder(host, host.dialogTheme)
+                colorDlg = ThemeDialogBuilder(host, host.dialogTheme)
                     .setTitle("Wallpaper Palette & Colors")
                     .setView(android.widget.ScrollView(host).apply { addView(grid) })
                     .setNegativeButton("Cancel", null)
@@ -1026,7 +1032,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                     override fun onStartTrackingTouch(sb: android.widget.SeekBar?) = Unit
                     override fun onStopTrackingTouch(sb: android.widget.SeekBar?) = Unit
                 })
-                android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle("Object size").setView(seek)
+                ThemeDialogBuilder(host, host.dialogTheme).setTitle("Object size").setView(seek)
                     .setPositiveButton("Done", null).show()
             }, LinearLayout.LayoutParams(0, ui.dp(40), 1f))
             drawerPanel.addView(editRow)
@@ -1051,7 +1057,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                     override fun onStartTrackingTouch(sb: android.widget.SeekBar?) = Unit
                     override fun onStopTrackingTouch(sb: android.widget.SeekBar?) = Unit
                 })
-                android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle("Shadow blur").setView(seek)
+                ThemeDialogBuilder(host, host.dialogTheme).setTitle("Shadow blur").setView(seek)
                     .setPositiveButton("Done", null).show()
                 true
             }
@@ -1063,7 +1069,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 if (cur.kind != CanvasItemKind.BUTTON) { host.toast("Select a button to change its fill"); return@miniBtn }
                 val swatches = LaunchCanvasModel.wallpaperPalette(prefs)
                 val labels = swatches.map { it.first }.toTypedArray() + "Toggle Outline"
-                android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle("Button background")
+                ThemeDialogBuilder(host, host.dialogTheme).setTitle("Button background")
                     .setItems(labels) { _, which ->
                         if (which == swatches.size) canvas.updateSelected { it.copy(outline = !it.outline) }
                         else canvas.updateSelected { it.copy(bgColor = swatches[which].second) }
@@ -1072,7 +1078,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             styleRow.addView(miniBtn("Anim") {
                 val labels = arrayOf("Fade", "Pulse", "Slide up", "Slide down", "None")
                 val keys = arrayOf("fade", "pulse", "slide_up", "slide_down", "none")
-                android.app.AlertDialog.Builder(host, host.dialogTheme).setTitle("Launch animation")
+                ThemeDialogBuilder(host, host.dialogTheme).setTitle("Launch animation")
                     .setItems(labels) { _, which -> prefs.launchAnimation = keys[which] }.show()
             }, LinearLayout.LayoutParams(0, ui.dp(40), 1.1f))
             drawerPanel.addView(styleRow)
@@ -1210,6 +1216,47 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         ))
     }
 
+    private fun themeSample(design: VisualTheme): View = ui.vstack(4).apply {
+        background = ui.designPreview(design, Palette.SHEET, 11, PanelRole.CARD)
+        setPadding(ui.dp(8), ui.dp(6), ui.dp(8), ui.dp(5))
+        addView(ui.text("Ride", 12f, Palette.TEXT, Ui.Weight.BOLD).apply {
+            typeface = VisualTheme.typeface(host, design, android.graphics.Typeface.BOLD)
+        })
+        addView(ui.hstack(4,
+            ui.text("42", 16f, Palette.TEXT, Ui.Weight.BOLD).apply {
+                gravity = Gravity.CENTER
+                background = ui.designPreview(design, Palette.SURFACE, 8, PanelRole.INSTRUMENT)
+                typeface = VisualTheme.typeface(host, design, android.graphics.Typeface.BOLD)
+            },
+            ui.icon(R.drawable.ic_turn_right, 18, Palette.ACCENT_SOFT),
+        ).apply { gravity = Gravity.CENTER_VERTICAL })
+        addView(View(ui.ctx).apply {
+            background = ui.designPreview(design, Palette.ACCENT_BG, 4, PanelRole.NAVIGATION, Palette.BORDER)
+        }, LinearLayout.LayoutParams(-1, ui.dp(8)))
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+    }
+
+    private fun appearancePreview(): View {
+        val selected = ui.text("Ride", 12f, Palette.ACCENT_SOFT, Ui.Weight.BOLD).apply { gravity = Gravity.CENTER }
+        val navigation = ui.segmented(listOf("Ride", "Maps", "Settings"), 0, padDp = 5, fill = true) {
+            selected.text = listOf("Ride", "Maps", "Settings")[it]
+        }.apply { background = ui.themedSurface(Palette.NAV_BG, 12, PanelRole.NAVIGATION) }
+        return ui.vstack(7,
+            ui.text("Live Preview", 14f, Palette.TEXT, Ui.Weight.BOLD),
+            ui.card(
+                ui.row("Navigation & Voice", "Alerts on",
+                    leading = ui.iconTile(R.drawable.ic_turn_right, 34, 18, Palette.ACCENT_SOFT, Palette.ACCENT_BG, 9)),
+                ui.switchRow("Voice guidance", null, true) { selected.text = if (it) "Voice on" else "Voice off" },
+                ui.hstack(7,
+                    ui.button("Start Ride", Ui.Btn.PRIMARY, 42) { selected.text = "Ride selected" },
+                    selected,
+                ).apply { gravity = Gravity.CENTER_VERTICAL },
+                navigation,
+                gapDp = 5, padDp = 11, radiusDp = 13,
+            ),
+        )
+    }
+
     private fun appearancePage(): SettingsPage {
         data class ThemeOpt(val id: Int, val label: String, val bg: Int, val card: Int, val dot: Int)
         val options = listOf(
@@ -1271,7 +1318,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         VisualTheme.entries.chunked(2).forEach { designs ->
             val row = LinearLayout(ui.ctx).apply { orientation = LinearLayout.HORIZONTAL }
             for ((index, design) in designs.withIndex()) {
-                val selected = prefs.theme == design.id
+                val selected = prefs.visualTheme == design.id
                 val card = ui.vstack(6).apply {
                     isClickable = true
                     isFocusable = true
@@ -1280,12 +1327,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                         if (selected) ", selected" else ""
                     background = ui.pressable(Palette.INSET, 13, if (selected) Palette.ACCENT else Palette.BORDER)
                     setPadding(ui.dp(5), ui.dp(5), ui.dp(5), ui.dp(9))
-                    addView(android.widget.ImageView(ui.ctx).apply {
-                        scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
-                        setImageResource(design.thumbnail)
-                        background = ui.rounded(Palette.INSET, 8)
-                        clipToOutline = true
-                    }, LinearLayout.LayoutParams(-1, ui.dp(88)))
+                    addView(themeSample(design), LinearLayout.LayoutParams(-1, ui.dp(86)))
                     addView(ui.text(design.title + if (selected) " ✓" else "", 13f, Palette.TEXT).apply {
                         typeface = VisualTheme.typeface(host, design, android.graphics.Typeface.BOLD)
                         setPadding(ui.dp(5), 0, ui.dp(5), 0)
@@ -1293,7 +1335,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                     addView(ui.text(design.fontName, 11f, Palette.MUTED).apply {
                         setPadding(ui.dp(5), 0, ui.dp(5), 0)
                     })
-                    setOnClickListener { host.setThemeChoice(design.id) }
+                    setOnClickListener { host.setVisualTheme(design.id) }
                 }
                 row.addView(card, LinearLayout.LayoutParams(0, -2, 1f).apply {
                     if (index == 0) marginEnd = ui.dp(8)
@@ -1309,7 +1351,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             val shown = if (selected == 0) "Auto" else String.format(java.util.Locale.US, "#%06X", selected and 0xFFFFFF)
             return ui.button("$label · $shown", Ui.Btn.SECONDARY, 42) {
                 val labels = choices.map { String.format(java.util.Locale.US, "#%06X", it and 0xFFFFFF) }.toTypedArray()
-                android.app.AlertDialog.Builder(host, host.dialogTheme)
+                ThemeDialogBuilder(host, host.dialogTheme)
                     .setTitle("Choose $label colour")
                     .setItems(labels) { _, which -> host.setCustomThemeColorRole(role, choices[which]) }
                     .setNegativeButton("Cancel", null)
@@ -1332,6 +1374,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             }
             valueText.text = display(initial)
             val seek = android.widget.SeekBar(ui.ctx).apply {
+                ui.styleSlider(this)
                 max = 100
                 progress = (((initial - minimum) / (maximum - minimum)) * 100f).toInt().coerceIn(0, 100)
                 setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
@@ -1364,12 +1407,23 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             host, "Appearance",
             listOf(
                 ui.card(
-                    ui.text("Theme", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
+                    ui.text("Theme Style", 17f, Palette.TEXT, Ui.Weight.BOLD),
                     graphicThemes,
-                    if (VisualTheme.find(prefs.theme) != null) ui.button("Preview launch wallpaper", Ui.Btn.SECONDARY, 44) {
+                    ui.button(if (prefs.visualTheme == 0) "Classic ✓" else "Classic", Ui.Btn.SECONDARY, 42) {
+                        host.setVisualTheme(0)
+                    },
+                    ui.text("Colour Mode", 15f, Palette.TEXT, Ui.Weight.BOLD),
+                    themeGrid,
+                    ui.text("Decoration Intensity", 15f, Palette.TEXT, Ui.Weight.BOLD),
+                    ui.segmented(listOf("Minimal", "Balanced", "Expressive"), prefs.themeIntensity, padDp = 5, fill = true) {
+                        host.setThemeIntensity(it)
+                    },
+                    ui.switchRow("Decorative Backgrounds", "Artwork in panels and behind screens",
+                        prefs.themeDecorations, host::setThemeDecorations),
+                    appearancePreview(),
+                    if (VisualTheme.find(prefs.visualTheme) != null) ui.button("Preview launch wallpaper", Ui.Btn.SECONDARY, 44) {
                         LaunchExperience.show(host, prefs)
                     } else View(ui.ctx).apply { visibility = View.GONE },
-                    themeGrid,
                     ui.vstack(
                         2,
                         ui.text("Accent", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
@@ -1380,7 +1434,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                         ),
                     ),
                     ui.accentPicker(prefs.accent) { host.setAccentChoice(it) },
-                    if (VisualTheme.find(prefs.theme) != null) ui.button("Use theme accent", Ui.Btn.SECONDARY, 42) {
+                    if (VisualTheme.find(prefs.visualTheme) != null) ui.button("Use theme accent", Ui.Btn.SECONDARY, 42) {
                         host.setAccentChoice(VisualTheme.ACCENT_KEY)
                     } else View(ui.ctx).apply { visibility = View.GONE },
                     ui.text("Custom image theme", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
@@ -1418,7 +1472,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                     ui.text("Typography", 15f, Palette.TEXT, Ui.Weight.MEDIUM),
                     ui.text("Control the typeface and how every screen reads. Imported fonts stay on this phone.", 12f, Palette.MUTED),
                     ui.button("Font style · " + when (prefs.fontStyle) {
-                        "theme" -> VisualTheme.find(prefs.theme)?.fontName ?: "System"
+                        "theme" -> VisualTheme.find(prefs.visualTheme)?.fontName ?: "System"
                         "custom" -> "Imported"
                         "rounded" -> "Rounded"
                         "serif" -> "Serif"
@@ -1436,7 +1490,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                         } else {
                             arrayOf("theme", "system", "rounded", "serif", "mono", "condensed", "custom")
                         }
-                        android.app.AlertDialog.Builder(host, host.dialogTheme)
+                        ThemeDialogBuilder(host, host.dialogTheme)
                             .setTitle("Choose font style")
                             .setItems(choices) { _, which -> host.chooseFontStyle(keys[which]) }
                             .setNegativeButton("Cancel", null)
@@ -1751,6 +1805,10 @@ class SettingsPage(
         val header = LinearLayout(ui.ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            if (ThemeDecor.design != null) {
+                background = ui.themedSurface(Palette.INSET, 14, PanelRole.HEADER)
+                setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8))
+            }
             addView(back)
             addView(ui.text(title, 22f, Palette.TEXT, Ui.Weight.BOLD))
         }

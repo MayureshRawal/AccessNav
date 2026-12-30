@@ -181,11 +181,9 @@ internal class LaunchLayout(
                 }
                 CanvasItemKind.BUTTON -> {
                     val btn = FrameLayout(context).apply {
-                        background = GradientDrawable().apply {
-                            setColor(item.bgColor)
-                            cornerRadius = dp(prefs.launchButtonRadius.toInt()).toFloat()
-                            if (item.outline) setStroke(dp(1), 0xEFFFFFFF.toInt())
-                        }
+                        val border = if (item.outline) 0xEFFFFFFF.toInt() else null
+                        background = typography.themedSurface(item.bgColor,
+                            prefs.launchButtonRadius.toInt(), PanelRole.BUTTON, border)
                         clipToOutline = true
                         contentDescription = item.text.ifBlank { "Button" }
                         isClickable = true

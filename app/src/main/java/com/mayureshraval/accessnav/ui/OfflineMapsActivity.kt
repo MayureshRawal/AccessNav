@@ -1,7 +1,6 @@
 package com.mayureshraval.accessnav.ui
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.net.*
 import android.os.Bundle
@@ -34,7 +33,7 @@ class OfflineMapsActivity : Activity() {
     private val hint by lazy { caption("") }
     private val rangeLabel by lazy { title("", 14f) }
     private val estimate by lazy { caption("") }
-    private val slider by lazy { SeekBar(this) }
+    private val slider by lazy { SeekBar(this).also(ui::styleSlider) }
     private val modes = mutableListOf<TextView>()
     private val presets = mutableListOf<TextView>()
     private val distances = listOf(2,5,10,25,50)
@@ -105,6 +104,7 @@ class OfflineMapsActivity : Activity() {
     }
 
     override fun onCreate(state: Bundle?) {
+        Palette.apply(this, Palette.modeFor(this, prefs.theme), prefs.accent)
         super.onCreate(state)
         val parked = com.mayureshraval.accessnav.trips.Parking.get(this)
         val fix = OfflineRouteCache.loadReliableFix(this)
@@ -128,7 +128,7 @@ class OfflineMapsActivity : Activity() {
         selection = MapRegion(MapRegion.Mode.RADIUS,listOf(anchor))
         val back = chip("←   Offline Maps") { finish() }.apply { textSize = 21f; gravity = Gravity.CENTER_VERTICAL }
         val gear = chip("  ⚙  ") {
-            AlertDialog.Builder(this).setTitle("Offline behaviour")
+            ThemeDialogBuilder(this).setTitle("Offline behaviour")
                 .setMultiChoiceItems(arrayOf("Automatically switch to saved maps"), booleanArrayOf(prefs.autoOffline)) { _,_,on ->
                     prefs.autoOffline = on
                 }.setPositiveButton("Done",null).show()
@@ -173,7 +173,7 @@ class OfflineMapsActivity : Activity() {
                 gapDp=6,padDp=13),
             picker,
             ui.button("Import satellite imagery", Ui.Btn.SECONDARY, 46) {
-                AlertDialog.Builder(this).setTitle("Import satellite MBTiles")
+                ThemeDialogBuilder(this).setTitle("Import satellite MBTiles")
                     .setMessage("Choose a raster MBTiles file you have permission to use offline. Importing replaces the previous imagery file.")
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton("Choose file") { _, _ ->
@@ -188,7 +188,7 @@ class OfflineMapsActivity : Activity() {
             ui.button("Open Google Maps offline areas",Ui.Btn.SECONDARY,46) { openGoogleMapsOffline() },
             ui.button("Clear all offline maps",Ui.Btn.SECONDARY,46) {
                 if (downloading || VectorRegions.busy || RegionDownload.scheduled(this)) return@button toast("Wait for the download to finish")
-                AlertDialog.Builder(this).setTitle("Clear all offline maps?")
+                ThemeDialogBuilder(this).setTitle("Clear all offline maps?")
                     .setMessage("Deletes saved regions, imagery and partial downloads. Your route guidance stays saved.")
                     .setNegativeButton("Cancel",null).setPositiveButton("Clear") { _,_ ->
                         if (!downloading && !VectorRegions.busy) {
@@ -200,7 +200,7 @@ class OfflineMapsActivity : Activity() {
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             fitsSystemWindows = true
-            setBackgroundColor(Palette.BG)
+            background = ui.screenBackground()
             addView(row(back,gear).apply { setPadding(ui.dp(16),ui.dp(8),ui.dp(12),ui.dp(8)) })
             addView(ScrollView(this@OfflineMapsActivity).apply { addView(content) },LinearLayout.LayoutParams(-1,0,1f))
         })
@@ -325,7 +325,7 @@ class OfflineMapsActivity : Activity() {
                         caption("$summary · ${mb(info.optLong("bytes"))}"),
                         if (r.incomplete) ui.text("Partial map · Update to repair",12f,Palette.WARN) else ui.text("Available offline",12f,0xff38be9d.toInt())),
                         chip("  ⋮  ") {
-                            AlertDialog.Builder(this).setTitle(r.name)
+                            ThemeDialogBuilder(this).setTitle(r.name)
                                 .setItems(arrayOf("View coverage", "Rename", "Update map", "Delete download")) { _,i ->
                                     when(i) {
                                         0 -> showCoverage()
@@ -341,7 +341,7 @@ class OfflineMapsActivity : Activity() {
                     savedList.addView(ui.card(row(ui.vstack(4,title("Imported satellite imagery",15f),
                         caption("Zoom ${pack.minZoom}–${pack.maxZoom} · ${mb(pack.file.length())}")),
                         chip("Delete") {
-                            AlertDialog.Builder(this).setTitle("Delete imported imagery?")
+                            ThemeDialogBuilder(this).setTitle("Delete imported imagery?")
                                 .setNegativeButton("Cancel", null)
                                 .setPositiveButton("Delete") { _, _ ->
                                     if (!pack.file.delete()) toast("Could not remove imagery")
@@ -360,7 +360,7 @@ class OfflineMapsActivity : Activity() {
     }
 
     private fun confirmDelete(r: VectorRegions.Saved) {
-        AlertDialog.Builder(this).setTitle("Delete ${r.name}?").setNegativeButton("Cancel",null)
+        ThemeDialogBuilder(this).setTitle("Delete ${r.name}?").setNegativeButton("Cancel",null)
             .setPositiveButton("Delete") { _,_ ->
                 if (VectorRegions.busy) toast("Wait for the download to finish")
                 else thread {
@@ -372,7 +372,7 @@ class OfflineMapsActivity : Activity() {
 
     private fun rename(r:VectorRegions.Saved) {
         val field=EditText(this).apply { setSingleLine(); setText(r.name) }
-        AlertDialog.Builder(this).setTitle("Rename region").setView(field)
+        ThemeDialogBuilder(this).setTitle("Rename region").setView(field)
             .setNegativeButton("Cancel",null).setPositiveButton("Save") { _,_ ->
                 val name=field.text.toString().trim()
                 if(name.isNotBlank()) runCatching {
@@ -450,7 +450,7 @@ class OfflineMapsActivity : Activity() {
                     size+10_000_000>free -> "Free up storage and try again."
                     else -> null
                 }
-                val dialog=AlertDialog.Builder(this).setTitle("MapLibre region").setView(field)
+                val dialog=ThemeDialogBuilder(this).setTitle("MapLibre region").setView(field)
                     .setMessage("Estimated ${mb(size)} · ${mb(free)} available\nZoom 0–14 · vector map\n"+(reason ?: "Based on sampled tiles. Downloads stop at 50 MB."))
                     .setNegativeButton("Cancel") { _,_ -> VectorRegions.partial(this,area).deleteRecursively() }
                     .setOnCancelListener { VectorRegions.partial(this,area).deleteRecursively() }

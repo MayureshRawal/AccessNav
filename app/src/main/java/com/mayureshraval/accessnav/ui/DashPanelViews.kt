@@ -18,7 +18,9 @@ import kotlin.math.roundToInt
 
 /** Fonts for the live dash panel; system fonts, so nothing extra is bundled. */
 object DashFonts {
-    val numbers: Typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
+    private val systemNumbers: Typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
+    internal var themeNumbers: Typeface? = null
+    val numbers get() = themeNumbers ?: systemNumbers
 }
 
 private fun Context.dpf(v: Float) = v * resources.displayMetrics.density

@@ -1287,6 +1287,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         timelineTotalTxt = totalTxt
         val timeSeek = android.widget.SeekBar(ui.ctx).apply {
+            ui.styleSlider(this)
             max = 1000
             progress = 0
             progressTintList = android.content.res.ColorStateList.valueOf(0xFF38BDF8.toInt())
@@ -1328,6 +1329,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         timelineSpeedBadge = speedBadge
         val speedSeek = android.widget.SeekBar(ui.ctx).apply {
+            ui.styleSlider(this)
             max = 39 // 0.25x .. 10.0x in 0.25x steps
             progress = 7 // 2.0x default
             progressTintList = android.content.res.ColorStateList.valueOf(0xFF38BDF8.toInt())
@@ -1736,7 +1738,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = ui.dp(54)
-            background = ui.floatingPanel(withAlpha(Palette.SHEET, 0xF3), 22, Palette.BORDER)
+            background = ui.themedSurface(withAlpha(Palette.SHEET, 0xF3), 22, PanelRole.INPUT, Palette.BORDER)
             elevation = ui.dp(5).toFloat()
             setPadding(ui.dp(6), ui.dp(5), ui.dp(6), ui.dp(5))
             addView(searchInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -2571,6 +2573,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     override fun onHide() {
+        ThemeDecor.setRiding(false)
         screenVisible = false
         stopPractice()
         stopArrivalPoll()
@@ -2669,7 +2672,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             if (over) append("\n\nHTTP 429 / manual cap reached. Tap \"Reset 429 Status\" if you want to re-test keys, or stay in Minimal HUD.")
             append(keyHint)
         }
-        val b = AlertDialog.Builder(host, host.dialogTheme)
+        val b = ThemeDialogBuilder(host, host.dialogTheme)
             .setTitle(if (over) "429 Limit Reached (${prefs.mapsQuotaBadge()})" else "Maps View · Multi-Key Guard")
             .setMessage(msg)
             .setPositiveButton("Minimal HUD (0 API)") { _, _ -> switchToMinimal() }
@@ -2693,7 +2696,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun confirmAndEnter3dMode() {
         if (!hasApiKey) {
-            AlertDialog.Builder(host, host.dialogTheme)
+            ThemeDialogBuilder(host, host.dialogTheme)
                 .setTitle("Google Maps 3D Setup")
                 .setMessage(
                     "Paste one or more personal Google Maps API keys on this device to unlock 3D Map & auto-switch on 429 limits.\n\n" +
@@ -2716,7 +2719,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             maxLines = 3
             setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12))
         }
-        AlertDialog.Builder(host, host.dialogTheme)
+        ThemeDialogBuilder(host, host.dialogTheme)
             .setTitle("Google Maps API Pool ($totalKeys key(s))")
             .setMessage("Add another key for automatic 429/quota failover, or manage full list in Settings › Dash.")
             .setView(input)
@@ -2757,7 +2760,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             inputType = android.text.InputType.TYPE_CLASS_NUMBER
             setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12))
         }
-        AlertDialog.Builder(host, host.dialogTheme)
+        ThemeDialogBuilder(host, host.dialogTheme)
             .setTitle("Manual Daily Limit (Optional)")
             .setMessage("Per-key soft limit/day. Set 0 to disable manual cap and auto-switch keys only on server 429 / quota errors (today: ${prefs.mapsQuotaBadge()}).")
             .setView(input)
@@ -3021,7 +3024,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         fun onHelpPin(index: Int) {
             host.runOnUiThread {
                 val item = helpPins.getOrNull(index) ?: return@runOnUiThread
-                AlertDialog.Builder(host, host.dialogTheme)
+                ThemeDialogBuilder(host, host.dialogTheme)
                     .setTitle(item.title)
                     .setMessage(item.subtitle)
                     .setNegativeButton("Close", null)
@@ -3514,7 +3517,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun showRecordingReadyDialog(mp4File: java.io.File) {
         val uri = android.net.Uri.parse("content://${ShareFileProvider.authority(host)}/${mp4File.name}")
         val sizeMb = String.format(Locale.US, "%.1f MB", mp4File.length() / (1024.0 * 1024.0))
-        AlertDialog.Builder(host, host.dialogTheme)
+        ThemeDialogBuilder(host, host.dialogTheme)
             .setTitle("Ride video ready ($sizeMb)")
             .setMessage("Saved ${mp4File.name}\nChoose Preview, Save to Gallery, or Share.")
             .setPositiveButton("Share") { _, _ ->
@@ -4323,7 +4326,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 fun onRegion(index: Int) {
                     host.runOnUiThread {
                         val r=localMaps.regions.getOrNull(index) ?: return@runOnUiThread
-                        AlertDialog.Builder(host,host.dialogTheme).setTitle(r.name)
+                        ThemeDialogBuilder(host,host.dialogTheme).setTitle(r.name)
                             .setMessage("MapLibre · ${r.info.optInt("count")} resources · zoom 0–14, scalable to 20")
                             .setPositiveButton("Manage") { _,_ -> openMapManager(false) }
                             .setNegativeButton("Close",null).show()
@@ -4383,7 +4386,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 fun onHelpPinClick(index: Int) {
                     host.runOnUiThread {
                         val item = helpPins.getOrNull(index) ?: return@runOnUiThread
-                        AlertDialog.Builder(host, host.dialogTheme)
+                        ThemeDialogBuilder(host, host.dialogTheme)
                             .setTitle(item.title)
                             .setMessage(item.subtitle)
                             .setNegativeButton("Close", null)
@@ -4529,7 +4532,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun showMapProviderPicker() {
         val providers = listOf(MapProvider.GOOGLE,MapProvider.MAPLIBRE)
-        AlertDialog.Builder(host, host.dialogTheme)
+        ThemeDialogBuilder(host, host.dialogTheme)
             .setTitle("Map provider")
             .setSingleChoiceItems(providers.map { it.label }.toTypedArray(), prefs.onlineProvider.ordinal) { dialog, index ->
                 dialog.dismiss()
@@ -5505,7 +5508,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         ).apply {
             setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(4))
         }
-        calDialog = AlertDialog.Builder(host, host.dialogTheme)
+        calDialog = ThemeDialogBuilder(host, host.dialogTheme)
             .setTitle("Calibrate Compass (Figure 8)")
             .setView(box)
             .setPositiveButton("Done") { d, _ ->
@@ -5833,7 +5836,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun confirmMinimalModeWarning() {
-        AlertDialog.Builder(host, host.dialogTheme)
+        ThemeDialogBuilder(host, host.dialogTheme)
             .setTitle("Switch to Minimal HUD?")
             .setMessage(
                 "Minimal HUD hides the 3D Google Map view and uses a separate 0-API engine (free OSRM routing & Google Maps notifications).\n\n" +
@@ -6475,7 +6478,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             val left = externalNavSnap?.remainingMeters?.takeIf { it > 0 }
                 ?.let { " (Google says ${formatDist(it)} left)" }.orEmpty()
             val canChooseRoute = routeOptions.size >= 2 && destPos != null
-            gmapsDestPromptDialog = AlertDialog.Builder(host, host.dialogTheme)
+            gmapsDestPromptDialog = ThemeDialogBuilder(host, host.dialogTheme)
                 .setTitle("Google Maps navigation detected")
                 .setMessage("Choose the matching route for the AccessNav map preview" + left + ". Google Maps continues to provide turn guidance.")
                 .setPositiveButton(if (canChooseRoute) "Choose route" else "Choose destination") { _, _ ->
@@ -6785,7 +6788,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun routeToHelp(item: SearchSuggestion, onUse: () -> Unit = {}) {
         if (navActive || externalNavSnap != null) {
-            AlertDialog.Builder(host, host.dialogTheme)
+            ThemeDialogBuilder(host, host.dialogTheme)
                 .setTitle("Route to ${item.title}?")
                 .setMessage("This will change your current destination.")
                 .setNegativeButton("Keep current route", null)
@@ -7413,6 +7416,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val hideForEditing = searchEditingWhileLocked || searchInput.hasFocus() || suggestionsCard.visibility == View.VISIBLE
         val hideAllPractice = inPractice && timelineHideAll
         val isRiding = prefs.ridingView && !hideForEditing && !inPractice && (navActive || externalNavSnap != null)
+        if (screenVisible) ThemeDecor.setRiding(isRiding)
         ridingViewPill.text = if (prefs.ridingView) "✕ Exit Ride" else "Ride"
         ridingViewPill.setTextColor(if (prefs.ridingView) 0xFFFFFFFF.toInt() else Palette.TEXT)
         ridingViewPill.background = if (prefs.ridingView) {
@@ -8321,7 +8325,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             return hint == ArrivalCheck.Hint.HOLD_GUIDANCE
         }
         if (screenVisible && !host.isFinishing && !host.isDestroyed && arrivalDialog?.isShowing != true) {
-            val dialog = AlertDialog.Builder(host, host.dialogTheme)
+            val dialog = ThemeDialogBuilder(host, host.dialogTheme)
                 .setTitle("Have you arrived?")
                 .setMessage("You were near $label. Confirm if you’ve parked or reached your destination.")
                 .setPositiveButton("Yes, end navigation") { _, _ ->
@@ -9233,7 +9237,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         ).apply {
             setPadding(ui.dp(14), ui.dp(14), ui.dp(14), ui.dp(14))
         }
-        AlertDialog.Builder(host, host.dialogTheme)
+        ThemeDialogBuilder(host, host.dialogTheme)
             .setView(content)
             .setPositiveButton("Close", null)
             .show()
@@ -9498,7 +9502,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         } else {
             "WARNING · CAN USUALLY BE IGNORED\n$details\n\nIf the map and route are working normally, you can ignore this message."
         }
-        val builder = AlertDialog.Builder(host, host.dialogTheme)
+        val builder = ThemeDialogBuilder(host, host.dialogTheme)
             .setTitle(if (critical) "Map needs attention" else "Map warning")
             .setMessage(message)
             .setNegativeButton("Ignore for now", null)
@@ -10172,7 +10176,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             addView(priceInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(52)).apply { topMargin = ui.dp(8) })
             addView(cityInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(52)).apply { topMargin = ui.dp(6) })
         }
-        android.app.AlertDialog.Builder(host, host.dialogTheme)
+        ThemeDialogBuilder(host, host.dialogTheme)
             .setTitle("Petrol price · Manual")
             .setView(form)
             .setPositiveButton("Save rate") { _, _ ->
@@ -12390,7 +12394,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             prefs.ridingHideBanners,
             prefs.ridingRememberChoice,
         )
-        android.app.AlertDialog.Builder(host, host.dialogTheme)
+        ThemeDialogBuilder(host, host.dialogTheme)
             .setTitle("Riding View · What to hide?")
             .setMultiChoiceItems(items, checked) { _, which, isChecked ->
                 checked[which] = isChecked
@@ -12475,7 +12479,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }
         val types = EntranceType.entries
         val labels = types.map { it.label }.toTypedArray()
-        android.app.AlertDialog.Builder(host, host.dialogTheme)
+        ThemeDialogBuilder(host, host.dialogTheme)
             .setTitle("Save entrance here")
             .setItems(labels) { _, idx ->
                 val type = types[idx]
@@ -12483,7 +12487,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     hint = "Destination name (e.g. Office, Mall)"
                     setText(destLabel.orEmpty())
                 }
-                android.app.AlertDialog.Builder(host, host.dialogTheme)
+                ThemeDialogBuilder(host, host.dialogTheme)
                     .setTitle("Save ${type.label}")
                     .setView(box)
                     .setPositiveButton("Save") { _, _ ->
@@ -12512,7 +12516,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             hint = "Spot note (e.g. Basement B2, Gate 3)"
             setText(destLabel.orEmpty())
         }
-        android.app.AlertDialog.Builder(host, host.dialogTheme)
+        ThemeDialogBuilder(host, host.dialogTheme)
             .setTitle("Mark parked here")
             .setMessage("Saves your last reliable location even if GPS drops out in a basement.")
             .setView(box)
@@ -12535,7 +12539,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         val matches = SavedEntranceStore.findMatches(host, label, target.latitude, target.longitude)
             .filter { distanceMeters(target, GeoPoint(it.lat, it.lng)) > 15.0 }
         val first = matches.firstOrNull() ?: return
-        android.app.AlertDialog.Builder(host, host.dialogTheme)
+        ThemeDialogBuilder(host, host.dialogTheme)
             .setTitle("Saved entrance found")
             .setMessage("Route straight to ${first.displayTitle} for $label?")
             .setPositiveButton("Use Entrance") { _, _ ->

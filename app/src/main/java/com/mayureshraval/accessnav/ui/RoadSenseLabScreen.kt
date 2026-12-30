@@ -1,6 +1,5 @@
 package com.mayureshraval.accessnav.ui
 
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
@@ -660,7 +659,7 @@ class RoadSenseLabScreen(host: MainActivity) : Screen(host), SensorEventListener
             "Review deferred impacts",
             "Clear lab data",
         )
-        AlertDialog.Builder(host, host.dialogTheme)
+        ThemeDialogBuilder(host, host.dialogTheme)
             .setTitle("RoadSense Lab Options")
             .setItems(items) { _, which ->
                 when (which) {
@@ -680,7 +679,7 @@ class RoadSenseLabScreen(host: MainActivity) : Screen(host), SensorEventListener
                         }
                     }.start()
                     3 -> showDeferredQueueDialog()
-                    4 -> AlertDialog.Builder(host, host.dialogTheme)
+                    4 -> ThemeDialogBuilder(host, host.dialogTheme)
                         .setTitle("Clear RoadSense Lab data?")
                         .setMessage("Deletes all samples, events, labels, and saved calibration profiles.")
                         .setPositiveButton("Clear") { _, _ ->
@@ -707,7 +706,7 @@ class RoadSenseLabScreen(host: MainActivity) : Screen(host), SensorEventListener
                 val labels = list.map {
                     "${shortTitle(it.stage)} · ${String.format(Locale.US, "%.1f", it.peakAccel)} m/s² (${it.speedKmh.toInt()} km/h)"
                 }.toTypedArray()
-                AlertDialog.Builder(host, host.dialogTheme)
+                ThemeDialogBuilder(host, host.dialogTheme)
                     .setTitle("Pending impacts (${list.size})")
                     .setItems(labels) { _, idx ->
                         val ev = list[idx]

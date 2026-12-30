@@ -192,17 +192,17 @@ object Palette {
     init { apply(null, Mode.DARK, Accents.DEFAULT) }
 
     fun apply(ctx: Context?, mode: Mode, accentKey: String) {
-        val design = ctx?.let { VisualTheme.find(Prefs(it).theme) }
+        val preferences = ctx?.let(::Prefs)
+        val design = preferences?.let { VisualTheme.find(it.visualTheme) }
         val base = specs.getValue(mode)
-        val spec = if (design == null) base else base.copy(
-            bg = design.background, surface = design.surface, sheet = design.surface,
-            navBg = design.background,
-            inset = design.background,
-            glow1Alpha = if (base.light) 0x17 else 0x28,
-            glow2Alpha = if (base.light) 0x09 else 0x15,
-        )
+        val spec = if (mode == Mode.AMOLED && design != null) base.copy(
+            surface = 0xFF000000, inset = 0xFF000000, sheet = 0xFF000000,
+        ) else base
+        ThemeDecor.configure(design, preferences?.themeIntensity ?: 1, preferences?.themeDecorations ?: true)
         val light = spec.light
         currentMode = mode
+        DashFonts.themeNumbers = if (ctx != null && design != null && preferences?.fontStyle == "theme")
+            VisualTheme.typeface(ctx, design, Typeface.BOLD) else null
         isLight = light
         isAmoled = spec.amoled
         surfaceStyle = spec.style
@@ -240,7 +240,7 @@ object Palette {
         GLASS_BORDER = spec.glassBorder.toInt()
         TRACK = spec.track.toInt()
 
-        val a = if (design != null && accentKey == VisualTheme.ACCENT_KEY) design.accent
+        val a = if (design != null && (accentKey == VisualTheme.ACCENT_KEY || accentKey == Accents.DEFAULT)) design.accentFor(mode, light)
             else Accents.resolve(ctx, accentKey, light)
         ACCENT = a[0]
         ACCENT_MID = a[1]
@@ -302,6 +302,23 @@ object Palette {
         }
     }
 
+    fun modeFor(context: Context, choice: Int): Mode = when (choice) {
+        Prefs.THEME_LIGHT -> Palette.Mode.LIGHT
+        Prefs.THEME_DARK -> Palette.Mode.DARK
+        Prefs.THEME_AMOLED -> Palette.Mode.AMOLED
+        Prefs.THEME_NORDIC -> Palette.Mode.NORDIC
+        Prefs.THEME_CRIMSON -> Palette.Mode.CRIMSON
+        Prefs.THEME_FOREST -> Palette.Mode.FOREST
+        Prefs.THEME_PAPER -> Palette.Mode.PAPER
+        Prefs.THEME_NEUMORPHIC -> Palette.Mode.NEUMORPHIC
+        Prefs.THEME_GLASSMORPHIC -> Palette.Mode.GLASSMORPHIC
+        Prefs.THEME_SKEUOMORPHIC -> Palette.Mode.SKEUOMORPHIC
+        Prefs.THEME_POLYMORPHIC -> Palette.Mode.POLYMORPHIC
+        else -> if ((context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        ) Palette.Mode.DARK else Palette.Mode.LIGHT
+    }
+
     /** Older callers: Dark or Light with the default accent. */
     fun apply(light: Boolean) = apply(null, if (light) Mode.LIGHT else Mode.DARK, Accents.DEFAULT)
 }
@@ -317,7 +334,7 @@ class Ui(val ctx: Context) {
 
     internal fun selectedTypeface(style: Int): Typeface {
         if (fontPrefs.fontStyle == "theme") {
-            VisualTheme.find(fontPrefs.theme)?.let { return VisualTheme.typeface(ctx, it, style) }
+            VisualTheme.find(fontPrefs.visualTheme)?.let { return VisualTheme.typeface(ctx, it, style) }
         }
         // An imported face is active only when the rider explicitly selected it.
         // Built-in System/Rounded/Serif/etc. must never be shadowed by a stale file.
@@ -371,8 +388,38 @@ class Ui(val ctx: Context) {
             if (stroke != null) setStroke(dp(1), stroke)
         }
 
+    internal fun themedSurface(
+        color: Int, radiusDp: Int, role: PanelRole, stroke: Int? = Palette.BORDER,
+    ): Drawable = ThemeDecor.drawable(density, color, radiusDp.toFloat(), stroke, role)
+        ?: rounded(color, radiusDp, stroke)
+
+    internal fun themedPressable(
+        color: Int, radiusDp: Int, role: PanelRole, stroke: Int? = Palette.BORDER,
+    ): Drawable {
+        val base = ThemeDecor.drawable(density, color, radiusDp.toFloat(), stroke, role)
+            ?: return pressable(color, radiusDp, stroke)
+        val feedback = if (Color.alpha(color) < 40) rounded(Color.WHITE, radiusDp) else null
+        return RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE), base, feedback)
+    }
+
+    internal fun designPreview(style: VisualTheme?, color: Int, radiusDp: Int, role: PanelRole,
+                               border: Int? = Palette.BORDER): Drawable =
+        if (style != null) ThemeDecor.drawable(density, color, radiusDp.toFloat(), border, role, preview = style)
+            ?: rounded(color, radiusDp, border)
+        else rounded(color, radiusDp, border)
+
+    internal fun screenBackground(): Drawable =
+        ThemeDecor.drawable(density, Palette.BG, 0f, null, PanelRole.SCREEN) ?: SpaceStarfieldBackground()
+
+    internal fun styleSlider(slider: android.widget.SeekBar) {
+        slider.thumbTintList = ColorStateList.valueOf(Palette.ACCENT)
+        slider.progressTintList = ColorStateList.valueOf(Palette.ACCENT)
+        slider.progressBackgroundTintList = ColorStateList.valueOf(Palette.INPUT_BORDER)
+    }
+
     /** Multi-layer tactile card/panel background matching [Palette.surfaceStyle]. */
     fun cardSurface(color: Int, radiusDp: Int, stroke: Int? = Palette.BORDER): Drawable {
+        ThemeDecor.drawable(density, color, radiusDp.toFloat(), stroke, PanelRole.CARD)?.let { return it }
         val r = dp(radiusDp).toFloat()
         return when (Palette.surfaceStyle) {
             Palette.SurfaceStyle.NEUMORPHISM -> {
@@ -462,11 +509,12 @@ class Ui(val ctx: Context) {
 
     /** A dark backing keeps floating controls readable over a bright map or photo. */
     fun floatingPanel(color: Int, radiusDp: Int, stroke: Int = Palette.BORDER): Drawable =
-        if (Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM) glassSurface(Palette.SHEET, radiusDp, stroke)
-        else rounded(color, radiusDp, stroke)
+        ThemeDecor.drawable(density, color, radiusDp.toFloat(), stroke, PanelRole.DIALOG)
+            ?: if (Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM) glassSurface(Palette.SHEET, radiusDp, stroke)
+            else rounded(color, radiusDp, stroke)
 
     fun blurGlassWindow(window: android.view.Window?) {
-        if (Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM && android.os.Build.VERSION.SDK_INT >= 31) {
+        if (ThemeDecor.design == null && Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM && android.os.Build.VERSION.SDK_INT >= 31) {
             window?.setBackgroundBlurRadius(dp(24))
         }
     }
@@ -479,6 +527,10 @@ class Ui(val ctx: Context) {
 
     /** Accent gradient with touch ripple, for main buttons. */
     fun accentPressable(radiusDp: Int): Drawable {
+        ThemeDecor.drawable(density, Palette.ACCENT, radiusDp.toFloat(), Palette.INPUT_BORDER,
+            PanelRole.BUTTON, Palette.BUTTON_END)?.let {
+            return RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE), it, null)
+        }
         val base: Drawable = when (Palette.surfaceStyle) {
             Palette.SurfaceStyle.SKEUOMORPHISM -> {
                 val r = dp(radiusDp).toFloat()
@@ -497,12 +549,12 @@ class Ui(val ctx: Context) {
     }
 
     /** Background with touch ripple. */
-    fun pressable(color: Int, radiusDp: Int, stroke: Int? = null): Drawable =
-        RippleDrawable(
-            ColorStateList.valueOf(Palette.RIPPLE),
-            cardSurface(color, radiusDp, stroke),
-            rounded(Color.WHITE, radiusDp),
-        )
+    fun pressable(color: Int, radiusDp: Int, stroke: Int? = null): Drawable {
+        val semantic = color == Palette.WARN_BG || color == Palette.DANGER_BG || color == Palette.OK_BG
+        val base = if (semantic) rounded(color, radiusDp, stroke) else cardSurface(color, radiusDp, stroke)
+        val mask = if (semantic || ThemeDecor.design == null) rounded(Color.WHITE, radiusDp) else null
+        return RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE), base, mask)
+    }
 
     private fun gap(dpSize: Int, color: Int = Color.TRANSPARENT): Drawable =
         GradientDrawable().apply {
@@ -598,7 +650,10 @@ class Ui(val ctx: Context) {
             elevation = dp(4).toFloat()
         }
         setPadding(dp(16), dp(2), dp(16), dp(2))
-        dividerDrawable = GradientDrawable().apply { setColor(Palette.BORDER); setSize(1, dp(1)) }
+        dividerDrawable = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+            if (ThemeDecor.design != null) intArrayOf(Palette.BORDER, Palette.INPUT_BORDER, Palette.BORDER)
+            else intArrayOf(Palette.BORDER, Palette.BORDER),
+        ).apply { setSize(1, dp(1)) }
         showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
         rows.forEach { addView(it, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)) }
     }
@@ -658,7 +713,10 @@ class Ui(val ctx: Context) {
             )
             setOnCheckedChangeListener { _, c -> onChange(c) }
         }
-        return row(title, subtitle, sw).apply { setOnClickListener { sw.toggle() } }
+        return row(title, subtitle, sw).apply {
+            if (ThemeDecor.design != null) background = themedPressable(Color.TRANSPARENT, 8, PanelRole.ROW, null)
+            setOnClickListener { sw.toggle() }
+        }
     }
 
     fun button(label: String, style: Btn = Btn.PRIMARY, heightDp: Int = 52, onClick: () -> Unit): Button =
@@ -723,7 +781,7 @@ class Ui(val ctx: Context) {
     fun iconTile(resId: Int, boxDp: Int, iconDp: Int, tint: Int, bg: Int, radiusDp: Int): LinearLayout =
         LinearLayout(ctx).apply {
             gravity = Gravity.CENTER
-            background = rounded(bg, radiusDp)
+            background = themedSurface(bg, radiusDp, PanelRole.ICON, null)
             addView(icon(resId, iconDp, tint), LinearLayout.LayoutParams(dp(iconDp), dp(iconDp)))
             layoutParams = LinearLayout.LayoutParams(dp(boxDp), dp(boxDp))
             minimumWidth = dp(boxDp)
@@ -737,9 +795,9 @@ class Ui(val ctx: Context) {
             setTextColor(Palette.TEXT)
             setHintTextColor(withFontOpacity(Palette.MUTED))
             applyTypography(this, 14f)
-            background = if (Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM) {
-                glassSurface(Palette.INSET, 10, Palette.INPUT_BORDER)
-            } else rounded(Palette.INSET, 10, Palette.INPUT_BORDER)
+            background = if (ThemeDecor.design != null) themedSurface(Palette.INSET, 10, PanelRole.INPUT, Palette.INPUT_BORDER)
+                else if (Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM) glassSurface(Palette.INSET, 10, Palette.INPUT_BORDER)
+                else rounded(Palette.INSET, 10, Palette.INPUT_BORDER)
             setPadding(dp(10), dp(8), dp(10), dp(8))
             minWidth = dp(120)
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
@@ -815,7 +873,7 @@ class Ui(val ctx: Context) {
         fun paint(sel: Int) {
             buttons.forEachIndexed { i, b ->
                 b.setTextColor(if (i == sel) Palette.ON_ACCENT else Palette.MUTED)
-                b.background = if (i == sel) accentGradient(9) else null
+                b.background = if (i == sel) accentPressable(9) else null
                 b.isSelected = i == sel
             }
         }
@@ -890,7 +948,8 @@ class Ui(val ctx: Context) {
         dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
         val body = vstack(14, *views).apply {
             setPadding(dp(20), dp(10), dp(20), dp(20))
-            background = if (Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM) {
+            background = if (ThemeDecor.design != null) themedSurface(Palette.SHEET, 21, PanelRole.DIALOG)
+            else if (Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM) {
                 glassSurface(Palette.SHEET, 26, Palette.GLASS_BORDER).apply {
                     val r = dp(26).toFloat()
                     cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)

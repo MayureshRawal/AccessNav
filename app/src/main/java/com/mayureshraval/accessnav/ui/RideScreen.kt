@@ -246,6 +246,7 @@ class RideScreen(host: MainActivity) : Screen(host) {
     }
 
     override fun onHide() {
+        ThemeDecor.setRiding(false)
         NavRepository.removeListener(navListener)
         FuelStore.removeListener(fuelListener)
         DashService.removeStateListener(stateListener)
@@ -285,6 +286,7 @@ class RideScreen(host: MainActivity) : Screen(host) {
         dateLine.text = LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE", Locale.US)) +
             " · " + formatTime(LocalTime.now())
         val live = DashService.liveBike
+        ThemeDecor.setRiding((live?.speedKmh ?: 0) >= 5)
         val data = live ?: prefs.lastBike
         val range = data?.takeIf { it.fuelBars != null }?.let { FuelStore.range(host, it.odoKm, it.fuelBars) }
         scooterSubText.text = if (live != null) "Live telemetry · Matte Black ABS" else "Matte Black ABS · Ride Connect"

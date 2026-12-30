@@ -133,7 +133,7 @@ internal object TripMapExport {
             host.runOnUiThread {
                 if (host.isFinishing || host.isDestroyed) return@runOnUiThread
                 if (copied) {
-                    android.app.AlertDialog.Builder(host, host.dialogTheme)
+                    ThemeDialogBuilder(host, host.dialogTheme)
                         .setTitle("Ride export saved")
                         .setMessage(name)
                         .setNegativeButton("Done", null)

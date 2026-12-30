@@ -1,6 +1,5 @@
 package com.mayureshraval.accessnav.ui
 
-import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.CornerPathEffect
@@ -253,7 +252,7 @@ class FuelScreen(host: MainActivity) : Screen(host) {
     }
 
     private fun confirm(title: String, message: String, action: () -> Unit) {
-        AlertDialog.Builder(host, host.dialogTheme)
+        ThemeDialogBuilder(host, host.dialogTheme)
             .setTitle(title)
             .setMessage(message)
             .setPositiveButton("Confirm") { _, _ -> action() }
@@ -282,7 +281,7 @@ class FuelScreen(host: MainActivity) : Screen(host) {
     private fun stat(label: String, value: TextView, unit: String): LinearLayout =
         ui.vstack(2, cap(label).apply { gravity = Gravity.CENTER }, value, cap(unit).apply { gravity = Gravity.CENTER }).apply {
             gravity = Gravity.CENTER_HORIZONTAL
-            background = ui.rounded(Palette.SURFACE, 16, Palette.BORDER)
+            background = ui.cardSurface(Palette.SURFACE, 16, Palette.BORDER)
             setPadding(ui.dp(6), ui.dp(10), ui.dp(6), ui.dp(10))
         }
 
@@ -435,7 +434,7 @@ class RefillSheet(private val host: MainActivity, private val refill: Refill?) {
     }
 
     private fun confirmDelete(r: Refill) {
-        AlertDialog.Builder(host, host.dialogTheme)
+        ThemeDialogBuilder(host, host.dialogTheme)
             .setTitle("Delete Refill?")
             .setMessage("The refill at ${String.format(Locale.US, "%,d", r.odoKm)} km will be removed from mileage.")
             .setPositiveButton("Delete") { _, _ -> FuelStore.delete(host, r.id) }

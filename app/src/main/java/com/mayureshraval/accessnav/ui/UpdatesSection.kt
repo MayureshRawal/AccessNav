@@ -134,7 +134,7 @@ class UpdatesSection(private val host: MainActivity) {
                 else -> "Install"
             }
             val inlineInstallBtn = ui.text(inlineLabel, 11.5f, if (isNewer) Palette.ON_ACCENT else Palette.TEXT, Ui.Weight.BOLD).apply {
-                background = if (isNewer) ui.accentGradient(10) else ui.rounded(Palette.SURFACE, 10, Palette.BORDER)
+                background = if (isNewer) ui.accentGradient(10) else ui.cardSurface(Palette.SURFACE, 10, Palette.BORDER)
                 setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6))
                 isClickable = true
                 isFocusable = true
@@ -250,7 +250,7 @@ class UpdatesSection(private val host: MainActivity) {
         if (s is State.Downloading) {
             downloading(s)
             card.visibility = View.VISIBLE
-            card.background = ui.rounded(Palette.SURFACE, 20, Palette.BORDER)
+            card.background = ui.cardSurface(Palette.SURFACE, 20, Palette.BORDER)
             return
         }
         dlVersionShown = null
@@ -277,7 +277,7 @@ class UpdatesSection(private val host: MainActivity) {
             else -> Unit
         }
         card.visibility = if (card.childCount > 0) View.VISIBLE else View.GONE
-        card.background = ui.rounded(Palette.SURFACE, 20, if (s is State.Available) Palette.ACCENT else Palette.BORDER)
+        card.background = ui.cardSurface(Palette.SURFACE, 20, if (s is State.Available) Palette.ACCENT else Palette.BORDER)
     }
 
     private fun available(r: Release) {

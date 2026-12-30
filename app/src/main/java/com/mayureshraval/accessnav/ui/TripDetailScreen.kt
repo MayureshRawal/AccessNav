@@ -1,6 +1,5 @@
 package com.mayureshraval.accessnav.ui
 
-import android.app.AlertDialog
 import android.text.InputType
 import android.text.format.DateFormat
 import android.view.Gravity
@@ -217,7 +216,7 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
         val next = com.mayureshraval.accessnav.trips.TripMerge.next(t, TripStore.all(host)) ?: return
         val is24 = DateFormat.is24HourFormat(host)
         val gapMin = ((next.start - t.end) / 60_000).coerceAtLeast(0)
-        android.app.AlertDialog.Builder(host, host.dialogTheme)
+        ThemeDialogBuilder(host, host.dialogTheme)
             .setTitle("Merge These Rides?")
             .setMessage(
                 "${TripFormat.title(t)}, ${TripFormat.time(t.start, is24)}\n" +
@@ -238,7 +237,7 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
     private fun unmerge() {
         val t = trip() ?: return
         val partsCount = t.legs.size.coerceAtLeast(2)
-        android.app.AlertDialog.Builder(host, host.dialogTheme)
+        ThemeDialogBuilder(host, host.dialogTheme)
             .setTitle("Undo Merge?")
             .setMessage("Split \"${TripFormat.title(t)}\" back into $partsCount separate rides?")
             .setPositiveButton("Split Rides") { _, _ ->
@@ -330,13 +329,13 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
                         displayLabel, tag, spotTag, event.peak, event.speedKmh, event.lat, event.lng,
                     )
                 }
-                android.app.AlertDialog.Builder(host, host.dialogTheme)
+                ThemeDialogBuilder(host, host.dialogTheme)
                     .setTitle("RoadSense observations")
                     .setItems(rows.toTypedArray()) { _, idx ->
                         val chosen = t.jerks[idx]
                         val options = com.mayureshraval.accessnav.roadsense.RoadCorrectionLabel.entries
                         val labelsList = options.map { it.label } + "Clear correction (use auto-detected)"
-                        android.app.AlertDialog.Builder(host, host.dialogTheme)
+                        ThemeDialogBuilder(host, host.dialogTheme)
                             .setTitle("Relabel event")
                             .setItems(labelsList.toTypedArray()) { _, optIdx ->
                                 val newLabel = options.getOrNull(optIdx)
@@ -470,7 +469,7 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
     private fun cell(label: String, value: String, color: Int = Palette.TEXT): View =
         ui.vstack(4, cap(label).apply { gravity = Gravity.CENTER }, number(19f).apply { text = value; setTextColor(color) }).apply {
             gravity = Gravity.CENTER_HORIZONTAL
-            background = ui.rounded(Palette.SURFACE, 16, Palette.BORDER)
+            background = ui.cardSurface(Palette.SURFACE, 16, Palette.BORDER)
             setPadding(ui.dp(8), ui.dp(12), ui.dp(8), ui.dp(12))
         }
 
@@ -486,7 +485,7 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
             setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0)
             addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        AlertDialog.Builder(host, host.dialogTheme)
+        ThemeDialogBuilder(host, host.dialogTheme)
             .setTitle("Rename Trip")
             .setView(box)
             .setPositiveButton("Save") { _, _ ->
@@ -506,7 +505,7 @@ class TripDetailScreen(host: MainActivity, private val id: Long) : Screen(host) 
 
     private fun delete() {
         val t = trip() ?: return
-        AlertDialog.Builder(host, host.dialogTheme)
+        ThemeDialogBuilder(host, host.dialogTheme)
             .setTitle("Delete Trip?")
             .setMessage(TripFormat.title(t) + " will be removed.")
             .setPositiveButton("Delete") { _, _ ->

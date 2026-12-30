@@ -1,6 +1,5 @@
 package com.mayureshraval.accessnav.ui
 
-import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -115,7 +114,7 @@ object Emergency {
         val provider = field("Provider or contact name", name)
         val contact = field("Phone", phone).apply { inputType = InputType.TYPE_CLASS_PHONE }
         val detail = field("Assistance notes", notes)
-        AlertDialog.Builder(host, host.dialogTheme).setTitle("Roadside assistance · on this phone")
+        ThemeDialogBuilder(host, host.dialogTheme).setTitle("Roadside assistance · on this phone")
             .setView(form).setNegativeButton("Cancel") { _, _ -> show(host) }
             .setPositiveButton("Save") { _, _ ->
                 prefs.edit().putString("provider", provider.text.toString().trim())

@@ -164,7 +164,7 @@ class StopsScreen(host: MainActivity, val tripId: Long) : Screen(host) {
             },
             LinearLayout(ui.ctx).apply { addView(pill) },
         ).apply {
-            background = ui.rounded(Palette.SURFACE, 14)
+            background = ui.cardSurface(Palette.SURFACE, 14)
             setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10))
         }
         val wrap = LinearLayout(ui.ctx).apply {

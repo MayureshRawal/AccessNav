@@ -129,7 +129,7 @@ internal class MapSettingsPanel(
             addView(label("  ×  ",23f).apply { contentDescription="Close settings"; clickable(close) })
         })
         addView(status.apply {
-            background=ui.rounded(Palette.INSET,12)
+            background=ui.themedSurface(Palette.INSET,12,PanelRole.HEADER)
             setPadding(ui.dp(12),ui.dp(10),ui.dp(12),ui.dp(10))
         })
         addView(manual)

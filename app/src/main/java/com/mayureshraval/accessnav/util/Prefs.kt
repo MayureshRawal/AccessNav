@@ -164,10 +164,24 @@ class Prefs(context: Context) {
         get() = sp.getString(K_GREETING, "") ?: ""
         set(v) = sp.edit().putString(K_GREETING, v.trim()).apply()
 
-    /** App colours: [THEME_SYSTEM], [THEME_LIGHT], [THEME_DARK] or [THEME_AMOLED]. */
+    /** The base colour mode and the graphic design are independent. */
     var theme: Int
-        get() = sp.getInt(K_THEME, THEME_SYSTEM)
-        set(v) = sp.edit().putInt(K_THEME, v).apply()
+        get() = ThemeChoices.migrate(sp.getInt(K_THEME, THEME_SYSTEM)).mode
+        set(value) {
+            sp.edit().putInt(K_THEME, value).putInt("visual_theme", visualTheme).apply()
+        }
+
+    var visualTheme: Int
+        get() = sp.getInt("visual_theme", ThemeChoices.migrate(sp.getInt(K_THEME, THEME_SYSTEM)).style)
+        set(value) { sp.edit().putInt(K_THEME, theme).putInt("visual_theme", value).apply() }
+
+    var themeIntensity: Int
+        get() = sp.getInt("theme_decoration_intensity", 1).coerceIn(0, 2)
+        set(value) = sp.edit().putInt("theme_decoration_intensity", value.coerceIn(0, 2)).apply()
+
+    var themeDecorations: Boolean
+        get() = sp.getBoolean("theme_decorative_backgrounds", true)
+        set(value) = sp.edit().putBoolean("theme_decorative_backgrounds", value).apply()
 
 
 

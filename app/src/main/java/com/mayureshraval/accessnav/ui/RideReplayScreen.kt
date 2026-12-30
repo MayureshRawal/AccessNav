@@ -68,7 +68,7 @@ class RideReplayScreen(
     private val accuracyText = ui.text("GPS: —", 12f, Palette.MUTED)
     private val promptText = ui.text("No spoken prompt at this moment", 13f, Palette.TEXT)
     private val eventBadge = ui.text("", 12f, Palette.WARN)
-    private val scrubber = SeekBar(ui.ctx)
+    private val scrubber = SeekBar(ui.ctx).also(ui::styleSlider)
     private val playBtn = ui.button("Play", Ui.Btn.PRIMARY, 44) { togglePlay() }
     private val speedBtn = ui.button("2×", Ui.Btn.SECONDARY, 44) { cycleSpeed() }
     private val voiceBtn = ui.button("Voice On", Ui.Btn.SECONDARY, 44) { toggleVoice() }

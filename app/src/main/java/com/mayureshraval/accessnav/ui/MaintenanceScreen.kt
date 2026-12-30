@@ -202,7 +202,7 @@ class ReminderSheet(private val host: MainActivity, private val reminder: Remind
         } else {
             ui.button("Delete", Ui.Btn.SECONDARY, 48) {
                 dialog.dismiss()
-                android.app.AlertDialog.Builder(host)
+                ThemeDialogBuilder(host)
                     .setTitle("Delete ${r.name}?")
                     .setPositiveButton("Delete") { _, _ -> MaintStore.delete(host, r.id) }
                     .setNegativeButton("Cancel", null)

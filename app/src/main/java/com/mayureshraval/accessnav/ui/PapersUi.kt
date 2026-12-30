@@ -46,7 +46,7 @@ class PapersSection(private val host: MainActivity) {
     private val ui = host.ui
     private val rows = LinearLayout(ui.ctx).apply {
         orientation = LinearLayout.VERTICAL
-        background = ui.rounded(Palette.SURFACE, 20, Palette.BORDER)
+        background = ui.cardSurface(Palette.SURFACE, 20, Palette.BORDER)
         setPadding(ui.dp(16), ui.dp(2), ui.dp(16), ui.dp(2))
     }
     private val showAll = ui.button("Show All Papers", Ui.Btn.SECONDARY, 46) {
@@ -193,7 +193,7 @@ class PaperSheet(private val host: MainActivity, private val paper: Paper?) {
         } else {
             ui.button("Delete", Ui.Btn.SECONDARY, 48) {
                 dialog.dismiss()
-                android.app.AlertDialog.Builder(host, host.dialogTheme)
+                ThemeDialogBuilder(host, host.dialogTheme)
                     .setTitle("Delete ${paper.name}?")
                     .setMessage(if (paper.pages.isNotEmpty()) "Its saved pages are deleted too." else null)
                     .setPositiveButton("Delete") { _, _ ->
@@ -232,7 +232,7 @@ class PaperSheet(private val host: MainActivity, private val paper: Paper?) {
                 setImageBitmap(PaperFiles.load(host, file, 240))
                 setOnClickListener { PaperViewer(host, pages.map { (paper?.name ?: "Paper") to it }, start = i).show() }
                 setOnLongClickListener {
-                    android.app.AlertDialog.Builder(host, host.dialogTheme)
+                    ThemeDialogBuilder(host, host.dialogTheme)
                         .setTitle("Remove page ${i + 1}?")
                         .setPositiveButton("Remove") { _, _ ->
                             pages.remove(file)
