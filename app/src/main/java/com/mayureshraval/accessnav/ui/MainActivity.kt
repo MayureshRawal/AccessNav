@@ -781,19 +781,23 @@ class MainActivity : Activity() {
                 isClickable = true
                 isFocusable = true
                 contentDescription = tab.label
+                StudioNodes.mark(this, "tab-${tab.name}", StudioIdentity.Policy.PROTECTED)
                 background = android.graphics.drawable.RippleDrawable(
                     android.content.res.ColorStateList.valueOf(Palette.RIPPLE),
                     null,
                     null,
                 )
-                addView(ui.icon(tab.icon, dt.tabIconSize, Palette.MUTED),
+                addView(ui.icon(tab.icon, dt.tabIconSize, Palette.MUTED).apply {
+                    StudioNodes.mark(this, "tab-${tab.name}-icon", StudioIdentity.Policy.APPEARANCE_ONLY)
+                },
                     LinearLayout.LayoutParams(ui.dp(dt.tabIconSize), ui.dp(dt.tabIconSize)))
                 addView(ui.text(tab.label.uppercase(), 9f, Palette.MUTED, Ui.Weight.MEDIUM).apply {
                     gravity = Gravity.CENTER
                     maxLines = 1
                     isSingleLine = true
                     letterSpacing = 0.04f
-                    visibility = if (dt.tabShowLabels) View.VISIBLE else View.GONE
+                    StudioNodes.mark(this, "tab-${tab.name}-label", StudioIdentity.Policy.PROTECTED)
+                    visibility = if (dt.tabShowLabels || tab == Tab.RIDE || tab == Tab.MAPS) View.VISIBLE else View.GONE
                 })
                 setOnClickListener { showTab(tab) }
             }
@@ -836,6 +840,7 @@ class MainActivity : Activity() {
             isClickable = true
             isFocusable = true
             setOnClickListener {
+                if (!DesignStudio.editMode && !DesignStudio.canEditNow()) { toast("Park before editing the design"); return@setOnClickListener }
                 DesignStudio.flushActiveInspector()
                 if (tabBarEditActive) mountTabBarSheet(null, 0)
                 DesignStudio.editMode = !DesignStudio.editMode
@@ -1027,17 +1032,21 @@ class MainActivity : Activity() {
                 isClickable = true
                 isFocusable = true
                 contentDescription = tab.label
+                StudioNodes.mark(this, "tab-${tab.name}", StudioIdentity.Policy.PROTECTED)
                 background = android.graphics.drawable.RippleDrawable(
                     android.content.res.ColorStateList.valueOf(Palette.RIPPLE), null, null,
                 )
-                addView(ui.icon(tab.icon, dt.tabIconSize, Palette.MUTED),
+                addView(ui.icon(tab.icon, dt.tabIconSize, Palette.MUTED).apply {
+                    StudioNodes.mark(this, "tab-${tab.name}-icon", StudioIdentity.Policy.APPEARANCE_ONLY)
+                },
                     LinearLayout.LayoutParams(ui.dp(dt.tabIconSize), ui.dp(dt.tabIconSize)))
                 addView(ui.text(tab.label.uppercase(), 9f, Palette.MUTED, Ui.Weight.MEDIUM).apply {
                     gravity = Gravity.CENTER
                     maxLines = 1
                     isSingleLine = true
                     letterSpacing = 0.04f
-                    visibility = if (dt.tabShowLabels) View.VISIBLE else View.GONE
+                    StudioNodes.mark(this, "tab-${tab.name}-label", StudioIdentity.Policy.PROTECTED)
+                    visibility = if (dt.tabShowLabels || tab == Tab.RIDE || tab == Tab.MAPS) View.VISIBLE else View.GONE
                 })
                 setOnClickListener { showTab(tab) }
             }
@@ -1047,12 +1056,14 @@ class MainActivity : Activity() {
         currentTab?.let { active ->
             for ((t, item) in tabViews) {
                 val selected = t == active
-                val fg = when {
+                val preferredFg = when {
                     selected && dt.tabActiveFg != 0 -> dt.tabActiveFg
                     selected -> Palette.ACCENT_SOFT
                     dt.tabInactiveFg != 0 -> dt.tabInactiveFg
                     else -> Palette.MUTED
                 }
+                val bg = if (selected) (if (dt.tabActiveBg != 0) dt.tabActiveBg else Palette.ACCENT_BG) else if (dt.tabBg != 0) dt.tabBg else Palette.NAV_BG
+                val fg = if (t == Tab.RIDE || t == Tab.MAPS) StudioIdentity.readableForeground(preferredFg, bg, Palette.TEXT) else preferredFg
                 (item.getChildAt(0) as? android.widget.ImageView)?.imageTintList = android.content.res.ColorStateList.valueOf(fg)
                 (item.getChildAt(1) as? TextView)?.setTextColor(fg)
                 if (selected && dt.tabActiveBg != 0) {
@@ -1087,8 +1098,9 @@ class MainActivity : Activity() {
         content.removeAllViews()
         content.addView(next.view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val tabKey = currentTab?.name ?: "RIDE"
-        DesignStudio.applyScreenStyle(next.view, DesignStudio.screenStyle(this, tabKey), resources.displayMetrics.density)
-        DesignStudio.attachElementInspector(this, next.view, tabKey)
+        val screenScope = screens.entries.firstOrNull { it.value === next }?.key ?: next.javaClass.name
+        DesignStudio.applyScreenStyle(next.view, DesignStudio.screenStyle(this, tabKey), resources.displayMetrics.density, tabKey)
+        DesignStudio.attachElementInspector(this, next.view, tabKey, screenScope)
         if (resumed) next.onShow()
     }
 
@@ -1108,12 +1120,14 @@ class MainActivity : Activity() {
         val activeBg = if (dt.tabActiveBg != 0) dt.tabActiveBg else Palette.ACCENT_BG
         for ((t, item) in tabViews) {
             val selected = t == tab
-            val color = if (selected) activeFg else inactiveFg
+            val preferred = if (selected) activeFg else inactiveFg
+            val bg = if (selected) activeBg else if (dt.tabBg != 0) dt.tabBg else Palette.NAV_BG
+            val color = if (t == Tab.RIDE || t == Tab.MAPS) StudioIdentity.readableForeground(preferred, bg, Palette.TEXT) else preferred
             (item.getChildAt(0) as android.widget.ImageView).imageTintList = android.content.res.ColorStateList.valueOf(color)
             (item.getChildAt(1) as TextView).apply {
                 setTextColor(color)
                 typeface = ui.selectedTypeface(if (selected) Typeface.BOLD else Typeface.NORMAL)
-                visibility = if (dt.tabShowLabels) View.VISIBLE else View.GONE
+                visibility = if (dt.tabShowLabels || t == Tab.RIDE || t == Tab.MAPS) View.VISIBLE else View.GONE
             }
             when {
                 dt.tabActiveBg != 0 || dt.tabStyle == "pill" || dt.tabStyle == "floating" -> {
