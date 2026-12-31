@@ -27,44 +27,26 @@ object LaunchExperience {
             isClickable = true
             playTextAnimation()
         }
-        val button = overlay.button
-        val fill = overlay.fill
 
         val restoreBars = useLightIcons(decor)
         decor.addView(overlay)
         var finished = false
         val handler = Handler(Looper.getMainLooper())
-        var animator: ValueAnimator? = null
         fun finish() {
             if (finished) return
             finished = true
             handler.removeCallbacksAndMessages(null)
-            animator?.cancel()
+            overlay.stopFillAnimations()
             (overlay.parent as? ViewGroup)?.removeView(overlay)
         }
-        button.setOnClickListener { finish() }
-        animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 3_000L
-            addUpdateListener { value ->
-                val params = fill.layoutParams as FrameLayout.LayoutParams
-                params.width = (button.width * (value.animatedValue as Float)).toInt()
-                fill.layoutParams = params
-            }
-            start()
-        }
-        button.addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
-            val params = fill.layoutParams as FrameLayout.LayoutParams
-            if (params.width == 0 && animator?.isRunning == true) {
-                params.width = ((right - left) * (animator?.animatedFraction ?: 0f)).toInt()
-                fill.layoutParams = params
-            }
-        }
+        overlay.setButtonActions { finish() }
+        overlay.playButtonFills()
         handler.postDelayed({ finish() }, 3_000L)
         overlay.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) = Unit
             override fun onViewDetachedFromWindow(v: View) {
                 handler.removeCallbacksAndMessages(null)
-                animator?.cancel()
+                overlay.stopFillAnimations()
                 restoreBars()
             }
         })
@@ -116,13 +98,107 @@ internal class LaunchLayout(
     private val density = resources.displayMetrics.density
     private fun dp(value: Int) = (value * density + .5f).toInt()
     private val itemViews = ArrayList<Pair<CanvasItem, View>>()
+    private val drawableCache = android.util.LruCache<String, android.graphics.drawable.Drawable.ConstantState>(4)
+    private fun layerDrawable(uri: String): android.graphics.drawable.Drawable? {
+        drawableCache.get(uri)?.let { return it.newDrawable(resources).mutate() }
+        return LaunchExperience.loadSafeDrawable(context, uri)?.also { drawable ->
+            drawable.constantState?.let { drawableCache.put(uri, it) }
+        }
+    }
+
+    private fun textTexture(view: TextView, item: CanvasItem) {
+        val texture = item.textTextureUri?.let { layerDrawable(it) } as? android.graphics.drawable.BitmapDrawable ?: return
+        val bitmap = texture.bitmap ?: return
+        val shader = android.graphics.BitmapShader(bitmap, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP)
+        view.addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+            val w = (right - left).coerceAtLeast(1).toFloat()
+            val h = (bottom - top).coerceAtLeast(1).toFloat()
+            val scale = maxOf(w / bitmap.width, h / bitmap.height)
+            val matrix = android.graphics.Matrix().apply {
+                setScale(scale, scale)
+                postTranslate((w - bitmap.width * scale) / 2f, (h - bitmap.height * scale) / 2f)
+            }
+            shader.setLocalMatrix(matrix)
+            view.paint.shader = shader
+            view.invalidate()
+        }
+    }
     var items: MutableList<CanvasItem> = LaunchCanvasModel.load(prefs)
         private set
 
-    lateinit var button: FrameLayout
-        private set
-    lateinit var fill: View
-        private set
+    private data class ButtonLayer(val item: CanvasItem, val button: FrameLayout, val fill: View)
+    private val buttonLayers = ArrayList<ButtonLayer>()
+    private val fillAnimators = ArrayList<ValueAnimator>()
+    private fun gradientOrientation(direction: String) = when (direction) {
+        "left" -> GradientDrawable.Orientation.RIGHT_LEFT
+        "down" -> GradientDrawable.Orientation.TOP_BOTTOM
+        "up" -> GradientDrawable.Orientation.BOTTOM_TOP
+        else -> GradientDrawable.Orientation.LEFT_RIGHT
+    }
+    private fun surface(item: CanvasItem, fallbackRadius: Int): GradientDrawable =
+        GradientDrawable().apply {
+            if (item.gradient) {
+                orientation = gradientOrientation(item.gradientDirection)
+                colors = intArrayOf(item.bgColor, item.gradientColor)
+            } else setColor(item.bgColor)
+            cornerRadius = dp(item.radiusDp.takeIf { it >= 0f }?.toInt() ?: fallbackRadius).toFloat()
+            if (item.outline && item.borderWidth > 0f) setStroke(dp(item.borderWidth.toInt()).coerceAtLeast(1), item.borderColor)
+        }
+
+    private fun pad(view: View, item: CanvasItem) {
+        val h = dp((item.paddingHorizontalDp.takeIf { it >= 0f } ?: item.paddingDp).toInt())
+        val v = dp((item.paddingVerticalDp.takeIf { it >= 0f } ?: item.paddingDp).toInt())
+        view.setPadding(h, v, h, v)
+    }
+
+    private fun textGravity(item: CanvasItem): Int =
+        Gravity.CENTER_VERTICAL or when (item.textAlign) {
+            "left" -> Gravity.START
+            "right" -> Gravity.END
+            else -> Gravity.CENTER_HORIZONTAL
+        }
+
+    fun setButtonActions(action: () -> Unit) {
+        buttonLayers.forEach { layer -> layer.button.setOnClickListener { action() } }
+    }
+
+    fun stopFillAnimations() {
+        fillAnimators.forEach { it.cancel() }
+        fillAnimators.clear()
+    }
+
+    /** Draw a bounded, one-shot progress animation; it never postpones launch dismissal. */
+    fun playButtonFills(index: Int? = null) {
+        stopFillAnimations()
+        for (layer in buttonLayers) {
+            if (index != null && items.getOrNull(index)?.id != layer.item.id) continue
+            val item = layer.item
+            if (item.fillMode == "none" || !item.visible) continue
+            val v = layer.fill
+            v.pivotX = if (item.fillDirection == "left") layer.button.width.toFloat() else 0f
+            v.pivotY = if (item.fillDirection == "up") layer.button.height.toFloat() else 0f
+            val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = item.fillDurationMs.toLong()
+                interpolator = android.view.animation.LinearInterpolator()
+                addUpdateListener { a ->
+                    val p = a.animatedValue as Float
+                    v.pivotX = if (item.fillDirection == "left") v.width.toFloat() else 0f
+                    v.pivotY = if (item.fillDirection == "up") v.height.toFloat() else 0f
+                    val vertical = item.fillDirection == "up" || item.fillDirection == "down"
+                    v.alpha = if (item.fillMode == "fade") p else 1f
+                    v.scaleX = if (item.fillMode != "fade" && !vertical) p else 1f
+                    v.scaleY = if (item.fillMode != "fade" && vertical) p else 1f
+                }
+            }
+            fillAnimators += animator
+            animator.start()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        stopFillAnimations()
+        super.onDetachedFromWindow()
+    }
 
     private val backdrop = ImageView(context).apply {
         scaleType = ImageView.ScaleType.CENTER_CROP
@@ -144,36 +220,45 @@ internal class LaunchLayout(
         if (overrideItems != null) items = overrideItems.toMutableList()
         else items = LaunchCanvasModel.load(prefs)
 
+        stopFillAnimations()
         removeViews(1, childCount - 1)
+        buttonLayers.clear()
         itemViews.clear()
         val colors = prefs.customThemeColors.orEmpty().split(",")
             .mapNotNull { it.toLongOrNull(16)?.toInt() }
         val accent = theme?.accent?.get(0) ?: colors.getOrNull(0) ?: 0xFF19D66B.toInt()
         val secondary = theme?.accent?.get(2) ?: prefs.customThemeSecondary.takeIf { it != 0 } ?: colors.getOrNull(1) ?: accent
 
-        var primaryButton: FrameLayout? = null
-        var primaryFill: View? = null
-
         for (item in items) {
             val view: View = when (item.kind) {
                 CanvasItemKind.TEXT -> TextView(context).apply {
-                    text = item.text.ifBlank { "Text" }
-                    textSize = (24f * item.scale).coerceIn(8f, 96f)
-                    letterSpacing = if (item.bold) .06f else .03f
+                    text = item.text.ifBlank { "Text" }.let { if (item.uppercase) it.uppercase(java.util.Locale.ROOT) else it }
+                    textSize = (item.textSp.takeIf { it > 0f } ?: (24f * item.scale)).coerceIn(8f, 100f)
+                    letterSpacing = item.letterSpacing.takeIf { it >= 0f } ?: if (item.bold) .06f else .03f
                     setTextColor(item.color)
-                    gravity = Gravity.CENTER
+                    gravity = textGravity(item)
+                    if (item.underline) paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
                     typeface = LaunchCanvasModel.resolveTypeface(prefs, item, typography::selectedTypeface)
                     if (item.shadow && item.shadowRadius > 0f) {
-                        setShadowLayer(dp(item.shadowRadius.toInt()).toFloat(), 0f, dp(2).toFloat(), 0xCC000000.toInt())
+                        setShadowLayer(dp(item.shadowRadius.toInt()).toFloat(), item.shadowX * density, item.shadowY * density, item.shadowColor)
                     } else {
                         setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
                     }
-                    alpha = 1f
+                    if (item.gradient || item.radiusDp >= 0f) background = surface(item, 0)
+                    textTexture(this, item)
                 }
                 CanvasItemKind.IMAGE -> ImageView(context).apply {
-                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    scaleType = when (item.imageFit) {
+                        "crop" -> ImageView.ScaleType.CENTER_CROP
+                        "stretch" -> ImageView.ScaleType.FIT_XY
+                        else -> ImageView.ScaleType.FIT_CENTER
+                    }
+                    if (item.radiusDp >= 0f || item.gradient) {
+                        background = surface(item, 0)
+                        clipToOutline = true
+                    }
                     item.imageUri?.takeIf { it.isNotBlank() }?.let { uriStr ->
-                        LaunchExperience.loadSafeDrawable(context, uriStr)?.let { setImageDrawable(it) }
+                        layerDrawable(uriStr)?.let { setImageDrawable(it) }
                     }
                     if (item.shadow && item.shadowRadius > 0f) {
                         elevation = dp(item.shadowRadius.toInt().coerceAtMost(12)).toFloat()
@@ -181,39 +266,39 @@ internal class LaunchLayout(
                 }
                 CanvasItemKind.BUTTON -> {
                     val btn = FrameLayout(context).apply {
-                        val border = if (item.outline) 0xEFFFFFFF.toInt() else null
-                        background = typography.themedSurface(item.bgColor,
-                            prefs.launchButtonRadius.toInt(), PanelRole.BUTTON, border)
+                        background = if (!item.gradient && item.radiusDp < 0f && item.borderWidth == 1f &&
+                            item.borderColor == 0xEFFFFFFF.toInt()) {
+                            typography.themedSurface(item.bgColor, prefs.launchButtonRadius.toInt(),
+                                PanelRole.BUTTON, if (item.outline) item.borderColor else null)
+                        } else surface(item, prefs.launchButtonRadius.toInt())
                         clipToOutline = true
                         contentDescription = item.text.ifBlank { "Button" }
                         isClickable = true
                         isFocusable = true
                     }
                     val fillView = View(context).apply {
-                        background = GradientDrawable(
-                            GradientDrawable.Orientation.LEFT_RIGHT,
-                            if (theme == null) intArrayOf(accent, secondary, accent)
-                            else intArrayOf(Accents.blend(accent, Color.BLACK, .53f),
-                                Accents.blend(secondary, Color.BLACK, .53f), Accents.blend(accent, Color.BLACK, .53f)),
-                        ).apply { cornerRadius = dp(40).toFloat() }
+                        val c1 = item.fillColor ?: if (theme == null) accent else Accents.blend(accent, Color.BLACK, .53f)
+                        val c2 = item.fillColorEnd ?: if (theme == null) secondary else Accents.blend(secondary, Color.BLACK, .53f)
+                        background = GradientDrawable(gradientOrientation(item.fillDirection), intArrayOf(c1, c2, c1))
+                        alpha = 0f
                     }
-                    btn.addView(fillView, FrameLayout.LayoutParams(0, -1, Gravity.START))
+                    btn.addView(fillView, FrameLayout.LayoutParams(-1, -1))
                     val label = TextView(context).apply {
-                        text = item.text.ifBlank { "Ride" }
-                        letterSpacing = .10f
-                        gravity = Gravity.CENTER
+                        text = item.text.ifBlank { "Ride" }.let { if (item.uppercase) it.uppercase(java.util.Locale.ROOT) else it }
+                        letterSpacing = item.letterSpacing.takeIf { it >= 0f } ?: .10f
+                        gravity = textGravity(item)
+                    if (item.underline) paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
                         setTextColor(item.color)
-                        textSize = (14f * item.scale).coerceIn(9f, 44f)
+                        textSize = (item.textSp.takeIf { it > 0f } ?: (14f * item.scale)).coerceIn(9f, 100f)
                         typeface = LaunchCanvasModel.resolveTypeface(prefs, item, typography::selectedTypeface)
                         if (item.shadow && item.shadowRadius > 0f) {
-                            setShadowLayer(dp(item.shadowRadius.toInt()).toFloat(), 0f, dp(1).toFloat(), 0x99000000.toInt())
+                            setShadowLayer(dp(item.shadowRadius.toInt()).toFloat(), item.shadowX * density, item.shadowY * density, item.shadowColor)
                         }
                     }
+                    textTexture(label, item)
+                    pad(label, item)
                     btn.addView(label, FrameLayout.LayoutParams(-1, -1))
-                    if (primaryButton == null) {
-                        primaryButton = btn
-                        primaryFill = fillView
-                    }
+                    buttonLayers += ButtonLayer(item, btn, fillView)
                     btn
                 }
             }
@@ -233,18 +318,14 @@ internal class LaunchLayout(
                     Gravity.TOP or Gravity.LEFT,
                 )
             }
+            view.alpha = item.opacity
+            view.rotation = item.rotation
+            if (item.kind != CanvasItemKind.BUTTON) pad(view, item)
+            view.visibility = if (item.visible) View.VISIBLE else View.INVISIBLE
             addView(view, lp)
             itemViews += item to view
         }
 
-        // Fallback so LaunchExperience always has a clickable button reference.
-        if (primaryButton == null) {
-            primaryFill = View(context)
-            primaryButton = FrameLayout(context).apply { visibility = View.GONE }
-            addView(primaryButton, FrameLayout.LayoutParams(0, 0))
-        }
-        button = primaryButton!!
-        fill = primaryFill!!
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -252,13 +333,15 @@ internal class LaunchLayout(
         val h = MeasureSpec.getSize(heightMeasureSpec)
         for ((item, v) in itemViews) {
             if (item.kind == CanvasItemKind.BUTTON) {
-                v.layoutParams.width = (w * .80f * item.scale).toInt().coerceIn(dp(80), w)
-                v.layoutParams.height = dp((prefs.launchButtonHeight * item.scale).toInt()).coerceIn(dp(34), h)
+                v.layoutParams.width = (w * .80f * item.scale).toInt().coerceIn(dp(80).coerceAtMost(w), w)
+                v.layoutParams.height = dp((prefs.launchButtonHeight * item.scale).toInt()).coerceIn(dp(34).coerceAtMost(h), h)
             } else if (item.kind == CanvasItemKind.IMAGE) {
-                val sz = (w * .32f * item.scale).toInt().coerceIn(dp(32), w)
+                val sz = (w * .32f * item.scale).toInt().coerceIn(dp(32).coerceAtMost(w), w)
                 v.layoutParams.width = sz
-                v.layoutParams.height = sz
+                v.layoutParams.height = sz.coerceAtMost(h)
             }
+            if (item.widthDp > 0f) v.layoutParams.width = dp(item.widthDp.toInt()).coerceIn(1, w.coerceAtLeast(1))
+            if (item.heightDp > 0f) v.layoutParams.height = dp(item.heightDp.toInt()).coerceIn(1, h.coerceAtLeast(1))
         }
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
@@ -277,7 +360,12 @@ internal class LaunchLayout(
     fun hitTest(localX: Float, localY: Float): Int {
         for (i in itemViews.lastIndex downTo 0) {
             val v = itemViews[i].second
-            if (localX in v.left.toFloat()..v.right.toFloat() && localY in v.top.toFloat()..v.bottom.toFloat()) {
+            if (v.visibility != View.VISIBLE) continue
+            val coords = floatArrayOf(localX - v.left, localY - v.top)
+            val inverse = android.graphics.Matrix()
+            if (!v.matrix.invert(inverse)) continue
+            inverse.mapPoints(coords)
+            if (coords[0] in 0f..v.width.toFloat() && coords[1] in 0f..v.height.toFloat()) {
                 return i
             }
         }
@@ -286,13 +374,13 @@ internal class LaunchLayout(
 
     fun playTextAnimation() {
         for ((item, view) in itemViews) {
-            if (item.kind != CanvasItemKind.TEXT) continue
+            if (item.kind != CanvasItemKind.TEXT || !item.visible) continue
             when (prefs.launchAnimation) {
                 "fade" -> {
                     view.alpha = 0f
-                    view.animate().alpha(1f).setStartDelay(180L).setDuration(900L).start()
+                    view.animate().alpha(item.opacity).setStartDelay(180L).setDuration(900L).start()
                 }
-                "pulse" -> view.animate().alpha(.78f).scaleX(1.045f).scaleY(1.045f).setDuration(850L).withEndAction {
+                "pulse" -> view.animate().alpha(item.opacity * .78f).scaleX(1.045f).scaleY(1.045f).setDuration(850L).withEndAction {
                     view.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(850L).start()
                 }.start()
                 "slide_up", "slide_down" -> {

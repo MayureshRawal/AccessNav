@@ -388,9 +388,10 @@ class MainActivity : Activity() {
         }
     }
 
-    var onLaunchCustomFontImported: (() -> Unit)? = null
+    var onLaunchCustomFontImported: ((String) -> Unit)? = null
 
     private fun saveLaunchCustomFont(uri: Uri) {
+        val editorCallback = onLaunchCustomFontImported
         Thread {
             val saved = try {
                 try { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
@@ -400,7 +401,7 @@ class MainActivity : Activity() {
                 val extension = name?.substringAfterLast('.', "")?.lowercase()
                 if (extension != "ttf" && extension != "otf" && extension != "ttc")
                     throw IllegalArgumentException("Select a TTF, OTF or TTC font file")
-                val target = java.io.File(filesDir, "launch-custom-font." + extension)
+                val target = java.io.File(filesDir, "launch-custom-font-" + java.util.UUID.randomUUID() + "." + extension)
                 (contentResolver.openInputStream(uri) ?: throw IllegalArgumentException("Cannot read file")).use { input ->
                     target.outputStream().use { output -> input.copyTo(output) }
                 }
@@ -410,11 +411,17 @@ class MainActivity : Activity() {
             runOnUiThread {
                 if (saved == null) toast("Select a valid .ttf, .otf or .ttc font file")
                 else {
-                    prefs.launchCustomFontPath = saved
-                    prefs.launchFont = "custom"
-                    toast("Launch screen font imported")
-                    onLaunchCustomFontImported?.invoke()
-                    current?.onShow()
+                    if (editorCallback != null) {
+                        if (onLaunchCustomFontImported === editorCallback) {
+                            editorCallback(saved)
+                            toast("Launch screen font imported into draft")
+                        }
+                    } else {
+                        prefs.launchCustomFontPath = saved
+                        prefs.launchFont = "custom"
+                        toast("Launch screen font imported")
+                        current?.onShow()
+                    }
                 }
             }
         }.start()

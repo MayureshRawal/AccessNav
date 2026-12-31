@@ -886,6 +886,8 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         fun editorDialog(searchAnchor: String? = null) {
             var nudgeStepPx = 20
             var toolsExpanded = true
+            var editorOpen = true
+            var fontImportLayerId: String? = null
             var refreshChips: (() -> Unit)? = null
             var syncStyleButtons: (() -> Unit)? = null
             lateinit var canvas: LaunchCanvasEditor
@@ -900,12 +902,14 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             }
 
             var editSelectedText: (() -> Unit)? = null
+            var openTools: (() -> Unit)? = null
             canvas = LaunchCanvasEditor(
                 host,
                 prefs,
                 onSelectionChanged = {
                     refreshChips?.invoke()
                     syncStyleButtons?.invoke()
+                    openTools?.invoke()
                 },
                 onItemDoubleTapped = {
                     editSelectedText?.invoke()
@@ -913,8 +917,8 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             )
 
             // Whenever a custom font finishes importing, apply it directly to the selected layer!
-            host.onLaunchCustomFontImported = {
-                canvas.updateSelected { it.copy(font = "custom") }
+            host.onLaunchCustomFontImported = { path ->
+                if (editorOpen && canvas.selectedItem()?.id == fontImportLayerId) canvas.updateSelected { it.copy(font = "custom", customFontPath = path) }
                 refreshChips?.invoke()
                 syncStyleButtons?.invoke()
             }
@@ -928,7 +932,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 chipsRow.removeAllViews()
                 canvas.items.forEachIndexed { idx, item ->
                     val selected = idx == canvas.selectedIndex
-                    val chip = ui.text(item.shortLabel(idx), 12f, if (selected) 0xFFFFFFFF.toInt() else Palette.TEXT, Ui.Weight.BOLD).apply {
+                    val chip = ui.text((if (!item.visible) "Hidden · " else "") + (if (item.locked) "🔒 " else "") + item.shortLabel(idx), 12f, if (selected) 0xFFFFFFFF.toInt() else Palette.TEXT, Ui.Weight.BOLD).apply {
                         setPadding(ui.dp(12), ui.dp(7), ui.dp(12), ui.dp(7))
                         background = ui.rounded(if (selected) Palette.ACCENT else Palette.INSET, 16, if (selected) Palette.ACCENT else Palette.BORDER)
                         setOnClickListener { canvas.selectedIndex = idx }
@@ -962,11 +966,12 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 setOnClickListener { click() }
             }
 
-            // Full-screen root container with full-bleed canvas behind floating top bar & collapsible bottom drawer.
-            val root = android.widget.FrameLayout(host).apply {
+            // Preview has its own measured viewport, so the tools never cover the selected layer.
+            val root = LinearLayout(host).apply {
+                orientation = LinearLayout.VERTICAL
                 setBackgroundColor(android.graphics.Color.BLACK)
+                clipChildren = true
             }
-            root.addView(canvas, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
             val drawerPanel = LinearLayout(host).apply {
                 orientation = LinearLayout.VERTICAL
@@ -990,6 +995,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             }, LinearLayout.LayoutParams(0, ui.dp(38), 1f).apply { marginEnd = ui.dp(3) })
             addRow.addView(miniBtn("+ Image") {
                 host.pickLaunchLayerImage { uri ->
+                    if (!editorOpen) return@pickLaunchLayerImage
                     canvas.addItem(CanvasItem(kind = CanvasItemKind.IMAGE, text = "Image", imageUri = uri.toString(), x = 0.5f, y = 0.30f, scale = 0.9f))
                     refreshChips?.invoke(); syncStyleButtons?.invoke()
                 }
@@ -1033,7 +1039,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 }
                 lateinit var fontDlg: android.app.AlertDialog
                 val sample = cur.text.ifBlank { "AccessNav" }.take(18)
-                LaunchCanvasModel.fontOptions(prefs).forEach { (key, label) ->
+                (LaunchCanvasModel.fontOptions(prefs) + if (cur.customFontPath != null && LaunchCanvasModel.fontOptions(prefs).none { it.first == "custom" }) listOf("custom" to "Imported layer font") else emptyList()).forEach { (key, label) ->
                     val row = android.widget.TextView(host).apply {
                         text = "$label  ·  $sample"
                         textSize = 17f
@@ -1041,7 +1047,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                         typeface = LaunchCanvasModel.resolveTypeface(prefs, cur.copy(font = key), ui::selectedTypeface)
                         setPadding(ui.dp(10), ui.dp(11), ui.dp(10), ui.dp(11))
                         setOnClickListener {
-                            canvas.updateSelected { it.copy(font = key) }
+                            canvas.updateSelected { it.copy(font = key, customFontPath = if (key == "custom") it.customFontPath else null) }
                             fontDlg.dismiss()
                         }
                     }
@@ -1052,7 +1058,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                     textSize = 15f
                     setTextColor(Palette.ACCENT)
                     setPadding(ui.dp(10), ui.dp(12), ui.dp(10), ui.dp(10))
-                    setOnClickListener { fontDlg.dismiss(); host.pickLaunchCustomFont() }
+                    setOnClickListener { fontDlg.dismiss(); fontImportLayerId = canvas.selectedItem()?.id; host.pickLaunchCustomFont() }
                 }
                 list.addView(importRow)
                 fontDlg = ThemeDialogBuilder(host, host.dialogTheme)
@@ -1108,7 +1114,8 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                     override fun onStopTrackingTouch(sb: android.widget.SeekBar?) = Unit
                 })
                 ThemeDialogBuilder(host, host.dialogTheme).setTitle("Object size").setView(seek)
-                    .setPositiveButton("Done", null).show()
+                    .setPositiveButton("Apply", null).setNegativeButton("Cancel") { _, _ -> canvas.updateSelected { cur } }
+                    .show().setOnCancelListener { canvas.updateSelected { cur } }
             }, LinearLayout.LayoutParams(0, ui.dp(40), 1f))
             drawerPanel.addView(editRow)
 
@@ -1133,7 +1140,8 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                     override fun onStopTrackingTouch(sb: android.widget.SeekBar?) = Unit
                 })
                 ThemeDialogBuilder(host, host.dialogTheme).setTitle("Shadow blur").setView(seek)
-                    .setPositiveButton("Done", null).show()
+                    .setPositiveButton("Apply", null).setNegativeButton("Cancel") { _, _ -> canvas.updateSelected { cur }; syncStyleButtons?.invoke() }
+                    .show().setOnCancelListener { canvas.updateSelected { cur }; syncStyleButtons?.invoke() }
                 true
             }
             styleRow.addView(boldBtn, LinearLayout.LayoutParams(0, ui.dp(40), 1f).apply { marginEnd = ui.dp(3) })
@@ -1154,9 +1162,141 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 val labels = arrayOf("Fade", "Pulse", "Slide up", "Slide down", "None")
                 val keys = arrayOf("fade", "pulse", "slide_up", "slide_down", "none")
                 ThemeDialogBuilder(host, host.dialogTheme).setTitle("Launch animation")
-                    .setItems(labels) { _, which -> prefs.launchAnimation = keys[which] }.show()
+                    .setItems(labels) { _, which -> canvas.entranceAnimation = keys[which] }.show()
             }, LinearLayout.LayoutParams(0, ui.dp(40), 1.1f))
             drawerPanel.addView(styleRow)
+
+
+            // Style controls retain the same per-layer draft; selection Apply/Cancel below
+            // governs all edits, and the final Done is the only persistent write.
+            fun slider(label: String, min: Int, max: Int, start: Int, update: (Int) -> Unit) {
+                val before = canvas.selectedItem() ?: return
+                val labelView = ui.text("$label: $start", 14f, Palette.TEXT)
+                val seek = android.widget.SeekBar(host).apply {
+                    this.max = max - min
+                    progress = (start - min).coerceIn(0, this.max)
+                }
+                seek.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(sb: android.widget.SeekBar?, p: Int, fromUser: Boolean) {
+                        if (fromUser) { labelView.text = "$label: ${p + min}"; update(p + min) }
+                    }
+                    override fun onStartTrackingTouch(sb: android.widget.SeekBar?) = Unit
+                    override fun onStopTrackingTouch(sb: android.widget.SeekBar?) = Unit
+                })
+                val box = LinearLayout(host).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12))
+                    addView(labelView); addView(seek)
+                }
+                ThemeDialogBuilder(host, host.dialogTheme).setTitle(label).setView(box)
+                    .setPositiveButton("Apply", null)
+                    .setNegativeButton("Cancel") { _, _ -> canvas.updateSelected { before } }
+                    .show().setOnCancelListener { canvas.updateSelected { before } }
+            }
+            fun choices(label: String, labels: Array<String>, select: (Int) -> Unit) {
+                ThemeDialogBuilder(host, host.dialogTheme).setTitle(label).setItems(labels) { _, which -> select(which) }
+                    .setNegativeButton("Cancel", null).show()
+            }
+            fun palette(label: String, update: (Int) -> Unit) {
+                val swatches = LaunchCanvasModel.wallpaperPalette(prefs)
+                val labels = swatches.map { it.first }.toTypedArray() + arrayOf("Custom ARGB hex", "Transparent")
+                choices(label, labels) { which ->
+                    when (which) {
+                        swatches.size -> {
+                            val field = android.widget.EditText(host).apply {
+                                hint = "#AARRGGBB or #RRGGBB"; setSingleLine(true); setTextColor(Palette.TEXT)
+                            }
+                            ThemeDialogBuilder(host, host.dialogTheme).setTitle("Custom color").setView(field)
+                                .setPositiveButton("Apply") { _, _ ->
+                                    val value = runCatching { android.graphics.Color.parseColor(field.text.toString().trim()) }.getOrNull()
+                                    if (value == null) host.toast("Enter a valid hex color") else update(value)
+                                }.setNegativeButton("Cancel", null).show()
+                        }
+                        swatches.size + 1 -> update(android.graphics.Color.TRANSPARENT)
+                        else -> update(swatches[which].second)
+                    }
+                }
+            }
+            fun propertyRow(vararg properties: Pair<String, () -> Unit>) {
+                val row = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+                properties.forEach { (label, action) ->
+                    row.addView(miniBtn(label, action), LinearLayout.LayoutParams(0, ui.dp(44), 1f))
+                }
+                drawerPanel.addView(row)
+            }
+            drawerPanel.addView(ui.text("Layout & transform", 14f, Palette.TEXT, Ui.Weight.BOLD))
+            propertyRow(
+                "Width" to { canvas.selectedItem()?.let { c -> slider("Width dp (0 = auto)", 0, 600, c.widthDp.toInt()) { v -> canvas.updateSelected { it.copy(widthDp = v.toFloat()) } } } },
+                "Height" to { canvas.selectedItem()?.let { c -> slider("Height dp (0 = auto)", 0, 600, c.heightDp.toInt()) { v -> canvas.updateSelected { it.copy(heightDp = v.toFloat()) } } } },
+                "Rotate" to { canvas.selectedItem()?.let { c -> slider("Rotation degrees", -180, 180, c.rotation.toInt()) { v -> canvas.updateSelected { it.copy(rotation = v.toFloat()) } } } },
+            )
+            propertyRow(
+                "Opacity" to { canvas.selectedItem()?.let { c -> slider("Opacity %", 5, 100, (c.opacity * 100).toInt()) { v -> canvas.updateSelected { it.copy(opacity = v / 100f) } } } },
+                "Padding H" to { canvas.selectedItem()?.let { c -> slider("Horizontal padding dp", 0, 64, (c.paddingHorizontalDp.takeIf { it >= 0f } ?: c.paddingDp).toInt()) { v -> canvas.updateSelected { it.copy(paddingHorizontalDp = v.toFloat()) } } } },
+                "Lock / unlock" to { canvas.updateSelected { it.copy(locked = !it.locked) }; refreshChips?.invoke() },
+            )
+            propertyRow(
+                "Padding V" to { canvas.selectedItem()?.let { c -> slider("Vertical padding dp", 0, 64, (c.paddingVerticalDp.takeIf { it >= 0f } ?: c.paddingDp).toInt()) { v -> canvas.updateSelected { it.copy(paddingVerticalDp = v.toFloat()) } } } },
+                "Show / hide" to { canvas.updateSelected { it.copy(visible = !it.visible) }; refreshChips?.invoke() },
+                "Text align" to { choices("Text alignment", arrayOf("Left", "Center", "Right")) { i -> canvas.updateSelected { it.copy(textAlign = arrayOf("left", "center", "right")[i]) } } },
+            )
+            propertyRow("Back layer" to { canvas.moveLayer(-1) }, "Forward layer" to { canvas.moveLayer(1) },
+                "Duplicate" to { canvas.selectedItem()?.let { canvas.addItem(it.copy(id = java.util.UUID.randomUUID().toString(), x = (it.x + .03f).coerceAtMost(1f), y = (it.y + .03f).coerceAtMost(1f))) } })
+            drawerPanel.addView(ui.text("Text, shape & surface", 14f, Palette.TEXT, Ui.Weight.BOLD))
+            propertyRow(
+                "Text size" to { canvas.selectedItem()?.let { c -> slider("Text sp (0 = auto)", 0, 100, c.textSp.toInt()) { v -> canvas.updateSelected { it.copy(textSp = v.toFloat()) } } } },
+                "Spacing" to { canvas.selectedItem()?.let { c -> slider("Letter spacing (−1 = auto)", -1, 40, if (c.letterSpacing < 0) -1 else (c.letterSpacing * 100).toInt()) { v -> canvas.updateSelected { it.copy(letterSpacing = if (v < 0) -1f else v / 100f) } } } },
+                "Corner radius" to { canvas.selectedItem()?.let { c -> slider("Corner radius dp (−1 = auto)", -1, 150, c.radiusDp.toInt()) { v -> canvas.updateSelected { it.copy(radiusDp = v.toFloat()) } } } },
+            )
+            propertyRow(
+                "Uppercase" to { canvas.updateSelected { it.copy(uppercase = !it.uppercase) } },
+                "Underline" to { canvas.updateSelected { it.copy(underline = !it.underline) } },
+                "Text texture" to { val chosen = canvas.selectedItem(); if (chosen != null && chosen.kind != CanvasItemKind.IMAGE) choices("Text texture", arrayOf("Choose image", "Remove texture")) { i ->
+                    if (i == 0) host.pickLaunchLayerImage { uri -> if (editorOpen && canvas.selectedItem()?.id == chosen.id) canvas.updateSelected { it.copy(textTextureUri = uri.toString()) } }
+                    else canvas.updateSelected { it.copy(textTextureUri = null) }
+                } else host.toast("Select text or a button") },
+            )
+            propertyRow(
+                "Fill color" to { palette("Surface fill") { color -> canvas.updateSelected { it.copy(bgColor = color, radiusDp = if (it.kind == CanvasItemKind.BUTTON) it.radiusDp else it.radiusDp.coerceAtLeast(0f)) } } },
+                "Gradient" to { choices("Surface gradient", arrayOf("Solid", "Left to right", "Right to left", "Top to bottom", "Bottom to top", "Gradient end color")) { i ->
+                    if (i == 5) palette("Gradient end color") { color -> canvas.updateSelected { it.copy(gradient = true, gradientColor = color) } }
+                    else canvas.updateSelected { it.copy(gradient = i != 0, gradientDirection = arrayOf("right","right","left","down","up")[i]) }
+                } },
+                "Border" to { choices("Border", arrayOf("Toggle border", "Width", "Color")) { i ->
+                    when (i) {
+                        0 -> canvas.updateSelected { it.copy(outline = !it.outline, radiusDp = if (it.kind == CanvasItemKind.BUTTON) it.radiusDp else it.radiusDp.coerceAtLeast(0f)) }
+                        1 -> canvas.selectedItem()?.let { c -> slider("Border width dp", 0, 20, c.borderWidth.toInt()) { v -> canvas.updateSelected { it.copy(outline = v > 0, borderWidth = v.toFloat(), radiusDp = if (it.kind == CanvasItemKind.BUTTON) it.radiusDp else it.radiusDp.coerceAtLeast(0f)) } } }
+                        else -> palette("Border color") { color -> canvas.updateSelected { it.copy(outline = true, borderColor = color, radiusDp = if (it.kind == CanvasItemKind.BUTTON) it.radiusDp else it.radiusDp.coerceAtLeast(0f)) } }
+                    }
+                } },
+            )
+            propertyRow(
+                "Shadow settings" to { choices("Shadow settings", arrayOf("Toggle", "Blur", "Color", "Offset X", "Offset Y")) { i ->
+                    val c = canvas.selectedItem() ?: return@choices
+                    when (i) {
+                        0 -> canvas.updateSelected { it.copy(shadow = !it.shadow) }
+                        1 -> slider("Shadow blur", 0, 24, c.shadowRadius.toInt()) { v -> canvas.updateSelected { it.copy(shadow = v > 0, shadowRadius = v.toFloat()) } }
+                        2 -> palette("Shadow color") { color -> canvas.updateSelected { it.copy(shadow = true, shadowColor = color) } }
+                        3 -> slider("Shadow X", -24, 24, c.shadowX.toInt()) { v -> canvas.updateSelected { it.copy(shadow = true, shadowX = v.toFloat()) } }
+                        4 -> slider("Shadow Y", -24, 24, c.shadowY.toInt()) { v -> canvas.updateSelected { it.copy(shadow = true, shadowY = v.toFloat()) } }
+                    }
+                } },
+                "Image fit" to { if (canvas.selectedItem()?.kind == CanvasItemKind.IMAGE) choices("Image fit", arrayOf("Fit", "Crop", "Stretch")) { i -> canvas.updateSelected { it.copy(imageFit = arrayOf("fit", "crop", "stretch")[i]) } } else host.toast("Select an image") },
+                "Replace image" to { val chosen = canvas.selectedItem(); if (chosen != null && chosen.kind == CanvasItemKind.IMAGE) host.pickLaunchLayerImage { uri -> if (editorOpen && canvas.selectedItem()?.id == chosen.id) canvas.updateSelected { it.copy(imageUri = uri.toString()) } } else host.toast("Select an image") },
+            )
+            drawerPanel.addView(ui.text("Button fill animation", 14f, Palette.TEXT, Ui.Weight.BOLD))
+            fun withButton(action: () -> Unit) { if (canvas.selectedItem()?.kind == CanvasItemKind.BUTTON) action() else host.toast("Select a button") }
+            propertyRow(
+                "Fill style" to { withButton { choices("Fill animation style", arrayOf("Wipe", "Fade", "None")) { i -> canvas.updateSelected { it.copy(fillMode = arrayOf("wipe","fade","none")[i]) }; canvas.playSelectedFill() } } },
+                "Direction" to { withButton { choices("Fill animation direction", arrayOf("Left to right", "Right to left", "Top to bottom", "Bottom to top")) { i -> canvas.updateSelected { it.copy(fillDirection = arrayOf("right","left","down","up")[i]) }; canvas.playSelectedFill() } } },
+                "Duration" to { withButton { canvas.selectedItem()?.let { c -> slider("Fill duration ms (launch stays 3s)", 500, 3000, c.fillDurationMs) { v -> canvas.updateSelected { it.copy(fillDurationMs = v) } } } } },
+            )
+            propertyRow(
+                "Fill start color" to { withButton { palette("Animation start color") { color -> canvas.updateSelected { it.copy(fillColor = color) }; canvas.playSelectedFill() } } },
+                "Fill end color" to { withButton { palette("Animation end color") { color -> canvas.updateSelected { it.copy(fillColorEnd = color) }; canvas.playSelectedFill() } } },
+                "Preview fill" to { withButton { canvas.playSelectedFill() } },
+            )
+            propertyRow("Theme fill colors" to { withButton { canvas.updateSelected { it.copy(fillColor = null, fillColorEnd = null) }; canvas.playSelectedFill() } })
 
             // PixelLab-style exact pixel position nudge bar (1 px -> 600 px slider!)
             drawerPanel.addView(stepLabel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(6) })
@@ -1213,54 +1353,66 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             drawerPanel.addView(nudgeRow)
             drawerPanel.addView(relPosPanel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(6) })
 
-            // Floating bottom drawer wrapped in Gravity.BOTTOM (collapsible!)
-            val maxDrawerH = (host.resources.displayMetrics.heightPixels * 0.46f).toInt()
-            root.addView(
-                drawerScroll,
-                android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply {
-                    setMargins(ui.dp(8), 0, ui.dp(8), ui.dp(8))
-                    // Keep comfortable breathing room for full-screen preview
-                },
-            )
-            drawerScroll.post {
-                if (drawerScroll.height > maxDrawerH) {
-                    drawerScroll.layoutParams.height = maxDrawerH
-                    drawerScroll.requestLayout()
-                }
-            }
-
-            // Floating toolbar above the cover-cropped wallpaper.
             lateinit var dialog: android.app.Dialog
             val toggleToolsBtn = ui.text("Tools ⌄", 12f, 0xFFFFFFFF.toInt(), Ui.Weight.BOLD).apply {
                 setPadding(ui.dp(13), ui.dp(8), ui.dp(13), ui.dp(8))
                 background = ui.pressable(Palette.ACCENT, 18, Palette.ACCENT)
-                setOnClickListener {
-                    toolsExpanded = !toolsExpanded
-                    drawerScroll.visibility = if (toolsExpanded) View.VISIBLE else View.GONE
-                    text = if (toolsExpanded) "Tools ⌄" else "Tools ⌃"
-                }
             }
-            val closeBtn = ui.text("✕ Done", 12f, Palette.TEXT, Ui.Weight.BOLD).apply {
+            val closeBtn = ui.text("✓ Done", 14f, Palette.TEXT, Ui.Weight.BOLD).apply {
                 setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8))
                 background = ui.pressable(0xCC161B22.toInt(), 18, Palette.BORDER)
-                setOnClickListener { dialog.dismiss() }
+                setOnClickListener { canvas.commit(); dialog.dismiss() }
             }
             val topBar = LinearLayout(host).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(ui.dp(12), ui.dp(14), ui.dp(12), ui.dp(8))
+                setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(6))
                 addView(closeBtn)
-                addView(View(host), LinearLayout.LayoutParams(0, 1, 1f))
+                addView(ui.text("Launch Canvas Studio", 13f, Palette.TEXT, Ui.Weight.BOLD), LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ui.dp(8) })
                 addView(toggleToolsBtn)
             }
-            root.addView(topBar, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
 
+            val actionBar = LinearLayout(host).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(ui.dp(6), ui.dp(4), ui.dp(6), ui.dp(4))
+                background = ui.rounded(Palette.SURFACE, 12, Palette.BORDER)
+                addView(miniBtn("Cancel edit") { canvas.cancelSelection(); drawerScroll.visibility = View.GONE; toolsExpanded = false; toggleToolsBtn.text = "Tools ⌃" }, LinearLayout.LayoutParams(0, ui.dp(44), 1f))
+                addView(miniBtn("Apply edit") { canvas.applySelection(); drawerScroll.visibility = View.GONE; toolsExpanded = false; toggleToolsBtn.text = "Tools ⌃" }, LinearLayout.LayoutParams(0, ui.dp(44), 1f))
+                addView(miniBtn("Undo") { canvas.undoSelection() }, LinearLayout.LayoutParams(0, ui.dp(44), .7f))
+                addView(miniBtn("Discard all") { dialog.dismiss() }, LinearLayout.LayoutParams(0, ui.dp(44), 1f))
+            }
+            root.addView(topBar, LinearLayout.LayoutParams(-1, -2))
+            root.addView(canvas, LinearLayout.LayoutParams(-1, 0, 1f))
+            root.addView(drawerScroll, LinearLayout.LayoutParams(-1, 0))
+            root.addView(actionBar, LinearLayout.LayoutParams(-1, -2))
+            fun resizeDock() {
+                val available = (root.height - topBar.height - actionBar.height).coerceAtLeast(0)
+                val target = (available * .46f).toInt()
+                if (drawerScroll.layoutParams.height != target) {
+                    drawerScroll.layoutParams.height = target
+                    drawerScroll.requestLayout()
+                }
+            }
+            root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> resizeDock() }
+            root.post { resizeDock() }
+            toggleToolsBtn.setOnClickListener {
+                toolsExpanded = !toolsExpanded
+                drawerScroll.visibility = if (toolsExpanded) View.VISIBLE else View.GONE
+                toggleToolsBtn.text = if (toolsExpanded) "Tools ⌄" else "Tools ⌃"
+            }
+
+            openTools = {
+                toolsExpanded = true
+                drawerScroll.visibility = View.VISIBLE
+                toggleToolsBtn.text = "Tools ⌄"
+            }
             refreshChips?.invoke()
             syncStyleButtons?.invoke()
 
             dialog = android.app.Dialog(host, android.R.style.Theme_Black_NoTitleBar_Fullscreen).apply {
                 setContentView(root)
-                setOnDismissListener { host.onLaunchCustomFontImported = null }
+                setOnDismissListener { editorOpen = false; host.onLaunchCustomFontImported = null }
+                window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             }
             dialog.show()
             SettingsSearchFocus.reveal(root, searchAnchor)
@@ -1269,7 +1421,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         return SettingsPage(host, "Launch Screen Studio", listOf(
             ui.card(
                 ui.text("Design your launch screen visually", 17f, Palette.TEXT, Ui.Weight.BOLD),
-                ui.text("Move every element freely, pinch to resize, import fonts and style the launch button. Your design is saved automatically and used at the next launch.", 12f, Palette.MUTED),
+                ui.text("Move every element freely, pinch to resize, import fonts and style the launch button. Use Apply edit to keep a layer change, Cancel edit to undo it, or Done to save your entire design for the next launch.", 12f, Palette.MUTED),
                 ui.button("Open visual canvas editor", Ui.Btn.PRIMARY, 48) { editorDialog() },
                 ui.button(if (prefs.customThemeImage.isNullOrBlank()) "Choose background image" else "Change background image", Ui.Btn.SECONDARY, 44) { host.pickCustomThemeImage() },
                 ui.button("Edit title", Ui.Btn.SECONDARY, 42) { editText("Main title", prefs.launchTitle, "Blank hides title") { prefs.launchTitle = it } },
@@ -1285,7 +1437,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                     prefs.launchButtonColor = 0xCC171D1A.toInt()
                     prefs.launchButtonTextColor = android.graphics.Color.WHITE
                     prefs.launchButtonHeight = 60f; prefs.launchButtonRadius = 40f; prefs.launchButtonOutline = true
-                    prefs.launchFont = "global"; prefs.launchAnimation = "pulse"
+                    prefs.launchFont = "global"; prefs.launchAnimation = "pulse"; prefs.launchCanvasItemsJson = ""
                     host.showSettingsPage(PAGE_LAUNCH)
                 },
                 gapDp = 12,

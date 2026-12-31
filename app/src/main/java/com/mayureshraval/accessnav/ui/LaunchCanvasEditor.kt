@@ -26,11 +26,20 @@ class LaunchCanvasEditor(
     var items: MutableList<CanvasItem> = LaunchCanvasModel.load(prefs)
         private set
 
+    private var checkpoint = items.toList()
+    private var checkpointSelection = if (items.isEmpty()) -1 else 0
+    private var entranceCheckpoint = prefs.launchAnimation
+    var entranceAnimation = prefs.launchAnimation
+    private data class Snapshot(val items: List<CanvasItem>, val selection: Int, val animation: String)
+    private val undo = java.util.ArrayDeque<Snapshot>()
     private var _selectedIndex: Int = if (items.isEmpty()) -1 else 0
     var selectedIndex: Int
         get() = _selectedIndex
         set(value) {
-            _selectedIndex = if (items.isEmpty()) -1 else value.coerceIn(0, items.lastIndex)
+            val next = if (items.isEmpty()) -1 else value.coerceIn(0, items.lastIndex)
+            if (next != _selectedIndex) applySelection()
+            _selectedIndex = next
+            checkpointSelection = next
             invalidate()
             onSelectionChanged?.invoke(_selectedIndex)
         }
@@ -47,6 +56,7 @@ class LaunchCanvasEditor(
     private var downX = 0f
     private var downY = 0f
     private var moved = false
+    private var draggingItem = false
 
     private val tapDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDoubleTap(e: MotionEvent): Boolean {
@@ -64,8 +74,14 @@ class LaunchCanvasEditor(
 
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(detector: ScaleGestureDetector): Boolean {
-            val cur = selectedItem() ?: return false
-            items[selectedIndex] = cur.copy(scale = (cur.scale * detector.scaleFactor).coerceIn(0.3f, 3.5f))
+            val cur = selectedItem()?.takeUnless { it.locked || !draggingItem } ?: return false
+            val ratio = detector.scaleFactor
+            items[selectedIndex] = cur.copy(
+                scale = (cur.scale * ratio).coerceIn(0.3f, 3.5f),
+                widthDp = if (cur.widthDp > 0) (cur.widthDp * ratio).coerceIn(1f, 600f) else 0f,
+                heightDp = if (cur.heightDp > 0) (cur.heightDp * ratio).coerceIn(1f, 600f) else 0f,
+                textSp = if (cur.textSp > 0) (cur.textSp * ratio).coerceIn(8f, 100f) else 0f,
+            )
             persistAndRefresh()
             return true
         }
@@ -79,15 +95,69 @@ class LaunchCanvasEditor(
     }
 
     fun persistAndRefresh() {
-        LaunchCanvasModel.save(prefs, items)
         preview.refresh(items)
         invalidate()
     }
 
-    fun addItem(item: CanvasItem) {
-        items.add(item)
-        selectedIndex = items.lastIndex
+    /** Work-in-progress never reaches preferences until Done. */
+    fun applySelection() {
+        if (checkpoint != items || entranceCheckpoint != entranceAnimation) {
+            undo.addLast(Snapshot(checkpoint, checkpointSelection, entranceCheckpoint))
+            if (undo.size > 40) undo.removeFirst()
+        }
+        checkpoint = items.toList()
+        checkpointSelection = _selectedIndex
+        entranceCheckpoint = entranceAnimation
+    }
+
+    fun cancelSelection() {
+        items = checkpoint.toMutableList()
+        _selectedIndex = checkpointSelection.coerceAtMost(items.lastIndex)
+        entranceAnimation = entranceCheckpoint
         persistAndRefresh()
+        onSelectionChanged?.invoke(_selectedIndex)
+    }
+
+    fun undoSelection() {
+        if (checkpoint != items || entranceAnimation != entranceCheckpoint) {
+            cancelSelection()
+            return
+        }
+        val previous = undo.pollLast() ?: return
+        items = previous.items.toMutableList()
+        _selectedIndex = previous.selection.coerceAtMost(items.lastIndex).coerceAtLeast(if (items.isEmpty()) -1 else 0)
+        entranceAnimation = previous.animation
+        entranceCheckpoint = entranceAnimation
+        checkpoint = items.toList()
+        checkpointSelection = _selectedIndex
+        persistAndRefresh()
+        onSelectionChanged?.invoke(_selectedIndex)
+    }
+
+    fun commit() {
+        LaunchCanvasModel.save(prefs, items)
+        prefs.launchAnimation = entranceAnimation
+    }
+
+    fun playSelectedFill() { preview.playButtonFills(selectedIndex) }
+
+    fun moveLayer(delta: Int) {
+        val from = selectedIndex
+        if (from !in items.indices) return
+        val to = (from + delta).coerceIn(0, items.lastIndex)
+        if (to == from) return
+        items.add(to, items.removeAt(from))
+        _selectedIndex = to
+        persistAndRefresh()
+        onSelectionChanged?.invoke(to)
+    }
+
+    fun addItem(item: CanvasItem) {
+        applySelection()
+        items.add(item)
+        _selectedIndex = items.lastIndex
+        persistAndRefresh()
+        onSelectionChanged?.invoke(_selectedIndex)
     }
 
     fun updateSelected(transform: (CanvasItem) -> CanvasItem) {
@@ -99,14 +169,15 @@ class LaunchCanvasEditor(
     fun removeSelected(): Boolean {
         if (selectedIndex !in items.indices) return false
         items.removeAt(selectedIndex)
-        selectedIndex = if (items.isEmpty()) -1 else selectedIndex.coerceAtMost(items.lastIndex)
+        _selectedIndex = if (items.isEmpty()) -1 else selectedIndex.coerceAtMost(items.lastIndex)
         persistAndRefresh()
+        onSelectionChanged?.invoke(_selectedIndex)
         return true
     }
 
     /** Exact PixelLab-style pixel nudge along X/Y (e.g. 1 px or 600 px). */
     fun nudgeSelected(dxPx: Float, dyPx: Float) {
-        val cur = selectedItem() ?: return
+        val cur = selectedItem()?.takeUnless { it.locked } ?: return
         val nx = (cur.x + dxPx / screenWidth.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
         val ny = (cur.y + dyPx / screenHeight.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
         items[selectedIndex] = cur.copy(x = nx, y = ny)
@@ -119,7 +190,7 @@ class LaunchCanvasEditor(
      * vertical:   -1 = top edge,  0 = center V, +1 = bottom edge
      */
     fun alignSelected(horizontal: Int? = null, vertical: Int? = null) {
-        val cur = selectedItem() ?: return
+        val cur = selectedItem()?.takeUnless { it.locked } ?: return
         val v = preview.viewAt(selectedIndex)
         val halfW = if (v != null && screenWidth > 0) (v.measuredWidth / 2f) / screenWidth else 0.08f
         val halfH = if (v != null && screenHeight > 0) (v.measuredHeight / 2f) / screenHeight else 0.04f
@@ -140,8 +211,7 @@ class LaunchCanvasEditor(
     }
 
     fun refresh() {
-        items = LaunchCanvasModel.load(prefs)
-        if (selectedIndex !in items.indices) selectedIndex = if (items.isEmpty()) -1 else 0
+        // Keep draft intact, even after a resource import.
         preview.refresh(items)
         invalidate()
     }
@@ -149,9 +219,11 @@ class LaunchCanvasEditor(
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
         val h = MeasureSpec.getSize(heightMeasureSpec)
-        screenWidth = decor.width.coerceAtLeast(1)
-        screenHeight = decor.height.coerceAtLeast(1)
-        factor = min(w.toFloat() / screenWidth, h.toFloat() / screenHeight)
+        if (screenWidth <= 1 || screenHeight <= 1) {
+            screenWidth = decor.width.coerceAtLeast(1)
+            screenHeight = decor.height.coerceAtLeast(1)
+        }
+        factor = min(w.toFloat() / screenWidth, h.toFloat() / screenHeight).coerceAtLeast(.001f)
         preview.measure(
             MeasureSpec.makeMeasureSpec(screenWidth, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(screenHeight, MeasureSpec.EXACTLY),
@@ -173,13 +245,13 @@ class LaunchCanvasEditor(
         paint.color = 0xFF64C7FF.toInt()
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 2f * density
-        canvas.drawRect(
-            preview.left + view.left * factor,
-            preview.top + view.top * factor,
-            preview.left + view.right * factor,
-            preview.top + view.bottom * factor,
-            paint,
-        )
+        canvas.save()
+        canvas.translate(preview.left + view.left * factor, preview.top + view.top * factor)
+        canvas.scale(factor, factor)
+        canvas.concat(view.matrix)
+        paint.strokeWidth = 2f * density / factor
+        canvas.drawRect(0f, 0f, view.width.toFloat(), view.height.toFloat(), paint)
+        canvas.restore()
     }
 
     override fun onInterceptTouchEvent(event: MotionEvent) = true
@@ -192,6 +264,9 @@ class LaunchCanvasEditor(
                 downX = event.x
                 downY = event.y
                 moved = false
+                val hit = preview.hitTest((event.x - preview.left) / factor, (event.y - preview.top) / factor)
+                if (hit >= 0 && hit != selectedIndex) selectedIndex = hit
+                draggingItem = hit >= 0
                 return true
             }
             MotionEvent.ACTION_MOVE -> if (!scaleDetector.isInProgress && event.pointerCount == 1) {
@@ -199,13 +274,12 @@ class LaunchCanvasEditor(
                 val rawDy = event.y - downY
                 if (kotlin.math.abs(rawDx) > 3f || kotlin.math.abs(rawDy) > 3f) moved = true
                 val cur = selectedItem()
-                if (cur != null && moved) {
+                if (cur != null && !cur.locked && draggingItem && moved) {
                     val nx = (cur.x + rawDx / (screenWidth * factor).coerceAtLeast(1f)).coerceIn(0f, 1f)
                     val ny = (cur.y + rawDy / (screenHeight * factor).coerceAtLeast(1f)).coerceIn(0f, 1f)
                     items[selectedIndex] = cur.copy(x = nx, y = ny)
                     downX = event.x
                     downY = event.y
-                    LaunchCanvasModel.save(prefs, items)
                     preview.refresh(items)
                     invalidate()
                 }
@@ -217,11 +291,8 @@ class LaunchCanvasEditor(
                 downY = event.getY(remaining)
             }
             MotionEvent.ACTION_UP -> {
-                if (!moved && !scaleDetector.isInProgress) {
-                    val localX = (event.x - preview.left) / factor.coerceAtLeast(0.01f)
-                    val localY = (event.y - preview.top) / factor.coerceAtLeast(0.01f)
-                    val hit = preview.hitTest(localX, localY)
-                    if (hit >= 0) selectedIndex = hit
+                if (!moved && draggingItem && !scaleDetector.isInProgress) {
+                    onSelectionChanged?.invoke(_selectedIndex)
                 }
                 performClick()
                 return true

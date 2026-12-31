@@ -29,6 +29,7 @@ data class CanvasItem(
     val y: Float = 0.5f,
     val scale: Float = 1f,
     val font: String = "global",
+    val customFontPath: String? = null,
     val bold: Boolean = false,
     val italic: Boolean = false,
     val shadow: Boolean = true,
@@ -36,6 +37,36 @@ data class CanvasItem(
     val color: Int = Color.WHITE,
     val bgColor: Int = 0xCC171D1A.toInt(),
     val outline: Boolean = true,
+    val widthDp: Float = 0f,
+    val heightDp: Float = 0f,
+    val radiusDp: Float = -1f,
+    val borderWidth: Float = 1f,
+    val borderColor: Int = 0xEFFFFFFF.toInt(),
+    val opacity: Float = 1f,
+    val paddingDp: Float = 0f,
+    val paddingVerticalDp: Float = -1f,
+    val paddingHorizontalDp: Float = -1f,
+    val visible: Boolean = true,
+    val uppercase: Boolean = false,
+    val textAlign: String = "center",
+    val underline: Boolean = false,
+    val textTextureUri: String? = null,
+    val textSp: Float = 0f,
+    val rotation: Float = 0f,
+    val locked: Boolean = false,
+    val gradient: Boolean = false,
+    val gradientColor: Int = 0xFF19D66B.toInt(),
+    val gradientDirection: String = "right",
+    val fillMode: String = "wipe",
+    val fillDirection: String = "right",
+    val fillColor: Int? = null,
+    val fillColorEnd: Int? = null,
+    val fillDurationMs: Int = 3000,
+    val imageFit: String = "fit",
+    val letterSpacing: Float = -1f,
+    val shadowColor: Int = 0xCC000000.toInt(),
+    val shadowX: Float = 0f,
+    val shadowY: Float = 2f,
 ) {
     fun shortLabel(index: Int): String = when (kind) {
         CanvasItemKind.TEXT -> text.trim().take(12).ifBlank { "Text ${index + 1}" }
@@ -60,7 +91,7 @@ object LaunchCanvasModel {
         val raw = prefs.launchCanvasItemsJson
         if (raw.isNotBlank()) {
             val parsed = decode(raw)
-            if (parsed.isNotEmpty()) return parsed
+            if (runCatching { JSONArray(raw) }.isSuccess) return parsed
         }
         return seedFromLegacy(prefs)
     }
@@ -138,7 +169,7 @@ object LaunchCanvasModel {
             item.italic -> Typeface.ITALIC
             else -> Typeface.NORMAL
         }
-        val importedPath = prefs.launchCustomFontPath?.takeIf { File(it).exists() }
+        val importedPath = (item.customFontPath ?: prefs.launchCustomFontPath)?.takeIf { File(it).exists() }
         val useImported = importedPath != null && (item.font == "custom" || (item.font == "global" && prefs.launchFont == "custom"))
         return when {
             useImported -> runCatching {
@@ -203,6 +234,7 @@ object LaunchCanvasModel {
                 put("y", it.y.toDouble())
                 put("scale", it.scale.toDouble())
                 put("font", it.font)
+                it.customFontPath?.let { path -> put("customFontPath", path) }
                 put("bold", it.bold)
                 put("italic", it.italic)
                 put("shadow", it.shadow)
@@ -210,6 +242,36 @@ object LaunchCanvasModel {
                 put("color", it.color)
                 put("bg", it.bgColor)
                 put("outline", it.outline)
+                put("widthDp", it.widthDp.toDouble())
+                put("heightDp", it.heightDp.toDouble())
+                put("radiusDp", it.radiusDp.toDouble())
+                put("borderWidth", it.borderWidth.toDouble())
+                put("borderColor", it.borderColor)
+                put("opacity", it.opacity.toDouble())
+                put("paddingDp", it.paddingDp.toDouble())
+                put("paddingVerticalDp", it.paddingVerticalDp.toDouble())
+                put("paddingHorizontalDp", it.paddingHorizontalDp.toDouble())
+                put("visible", it.visible)
+                put("uppercase", it.uppercase)
+                put("textAlign", it.textAlign)
+                put("underline", it.underline)
+                it.textTextureUri?.let { uri -> put("textTextureUri", uri) }
+                put("textSp", it.textSp.toDouble())
+                put("rotation", it.rotation.toDouble())
+                put("locked", it.locked)
+                put("gradient", it.gradient)
+                put("gradientColor", it.gradientColor)
+                put("gradientDirection", it.gradientDirection)
+                put("fillMode", it.fillMode)
+                put("fillDirection", it.fillDirection)
+                put("fillColor", it.fillColor)
+                put("fillColorEnd", it.fillColorEnd)
+                put("fillDurationMs", it.fillDurationMs)
+                put("imageFit", it.imageFit)
+                put("letterSpacing", it.letterSpacing.toDouble())
+                put("shadowColor", it.shadowColor)
+                put("shadowX", it.shadowX.toDouble())
+                put("shadowY", it.shadowY.toDouble())
             })
         }
         return arr.toString()
@@ -229,6 +291,7 @@ object LaunchCanvasModel {
                 y = o.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f),
                 scale = o.optDouble("scale", 1.0).toFloat().coerceIn(0.3f, 3.5f),
                 font = o.optString("font", "global"),
+                customFontPath = o.optString("customFontPath").takeIf { it.isNotBlank() },
                 bold = o.optBoolean("bold", false),
                 italic = o.optBoolean("italic", false),
                 shadow = o.optBoolean("shadow", true),
@@ -236,6 +299,36 @@ object LaunchCanvasModel {
                 color = o.optInt("color", Color.WHITE),
                 bgColor = o.optInt("bg", 0xCC171D1A.toInt()),
                 outline = o.optBoolean("outline", true),
+                widthDp = o.optDouble("widthDp", 0.0).toFloat().coerceIn(0f, 600f),
+                heightDp = o.optDouble("heightDp", 0.0).toFloat().coerceIn(0f, 600f),
+                radiusDp = o.optDouble("radiusDp", -1.0).toFloat().coerceIn(-1f, 150f),
+                borderWidth = o.optDouble("borderWidth", 1.0).toFloat().coerceIn(0f, 20f),
+                borderColor = o.optInt("borderColor", 0xEFFFFFFF.toInt()),
+                opacity = o.optDouble("opacity", 1.0).toFloat().coerceIn(0.05f, 1f),
+                paddingDp = o.optDouble("paddingDp", 0.0).toFloat().coerceIn(0f, 64f),
+                paddingVerticalDp = o.optDouble("paddingVerticalDp", -1.0).toFloat().coerceIn(-1f, 64f),
+                paddingHorizontalDp = o.optDouble("paddingHorizontalDp", -1.0).toFloat().coerceIn(-1f, 64f),
+                visible = o.optBoolean("visible", true),
+                uppercase = o.optBoolean("uppercase", false),
+                textAlign = o.optString("textAlign", "center"),
+                underline = o.optBoolean("underline", false),
+                textTextureUri = o.optString("textTextureUri").takeIf { it.isNotBlank() },
+                textSp = o.optDouble("textSp", 0.0).toFloat().coerceIn(0f, 100f),
+                rotation = o.optDouble("rotation", 0.0).toFloat().coerceIn(-180f, 180f),
+                locked = o.optBoolean("locked", false),
+                gradient = o.optBoolean("gradient", false),
+                gradientColor = o.optInt("gradientColor", 0xFF19D66B.toInt()),
+                gradientDirection = o.optString("gradientDirection", "right"),
+                fillMode = o.optString("fillMode", "wipe"),
+                fillDirection = o.optString("fillDirection", "right"),
+                fillColor = if (o.has("fillColor") && !o.isNull("fillColor")) o.optInt("fillColor") else null,
+                fillColorEnd = if (o.has("fillColorEnd") && !o.isNull("fillColorEnd")) o.optInt("fillColorEnd") else null,
+                fillDurationMs = o.optInt("fillDurationMs", 3000).coerceIn(500, 3000),
+                imageFit = o.optString("imageFit", "fit"),
+                letterSpacing = o.optDouble("letterSpacing", -1.0).toFloat().coerceIn(-1f, 0.4f),
+                shadowColor = o.optInt("shadowColor", 0xCC000000.toInt()),
+                shadowX = o.optDouble("shadowX", 0.0).toFloat().coerceIn(-24f, 24f),
+                shadowY = o.optDouble("shadowY", 2.0).toFloat().coerceIn(-24f, 24f),
             )
         }
         out
