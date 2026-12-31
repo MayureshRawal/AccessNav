@@ -284,6 +284,102 @@ object DesignStudio {
             setPadding(ui.dp(12), ui.dp(5), ui.dp(12), ui.dp(8))
         }
 
+    /** Shared non-modal Studio dock: continuously resize by dragging, tap to collapse/expand. */
+    private fun bindDockResize(
+        host: MainActivity, handle: View, title: TextView, chevron: TextView, scroll: View,
+        label: String, initial: Int, onHeight: (Int) -> Unit,
+    ) {
+        val ui = host.ui
+        val screen = host.window.decorView.height.takeIf { it > 0 } ?: host.resources.displayMetrics.heightPixels
+        val max = (screen * .65f).toInt().coerceAtLeast(1)
+        val min = ui.dp(112).coerceAtMost(max)
+        val default = initial.coerceIn(min, max)
+        var height = default
+        var remembered = default
+        var start = height
+        var downY = 0f
+        var moved = false
+        fun resize(next: Int) {
+            height = next.coerceIn(min, max)
+            val collapsed = height <= min
+            scroll.visibility = if (collapsed) View.GONE else View.VISIBLE
+            title.text = label
+            title.visibility = View.VISIBLE
+            chevron.text = if (collapsed) "⌃" else "⌄"
+            onHeight(height)
+        }
+        handle.contentDescription = "$label. Drag to resize; tap to collapse or expand"
+        handle.isClickable = true
+        handle.setOnClickListener {
+            if (height <= min) resize(remembered.coerceAtLeast(default))
+            else { remembered = height; resize(min) }
+        }
+        @Suppress("ClickableViewAccessibility")
+        handle.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { start = height; downY = event.rawY; moved = false; true }
+                MotionEvent.ACTION_MOVE -> {
+                    if (kotlin.math.abs(event.rawY - downY) > ui.dp(6)) moved = true
+                    if (moved) resize(StudioDockGeometry.height(start, downY, event.rawY, min, max))
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (moved) {
+                        if (height > min) remembered = height
+                    } else v.performClick()
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> { resize(start); true }
+                else -> true
+            }
+        }
+        resize(default)
+    }
+
+    private fun studioDock(host: MainActivity, label: String, content: View, footer: View? = null): android.app.Dialog {
+        val ui = host.ui
+        val d = android.app.Dialog(host)
+        d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        val scroll = ScrollView(host).apply {
+            isVerticalScrollBarEnabled = false
+            addView(content)
+        }
+        val title = ui.text(label, 13f, Palette.TEXT_SOFT, Ui.Weight.BOLD)
+        val chevron = ui.text("⌄", 16f, Palette.ACCENT_SOFT, Ui.Weight.BOLD)
+        val handle = ui.vstack(3,
+            View(host).apply { background = ui.rounded(Palette.BORDER, 3) },
+            ui.hstack(8, title, ui.spring(), chevron),
+        ).apply { setPadding(ui.dp(16), ui.dp(6), ui.dp(16), ui.dp(6)) }
+        handle.getChildAt(0).layoutParams = LinearLayout.LayoutParams(ui.dp(40), ui.dp(4)).apply { gravity = Gravity.CENTER_HORIZONTAL }
+        val shell = LinearLayout(host).apply {
+            orientation = LinearLayout.VERTICAL
+            background = studioDockBackground(ui)
+            content.setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(16))
+            addView(handle, LinearLayout.LayoutParams(-1, -2))
+            addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(footer ?: ui.button("Close", Ui.Btn.SECONDARY, 44) { d.dismiss() },
+                LinearLayout.LayoutParams(-1, -2))
+        }
+        d.setContentView(shell)
+        d.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0))
+            clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setGravity(Gravity.BOTTOM)
+        }
+        d.show()
+        bindDockResize(host, handle, title, chevron, scroll, label, ((host.window.decorView.height.takeIf { it > 0 } ?: host.resources.displayMetrics.heightPixels) * .46f).toInt()) {
+            d.window?.setLayout(-1, it)
+        }
+        return d
+    }
+
+    private fun studioDockBackground(ui: Ui): Drawable = GradientDrawable().apply {
+        setColor(Palette.SHEET)
+        val r = ui.dp(22).toFloat()
+        cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+        setStroke(ui.dp(1), Palette.BORDER)
+    }
+
     /** Records a snapshot before mutating any style (capped at 100 steps). */
     fun pushHistory(ctx: Context) {
         val snap = runCatching { captureState(ctx) }.getOrNull() ?: return
@@ -1498,6 +1594,7 @@ object DesignStudio {
         var dialog: android.app.Dialog? = null
         var previewChanged = false
         var resetPending = false
+        var pendingNavigation: (() -> Unit)? = null
 
         // Highlight target element clearly while inspecting
         val origFg = target.foreground
@@ -1507,22 +1604,48 @@ object DesignStudio {
             setStroke((2f * density).toInt().coerceAtLeast(2), Palette.ACCENT)
         }
 
-        // Scroll target cleanly into the UPPER visible half (even if it's the very last element!)
+        // Move only the Activity's outer preview container, never the selected element's persisted
+        // translation. Scroll children first, then frame the target above this non-dimming dock.
+        val previewRoot = host.findViewById<View>(android.R.id.content)
+        val originalPreviewY = previewRoot?.translationY ?: 0f
         val scroller = findScrollParent(target)
         val scrollChild = scroller?.getChildAt(0)
         val origPadBottom = scrollChild?.paddingBottom ?: 0
-        if (scroller != null && scrollChild != null) {
-            scrollChild.setPadding(scrollChild.paddingLeft, scrollChild.paddingTop, scrollChild.paddingRight, origPadBottom + sheetH)
-            scroller.post {
-                val targetRect = android.graphics.Rect()
-                target.getDrawingRect(targetRect)
-                try {
-                    scrollChild.let { sc -> (sc as? ViewGroup)?.offsetDescendantRectToMyCoords(target, targetRect) }
-                    val desiredY = (targetRect.top - (screenH * 0.16f).toInt()).coerceAtLeast(0)
-                    scroller.smoothScrollTo(0, desiredY)
-                } catch (_: Exception) {}
+        val origScrollY = scroller?.scrollY ?: 0
+        var editorHeight = sheetH
+        var previewShift = 0f
+        val frame = android.graphics.Rect()
+        fun revealSelection() {
+            if (!checkpoint.isOpen || !target.isAttachedToWindow) return
+            host.window.decorView.getWindowVisibleDisplayFrame(frame)
+            val top = frame.top + ui.dp(8)
+            val bottom = frame.bottom - editorHeight - ui.dp(8)
+            if (bottom <= top) return
+            if (scrollChild != null && scroller != null) {
+                val pad = origPadBottom + editorHeight
+                if (scrollChild.paddingBottom != pad) scrollChild.setPadding(scrollChild.paddingLeft, scrollChild.paddingTop, scrollChild.paddingRight, pad)
+                val rect = android.graphics.Rect()
+                target.getDrawingRect(rect)
+                runCatching {
+                    (scrollChild as? ViewGroup)?.offsetDescendantRectToMyCoords(target, rect)
+                    val location = IntArray(2)
+                    target.getLocationOnScreen(location)
+                    val nativeTop = location[1] - previewShift.toInt()
+                    if (nativeTop < top || nativeTop + target.height > bottom) {
+                        scroller.scrollTo(scroller.scrollX, (rect.top - ui.dp(32)).coerceAtLeast(0))
+                    }
+                }
             }
+            val loc = IntArray(2)
+            target.getLocationOnScreen(loc)
+            val nativeTop = loc[1] - previewShift.toInt()
+            val previewHeight = (target.height * kotlin.math.abs(target.scaleY)).toInt().coerceAtLeast(1)
+            val next = StudioDockGeometry.revealShift(nativeTop, previewHeight, top, bottom).toFloat()
+            previewShift = next
+            previewRoot?.translationY = originalPreviewY + next
         }
+        val revealListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> target.post { revealSelection() } }
+        target.addOnLayoutChangeListener(revealListener)
 
         var pushedThisSession = false
         var dirty = false
@@ -1542,9 +1665,11 @@ object DesignStudio {
             dirty = true
             previewChanged = true
             resetPending = false
+            pendingNavigation = null
             saveElementStyle(host, tabKey, path, s, recordHistory = false)
             updateUndoStatus()
             applySingleElementStyle(target, s, density)
+            target.post { revealSelection() }
             // Keep highlight outline visible during live edits
             target.foreground = GradientDrawable().apply {
                 setColor(0x1438E8FF)
@@ -1563,6 +1688,9 @@ object DesignStudio {
             if (apply) checkpoint.apply() else checkpoint.cancel { restoreDraft(host, it) }
             activeInspectorFlush = null
             target.foreground = origFg
+            target.removeOnLayoutChangeListener(revealListener)
+            previewRoot?.translationY = originalPreviewY
+            scroller?.scrollTo(scroller.scrollX, origScrollY)
             if (scrollChild != null) {
                 scrollChild.setPadding(scrollChild.paddingLeft, scrollChild.paddingTop, scrollChild.paddingRight, origPadBottom)
             }
@@ -1577,12 +1705,10 @@ object DesignStudio {
         fun switchEditor(action: () -> Unit) {
             if (resetPending) { host.toast("Apply or Cancel the staged reset first"); return }
             if (previewChanged) {
-                android.app.AlertDialog.Builder(host)
-                    .setTitle("Apply current changes?")
-                    .setMessage("Apply this element before opening another editor, or stay here and use Cancel to discard.")
-                    .setNegativeButton("Stay", null)
-                    .setPositiveButton("Apply and open") { _, _ -> closeEditor(true, rebuild = false); action() }
-                    .show()
+                // Keep the preview visible rather than opening a blocking confirmation dialog.
+                pendingNavigation = action
+                statusLine?.text = "Apply to open the next editor, or Cancel to discard."
+                host.toast("Apply opens the next editor; Cancel discards changes")
             } else { closeEditor(true, rebuild = false); action() }
         }
 
@@ -1738,6 +1864,7 @@ object DesignStudio {
                     resetPending = false
                     dirty = false; pushedThisSession = false
                     applySingleElementStyle(target, s, density)
+                    target.post { revealSelection() }
                     if (tabKey == "_TABBAR_") host.refreshTabBarLive()
                     updateUndoStatus()
                     host.toast("Undid")
@@ -1762,6 +1889,7 @@ object DesignStudio {
                     resetPending = false
                     dirty = false; pushedThisSession = false
                     applySingleElementStyle(target, s, density)
+                    target.post { revealSelection() }
                     if (tabKey == "_TABBAR_") host.refreshTabBarLive()
                     updateUndoStatus()
                     host.toast("Redid")
@@ -1989,8 +2117,6 @@ object DesignStudio {
         // Build YT-Music-style collapsible HALF-SCREEN sheet (tap or slide handle bar down to minimize!)
         val d = android.app.Dialog(host)
         d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
-        val miniH = ui.dp(112)
-        var collapsed = false
         val body = ui.vstack(9, *items.toTypedArray()).apply {
             setPadding(ui.dp(16), ui.dp(6), ui.dp(16), ui.dp(18))
         }
@@ -2019,33 +2145,6 @@ object DesignStudio {
             )
         }
 
-        fun setCollapsed(collapse: Boolean) {
-            collapsed = collapse
-            contentScroll.visibility = if (collapse) View.GONE else View.VISIBLE
-            handleTitle.visibility = if (collapse) View.VISIBLE else View.GONE
-            handleTitle.text = if (collapse) "Editing ${viewLabel(target)} · Tap to expand" else ""
-            handleChevron.text = if (collapse) "⌃" else "⌄"
-            d.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, if (collapse) miniH else sheetH)
-        }
-
-        var handleDownY = 0f
-        @Suppress("ClickableViewAccessibility")
-        handleBar.setOnTouchListener { _, ev ->
-            when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { handleDownY = ev.rawY; true }
-                MotionEvent.ACTION_UP -> {
-                    val dy = ev.rawY - handleDownY
-                    when {
-                        dy > ui.dp(24) -> setCollapsed(true)
-                        dy < -ui.dp(24) -> setCollapsed(false)
-                        else -> setCollapsed(!collapsed)
-                    }
-                    true
-                }
-                else -> true
-            }
-        }
-
         val sheetRoot = LinearLayout(host).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
@@ -2056,7 +2155,11 @@ object DesignStudio {
             }
             addView(handleBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(contentScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-            addView(draftFooter(ui, { closeEditor(false) }, { closeEditor(true) }))
+            addView(draftFooter(ui, { closeEditor(false) }, {
+                val next = pendingNavigation
+                if (next != null) { closeEditor(true, rebuild = false); next() }
+                else closeEditor(true)
+            }))
         }
         d.setContentView(sheetRoot)
         d.setOnDismissListener { closeEditor(false) }
@@ -2069,6 +2172,11 @@ object DesignStudio {
         activeInspectorFlush = { closeEditor(false) }
         d.show()
         dialog = d
+        bindDockResize(host, handleBar, handleTitle, handleChevron, contentScroll, "Editing ${viewLabel(target)}", sheetH) { h ->
+            editorHeight = h
+            d.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, h)
+            target.post { revealSelection() }
+        }
     }
 
     /** Layers & Groups manager: select any element, lock/unlock or hide/show individuals or whole groups. */
@@ -2147,11 +2255,10 @@ object DesignStudio {
             }
         }
         render()
-        dialog = ui.sheet(ui.vstack(10,
+        dialog = studioDock(host, "Layers", ui.vstack(10,
             ui.title("Layers · $tabKey", 19f),
             ui.text("Archived/unmatched styles are kept in export but never attached by guessing. Copy an old style, then select the intended element and Paste to reapply appearance. Protected controls cannot be hidden or moved.", 12f, Palette.MUTED),
             listHost,
-            ui.button("Close", Ui.Btn.PRIMARY, 42) { dialog?.dismiss() },
         ))
     }
 
@@ -2196,23 +2303,73 @@ object DesignStudio {
         )
     }
 
+    private fun shapeSlider(ui: Ui, label: String, value: Int, onChange: (Int) -> Unit): View {
+        val readout = ui.text("${value}dp", 12f, Palette.ACCENT_SOFT, Ui.Weight.BOLD)
+        val slider = SeekBar(ui.ctx).apply {
+            ui.styleSlider(this)
+            max = 36
+            progress = value.coerceIn(0, max)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    readout.text = "${p}dp"
+                    if (fromUser) onChange(p)
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        return ui.vstack(4, ui.hstack(8, ui.text(label, 12.5f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM), ui.spring(), readout),
+            slider, ui.hstack(4, *listOf("Square" to 0, "Soft" to 12, "Round" to 20, "Pill" to 36).map { (name, radius) ->
+                ui.button(name, Ui.Btn.SECONDARY, 32) { slider.progress = radius; onChange(radius) }
+            }.toTypedArray(), weighted = true))
+    }
+
     private fun colorRow(ui: Ui, label: String, current: Int, onPick: (Int) -> Unit): View {
+        var selected = current
+        val value = ui.text(if (selected == 0) "Default" else String.format("#%08X", selected), 11f, Palette.ACCENT_SOFT, Ui.Weight.BOLD)
         val row = LinearLayout(ui.ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val chips = mutableListOf<Pair<View, Int>>()
+        val custom = ui.vstack(5).apply { visibility = View.GONE }
+        fun update(color: Int) {
+            selected = color
+            value.text = if (color == 0) "Default" else String.format("#%08X", color)
+            chips.forEach { (chip, col) ->
+                val bg = if (col == 0) Palette.INSET else col
+                chip.background = ui.rounded(bg, 14, if (col == selected) Palette.ACCENT else Palette.BORDER)
+                chip.isSelected = col == selected
+            }
+            onPick(color)
+        }
+        fun showChannels() {
+            custom.removeAllViews()
+            var rgba = if (selected == 0) Palette.ACCENT else selected
+            val channels = listOf("Red" to 16, "Green" to 8, "Blue" to 0, "Color Alpha" to 24)
+            for ((name, shift) in channels) {
+                custom.addView(sliderRow(ui, name, 0, 255, (rgba ushr shift) and 255, "") { component ->
+                    rgba = (rgba and (255 shl shift).inv()) or (component shl shift)
+                    update(rgba)
+                })
+            }
+        }
         COLOR_SWATCHES.forEach { (name, col) ->
             val chip = View(ui.ctx).apply {
                 val bg = if (col == 0) Palette.INSET else col
                 background = ui.rounded(bg, 14, if (col == current) Palette.ACCENT else Palette.BORDER)
                 contentDescription = name
                 isClickable = true
-                setOnClickListener { onPick(col) }
+                isSelected = col == selected
+                setOnClickListener { update(col); if (custom.visibility == View.VISIBLE) showChannels() }
             }
-            row.addView(chip, LinearLayout.LayoutParams(ui.dp(28), ui.dp(28)).apply { marginEnd = ui.dp(6) })
+            chips += chip to col
+            row.addView(chip, LinearLayout.LayoutParams(ui.dp(34), ui.dp(34)).apply { marginEnd = ui.dp(6) })
         }
-        val scroll = HorizontalScrollView(ui.ctx).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(row)
-        }
-        return ui.vstack(4, ui.text(label, 12.5f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM), scroll)
+        val scroll = HorizontalScrollView(ui.ctx).apply { isHorizontalScrollBarEnabled = false; addView(row) }
+        return ui.vstack(5, ui.hstack(8, ui.text(label, 12.5f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM), ui.spring(), value),
+            scroll, ui.button("Custom color sliders", Ui.Btn.SECONDARY, 36) {
+                if (custom.visibility == View.VISIBLE) custom.visibility = View.GONE else {
+                    showChannels(); custom.visibility = View.VISIBLE
+                }
+            }, custom)
     }
 
     /** Per-activity customizer sheet opened by the non-overlapping top Studio Bar `⋮`. */
@@ -2245,21 +2402,12 @@ object DesignStudio {
             ui.segmented(anims.map { it.replace('_', ' ') }, anims.indexOf(s.enterAnim).coerceAtLeast(0), padDp = 6, fill = true) {
                 s.enterAnim = anims[it]
             },
-            ui.hstack(8,
-                ui.button("Cancel", Ui.Btn.SECONDARY, 44) { dialog?.dismiss() },
-                ui.button("Apply", Ui.Btn.PRIMARY, 44) {
-                    saveScreenStyle(host, tab.name, s)
-                    dialog?.dismiss()
-                    host.reapplyStudioUi()
-                },
-                ui.button("Reset Screen", Ui.Btn.SECONDARY, 44) {
-                    clearScreenStyle(host, tab.name)
-                    clearAllElementStyles(host, tab.name)
-                    dialog?.dismiss()
-                    host.reapplyStudioUi()
-                },
-                weighted = true,
-            ),
+            ui.button("Reset Screen", Ui.Btn.SECONDARY, 44) {
+                clearScreenStyle(host, tab.name)
+                clearAllElementStyles(host, tab.name)
+                dialog?.dismiss()
+                host.reapplyStudioUi()
+            },
         )
         val content = ui.vstack(
             11,
@@ -2289,7 +2437,10 @@ object DesignStudio {
                 confirmAndFactoryReset(host)
             },
         )
-        dialog = ui.sheet(content)
+        val footer = if (StudioIdentity.ridingSurface(tab.name)) null else draftFooter(ui, { dialog?.dismiss() }, {
+            saveScreenStyle(host, tab.name, s); dialog?.dismiss(); host.reapplyStudioUi()
+        })
+        dialog = studioDock(host, "Screen Design", content, footer)
         SettingsSearchFocus.reveal(dialog?.window?.decorView, searchAnchor)
     }
 
@@ -2305,7 +2456,7 @@ object DesignStudio {
             ui.title("Design Tokens Studio", 20f),
             ui.text("Tune buttons, cards, texts, images, borders, X/Y/Z drop shadows, gradients & press physics natively.", 12f, Palette.MUTED),
             ui.switchRow("Custom Button Style", "Apply radius, border, shadow & gradient to buttons", t.btnEnabled) { t.btnEnabled = it },
-            sliderRow(ui, "Button Radius (0=square, 32=pill)", 0, 36, t.btnRadius) { t.btnRadius = it },
+            shapeSlider(ui, "Button Corner Radius", t.btnRadius) { t.btnRadius = it },
             sliderRow(ui, "Button Padding H", 4, 32, t.btnPadH) { t.btnPadH = it },
             sliderRow(ui, "Button Border Width", 0, 5, t.btnBorderW) { t.btnBorderW = it },
             sliderRow(ui, "Button Shadow X", -10, 10, t.btnShadowX) { t.btnShadowX = it },
@@ -2315,8 +2466,9 @@ object DesignStudio {
             ui.text("Button Press Animation", 12.5f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM),
             ui.segmented(anims, anims.indexOf(t.btnAnim).coerceAtLeast(0), padDp = 6, fill = true) { t.btnAnim = anims[it] },
             ui.switchRow("Custom Card Style", "Apply radius, padding, border & shadow to cards", t.cardEnabled) { t.cardEnabled = it },
-            sliderRow(ui, "Card Radius", 0, 36, t.cardRadius) { t.cardRadius = it },
+            shapeSlider(ui, "Card Corner Radius", t.cardRadius) { t.cardRadius = it },
             sliderRow(ui, "Card Padding", 4, 28, t.cardPad) { t.cardPad = it },
+            sliderRow(ui, "Card Spacing", 0, 24, t.cardGap) { t.cardGap = it },
             sliderRow(ui, "Card Border Width", 0, 5, t.cardBorderW) { t.cardBorderW = it },
             sliderRow(ui, "Card Shadow X", -10, 10, t.cardShadowX) { t.cardShadowX = it },
             sliderRow(ui, "Card Shadow Y", -10, 12, t.cardShadowY) { t.cardShadowY = it },
@@ -2324,21 +2476,10 @@ object DesignStudio {
             ui.switchRow("Card Gradient", "Subtle diagonal bevel sheen on cards", t.cardGradient) { t.cardGradient = it },
             ui.switchRow("Uppercase All Labels", "Editorial / brutalist all-caps typography", t.textUppercase) { t.textUppercase = it },
             sliderRow(ui, "Text Shadow Blur", 0, 14, t.textShadowR) { t.textShadowR = it },
-            sliderRow(ui, "Image / Icon Tile Radius", 0, 36, t.imgRadius) { t.imgRadius = it },
-            ui.hstack(8,
-                ui.button("Cancel", Ui.Btn.SECONDARY, 46) { dialog?.dismiss() },
-                ui.button("Apply Live", Ui.Btn.PRIMARY, 46) {
-                    saveTokens(host, t)
-                    dialog?.dismiss()
-                    host.reapplyStudioUi()
-                },
-                ui.button("Reset Tokens", Ui.Btn.SECONDARY, 46) {
-                    resetTokens(host)
-                    dialog?.dismiss()
-                    host.reapplyStudioUi()
-                },
-                weighted = true,
-            ),
+            shapeSlider(ui, "Image / Icon Tile Radius", t.imgRadius) { t.imgRadius = it },
+            ui.button("Reset Tokens", Ui.Btn.SECONDARY, 46) {
+                resetTokens(host); dialog?.dismiss(); host.reapplyStudioUi()
+            },
             ui.hstack(6,
                 ui.button("Export / Save to Drive", Ui.Btn.SECONDARY, 42) { dialog?.dismiss(); host.exportStylePack() },
                 ui.button("Import Pack", Ui.Btn.SECONDARY, 42) { dialog?.dismiss(); host.importStylePack() },
@@ -2350,7 +2491,9 @@ object DesignStudio {
                 confirmAndFactoryReset(host)
             },
         )
-        dialog = ui.sheet(content)
+        dialog = studioDock(host, "Design Tokens", content, draftFooter(ui, { dialog?.dismiss() }, {
+            saveTokens(host, t); dialog?.dismiss(); host.reapplyStudioUi()
+        }))
         SettingsSearchFocus.reveal(dialog?.window?.decorView, searchAnchor)
     }
 
@@ -2394,32 +2537,19 @@ object DesignStudio {
             }
         }
         renderList()
-        dialog = ui.sheet(
-            ui.vstack(
+        val content = ui.vstack(
                 12,
                 ui.title("Home Screen Layout", 20f),
                 ui.text("Move any section up/down and hide what you don't want. Tip: enable Edit Mode from the top bar to drag items directly on screen.", 12f, Palette.MUTED),
                 listHost,
-                ui.hstack(8,
-                    ui.button("Cancel", Ui.Btn.SECONDARY, 46) { dialog?.dismiss() },
-                    ui.button("Save Layout", Ui.Btn.PRIMARY, 46) {
-                        t.homeOrder = order
-                        t.homeHidden = hidden
-                        saveTokens(host, t)
-                        dialog?.dismiss()
-                        host.reapplyStudioUi()
-                    },
-                    ui.button("Reset", Ui.Btn.SECONDARY, 46) {
-                        t.homeOrder = DEFAULT_HOME_ORDER
-                        t.homeHidden = emptySet()
-                        saveTokens(host, t)
-                        dialog?.dismiss()
-                        host.reapplyStudioUi()
-                    },
-                    weighted = true,
-                ),
-            ),
-        )
+                ui.button("Reset Layout", Ui.Btn.SECONDARY, 46) {
+                    order.clear(); order.addAll(DEFAULT_HOME_ORDER); hidden.clear(); renderList()
+                },
+            )
+        dialog = studioDock(host, "Home Layout", content, draftFooter(ui, { dialog?.dismiss() }, {
+            t.homeOrder = order; t.homeHidden = hidden; saveTokens(host, t)
+            dialog?.dismiss(); host.reapplyStudioUi()
+        }))
         SettingsSearchFocus.reveal(dialog?.window?.decorView, searchAnchor)
     }
 
@@ -2430,14 +2560,12 @@ object DesignStudio {
         val ui = host.ui
         val screenH = host.resources.displayMetrics.heightPixels
         val sheetH = (screenH * 0.46f).toInt()
-        val miniH = ui.dp(112)
         cancelBarDraft()
         val checkpoint = beginDraft(host)
         val t = tokens(host).copy()
         val order = t.tabOrder.toMutableList()
         val styles = listOf("dock", "pill", "floating", "flat")
         var pushedThisSession = false
-        var collapsed = false
 
         fun applyLive() {
             if (!checkpoint.isOpen) return
@@ -2518,7 +2646,7 @@ object DesignStudio {
             ui.text("Bar Style", 12.5f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM),
             ui.segmented(styles, styles.indexOf(t.tabStyle).coerceAtLeast(0), padDp = 6, fill = true) { t.tabStyle = styles[it]; applyLive() },
             ui.switchRow("Show Text Labels", "Ride and Maps labels stay visible", t.tabShowLabels) { t.tabShowLabels = it; applyLive() },
-            sliderRow(ui, "Bar Corner Radius", 0, 36, t.tabRadius) { t.tabRadius = it; applyLive() },
+            shapeSlider(ui, "Bar Corner Radius", t.tabRadius) { t.tabRadius = it; applyLive() },
             sliderRow(ui, "Icon Size", 16, 30, t.tabIconSize) { t.tabIconSize = it; applyLive() },
             sliderRow(ui, "Tab Padding V", 4, 16, t.tabPadV) { t.tabPadV = it; applyLive() },
             sliderRow(ui, "Border Width", 0, 4, t.tabBorderW) { t.tabBorderW = it; applyLive() },
@@ -2580,34 +2708,9 @@ object DesignStudio {
             }))
         }
 
-        fun setCollapsed(collapse: Boolean) {
-            collapsed = collapse
-            contentScroll.visibility = if (collapse) View.GONE else View.VISIBLE
-            handleTitle.visibility = if (collapse) View.VISIBLE else View.GONE
-            handleChevron.text = if (collapse) "⌃" else "⌄"
-            host.setTabBarSheetHeight(if (collapse) miniH else sheetH)
-        }
-
-        var handleDownY = 0f
-        @Suppress("ClickableViewAccessibility")
-        handleBar.setOnTouchListener { _, ev ->
-            when (ev.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { handleDownY = ev.rawY; true }
-                MotionEvent.ACTION_UP -> {
-                    val dy = ev.rawY - handleDownY
-                    when {
-                        dy > ui.dp(24) -> setCollapsed(true)
-                        dy < -ui.dp(24) -> setCollapsed(false)
-                        else -> setCollapsed(!collapsed)
-                    }
-                    true
-                }
-                else -> true
-            }
-        }
-
         activeBarCancel = { checkpoint.cancel { restoreDraft(host, it) } }
         host.mountTabBarSheet(sheetRoot, sheetH)
+        bindDockResize(host, handleBar, handleTitle, handleChevron, contentScroll, "Bottom Bar Studio", sheetH) { host.setTabBarSheetHeight(it) }
         SettingsSearchFocus.reveal(sheetRoot, searchAnchor)
     }
 
