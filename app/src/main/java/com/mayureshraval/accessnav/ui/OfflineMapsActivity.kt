@@ -14,6 +14,25 @@ import kotlin.concurrent.thread
 import kotlin.math.*
 
 class OfflineMapsActivity : Activity() {
+
+    private val foregroundUpdates by lazy {
+        com.mayureshraval.accessnav.update.ForegroundUpdateMonitor(
+            this, { com.mayureshraval.accessnav.BuildConfig.VERSION_NAME },
+            { com.mayureshraval.accessnav.util.Prefs(this).checkUpdatesOnLaunch },
+        )
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!com.mayureshraval.accessnav.util.SimHooks.isSim &&
+            com.mayureshraval.accessnav.util.Prefs(this).checkUpdatesOnLaunch) foregroundUpdates.start()
+    }
+
+    override fun onPause() {
+        foregroundUpdates.stop()
+        super.onPause()
+    }
+
     companion object {
         private const val IMAGERY_REQUEST = 5021
         const val EXTRA_LAT = "lat"
