@@ -6,6 +6,22 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.Switch
+import android.widget.AbsListView
+import android.widget.BaseAdapter
+import android.widget.ListView
+import android.widget.TextView
+import android.os.Handler
+import android.os.Looper
+import android.util.LruCache
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.drawable.ColorDrawable
+import com.mayureshraval.accessnav.trips.Route
+import com.mayureshraval.accessnav.trips.TripHistoryRow
+import java.lang.ref.WeakReference
+import java.util.concurrent.Executors
 import com.mayureshraval.accessnav.R
 import com.mayureshraval.accessnav.trips.Trip
 import com.mayureshraval.accessnav.trips.TripFormat
@@ -50,11 +66,38 @@ class TripsScreen(host: MainActivity) : Screen(host) {
             }
         })
     }
-    private val empty = ui.text("", 14f, Palette.MUTED).apply {
+    private val empty = ui.text("Loading rides…", 14f, Palette.MUTED).apply {
         gravity = Gravity.CENTER
         setPadding(ui.dp(16), ui.dp(32), ui.dp(16), ui.dp(32))
     }
+    private val main = Handler(Looper.getMainLooper())
+    private var visible = false
+    private var scrollingHistory = false
+    private var deferredHistory: HistorySnapshot? = null
+    private var requested = false
+    private var loadingSnapshot = false
+    private val loadHistoryJob = Runnable { loadHistory() }
     private val changed: () -> Unit = { render() }
+    private var historyView: ListView? = null
+    private var footerView: View? = null
+    private var pendingSetting: Pair<String, (View, String) -> Unit>? = null
+    private val historyAdapter = HistoryAdapter()
+    private var currentRows: List<TripHistoryRow> = emptyList()
+    private var currentKmpl = 50.0
+    private var currentFuelPrice: Double? = null
+    private var current24Hour = false
+    private var currentFilter = false
+    private var hasRendered = false
+    private var thumbnailEpoch = 0
+    private var forceRowsRefresh = false
+    private var hiddenStudioKeys: Set<String> = emptySet()
+    private val thumbnails = LruCache<ThumbKey, TripThumb>(128)
+    private val pendingThumbs = mutableMapOf<ThumbKey, MutableList<WeakReference<RideRow>>>()
+    // Keep Studio's original hierarchy for editing and active per-element overrides.
+    // Recycled row views must not inadvertently inherit another trip's custom style.
+    private val studioLayout = DesignStudio.editMode ||
+        DesignStudio.elementStyles(host, "TRIPS").keys.any { !StudioNodes.isArchivedKey(it) } ||
+        DesignStudio.screenStyle(host, "TRIPS").let { it.textColor != 0 || it.textEffect != "none" }
 
     private val placesRow = ui.switchRow(
         "Start And End Places",
@@ -94,7 +137,7 @@ class TripsScreen(host: MainActivity) : Screen(host) {
                 LogRideSheet.show(host) { render() }
             })
         }
-        view = host.page(
+        val top = arrayOf(
             header,
             recapCard,
             monthCard,
@@ -106,7 +149,8 @@ class TripsScreen(host: MainActivity) : Screen(host) {
                     getPoints = { RouteStore.points(app, it) })
             },
             ui.segmented(listOf("All", "Starred"), 0, fill = true) { starredOnly = it == 1; render() },
-            list,
+        )
+        val bottom = arrayOf(
             empty,
             ui.sectionHeader(R.drawable.ic_sec_route, "Trip Settings"),
             ui.listCard(
@@ -123,6 +167,43 @@ class TripsScreen(host: MainActivity) : Screen(host) {
                 zeroRow,
             ),
         )
+        view = if (studioLayout) host.page(*top, list, *bottom) else {
+            val gap = DesignStudio.tokens(host).let { if (it.cardEnabled) it.cardGap else 14 }
+            // ListView owns the complete scroll (including controls), not a second
+            // scroll nested in a ScrollView. Only a small number of ride/day views exist.
+            ListView(ui.ctx).apply {
+                historyView = this
+                isVerticalScrollBarEnabled = false
+                clipToPadding = false
+                setPadding(ui.dp(16), ui.dp(20), ui.dp(16), ui.dp(24))
+                divider = ColorDrawable(Color.TRANSPARENT)
+                dividerHeight = ui.dp(10)
+                selector = ColorDrawable(Color.TRANSPARENT)
+                addHeaderView(ui.vstack(gap, *top), null, false)
+                val footer = ui.vstack(gap, *bottom)
+                footerView = footer
+                addFooterView(footer, null, true)
+                adapter = historyAdapter
+                setOnItemClickListener { _, _, position, _ ->
+                    (currentRows.getOrNull(position - headerViewsCount) as? TripHistoryRow.Ride)?.let {
+                        host.showTrip(it.trip.id)
+                    }
+                }
+                setOnScrollListener(object : AbsListView.OnScrollListener {
+                    override fun onScrollStateChanged(view: AbsListView, state: Int) {
+                        scrollingHistory = state != AbsListView.OnScrollListener.SCROLL_STATE_IDLE
+                        if (!scrollingHistory && visible) {
+                            val pending = deferredHistory
+                            deferredHistory = null
+                            if (pending != null && pending.starred == starredOnly) applyHistory(pending)
+                            // Route thumbnails discovered during a fling update only once motion stops.
+                            for (i in 0 until view.childCount) (view.getChildAt(i) as? RideRow)?.showCachedThumb()
+                        }
+                    }
+                    override fun onScroll(view: AbsListView, first: Int, visible: Int, total: Int) = Unit
+                })
+            }
+        }
     }
 
     private fun confirmCleanZeroTrips() {
@@ -137,11 +218,13 @@ class TripsScreen(host: MainActivity) : Screen(host) {
             .setPositiveButton("Delete $count Rides") { _, _ ->
                 val (del, clr) = TripStore.cleanZeroTrips(host, deleteZeroTrips = true)
                 host.toast("Removed $del empty rides & $clr noisy routes")
+                invalidateThumbnails()
                 render()
             }
             .setNeutralButton("Clear Lines Only") { _, _ ->
                 val (_, clr) = TripStore.cleanZeroTrips(host, deleteZeroTrips = false)
                 host.toast("Cleared GPS lines on $clr 0 m rides")
+                invalidateThumbnails()
                 render()
             }
             .setNegativeButton("Cancel", null)
@@ -149,8 +232,10 @@ class TripsScreen(host: MainActivity) : Screen(host) {
     }
 
     override fun onShow() {
-        com.mayureshraval.accessnav.trips.TripLog.retryPlaces(host)
-        TripStore.addListener(changed)
+        if (!visible) {
+            visible = true
+            TripStore.addListener(changed)
+        }
         // A ride left open while the app was closed is saved now.
         TripLog.finishIfIdle(host)
         // Location may have been taken away in Android's settings.
@@ -201,86 +286,273 @@ class TripsScreen(host: MainActivity) : Screen(host) {
     }
 
     override fun onHide() {
+        visible = false
+        scrollingHistory = false
+        deferredHistory = null
+        pendingSetting = null
+        requested = false
+        main.removeCallbacks(loadHistoryJob)
         TripStore.removeListener(changed)
     }
 
+    private data class HistorySnapshot(
+        val all: List<Trip>, val rows: List<TripHistoryRow>, val starred: Boolean,
+        val kmpl: Double, val price: Double?, val is24: Boolean,
+    )
+
     private fun render() {
-        val all = TripStore.all(host)
+        if (!visible) return
+        requested = true
+        // TripLog can deliver several place-name updates in quick succession.
+        // Collapse them into one refresh instead of rebuilding while the user flings.
+        main.removeCallbacks(loadHistoryJob)
+        main.postDelayed(loadHistoryJob, if (hasRendered) 100L else 0L)
+    }
+
+    private fun loadHistory() {
+        if (!visible || loadingSnapshot || !requested) return
+        requested = false
+        loadingSnapshot = true
+        val filtering = starredOnly
+        val is24 = DateFormat.is24HourFormat(host)
+        val manualPrice = prefs.manualE20Price.takeIf { it > 0f }?.toDouble()
+        val app = host.applicationContext
+        snapshotWorker.execute {
+            val result = runCatching {
+                val all = TripStore.all(app)
+                val fuel = com.mayureshraval.accessnav.fuel.FuelStore.state(app)
+                val spec = com.mayureshraval.accessnav.fuel.FuelStore.spec(app)
+                val kmpl = com.mayureshraval.accessnav.fuel.FuelBook.mileage(fuel.refills).average
+                    ?: spec?.defaultKmpl ?: 50.0
+                val paid = fuel.refills.filter {
+                    (it.litres ?: 0.0) > 0.0 && (it.amount ?: 0.0) > 0.0 && !it.litresEstimated
+                }.maxByOrNull { it.at }
+                val price = manualPrice ?: paid?.let { it.amount!! / it.litres!! }
+                HistorySnapshot(all, TripHistoryRow.build(all, filtering, java.time.ZoneId.systemDefault()),
+                    filtering, kmpl, price, is24)
+            }
+            main.post {
+                loadingSnapshot = false
+                if (visible && !host.isFinishing && !host.isDestroyed && filtering == starredOnly) {
+                    result.onSuccess { data ->
+                        if (scrollingHistory && hasRendered && data.starred == currentFilter) deferredHistory = data
+                        else {
+                            deferredHistory = null
+                            applyHistory(data)
+                        }
+                    }
+                        .onFailure { com.mayureshraval.accessnav.util.AppLog.d("Trips", "History refresh failed: $it") }
+                    // The trip store is warm now; retrying old place names won't cold-read trips on the UI thread.
+                    TripLog.retryPlaces(host)
+                }
+                if (visible && requested) main.post(loadHistoryJob)
+            }
+        }
+    }
+
+    private fun applyHistory(data: HistorySnapshot) {
+        val all = data.all
         val (km, n) = TripFormat.monthTotals(all)
-        monthKm.text = if (km < 10) String.format(Locale.US, "%.1f", km) else km.toInt().toString()
-        monthRides.text = n.toString()
-        monthTime.text = TripFormat.shortDuration(TripFormat.monthSeconds(all))
-        val fuelStateForMonth = com.mayureshraval.accessnav.fuel.FuelStore.state(host)
-        val fuelSpecForMonth = com.mayureshraval.accessnav.fuel.FuelStore.spec(host)
-        val monthKmpl = com.mayureshraval.accessnav.fuel.FuelBook.mileage(fuelStateForMonth.refills).average
-            ?: fuelSpecForMonth?.defaultKmpl ?: 50.0
-        val monthLitres = if (monthKmpl > 0.0) km / monthKmpl else 0.0
-        val monthRefill = fuelStateForMonth.refills
-            .filter { (it.litres ?: 0.0) > 0.0 && (it.amount ?: 0.0) > 0.0 && !it.litresEstimated }
-            .maxByOrNull { it.at }
-        val monthPrice = prefs.manualE20Price.takeIf { it > 0f }?.toDouble()
-            ?: monthRefill?.let { it.amount!! / it.litres!! }
-        val monthCost = monthPrice?.let { monthLitres * it }
-        monthSummary.text = "$n ${if (n == 1) "Ride" else "Rides"} • " +
+        monthKm.updateText(if (km < 10) String.format(Locale.US, "%.1f", km) else km.toInt().toString())
+        monthRides.updateText(n.toString())
+        monthTime.updateText(TripFormat.shortDuration(TripFormat.monthSeconds(all)))
+        val monthLitres = if (data.kmpl > 0.0) km / data.kmpl else 0.0
+        val monthCost = data.price?.let { monthLitres * it }
+        monthSummary.updateText("$n ${if (n == 1) "Ride" else "Rides"} • " +
             String.format(Locale.US, "%.1f km • %.1f L • ", km, monthLitres) +
-            (monthCost?.let { "₹" + String.format(Locale.US, "%.0f", it) } ?: "₹--")
+            (monthCost?.let { "₹" + String.format(Locale.US, "%.0f", it) } ?: "₹--"))
         monthCard.visibility = if (all.isEmpty()) View.GONE else View.VISIBLE
 
-        // Last month's recap, offered during the first week of the month.
         recap = com.mayureshraval.accessnav.trips.MonthRecap.offered()
             ?.takeIf { it.toString() != prefs.recapDismissed }
             ?.let { com.mayureshraval.accessnav.trips.MonthRecap.of(all, it) }
             ?.takeIf { it.rides > 0 }
         recapCard.visibility = if (recap == null) View.GONE else View.VISIBLE
         recap?.let { r ->
-            recapTitle.text = "Your ${r.month.month.getDisplayName(java.time.format.TextStyle.FULL, Locale.US)} Recap"
-            recapSub.text = RecapImage.value(r, "km") + " · " + r.rides + if (r.rides == 1) " ride" else " rides"
+            recapTitle.updateText("Your ${r.month.month.getDisplayName(java.time.format.TextStyle.FULL, Locale.US)} Recap")
+            recapSub.updateText(RecapImage.value(r, "km") + " · " + r.rides + if (r.rides == 1) " ride" else " rides")
         }
 
-        val shown = if (starredOnly) all.filter { it.starred } else all
-        list.removeAllViews()
-        val fuelState = com.mayureshraval.accessnav.fuel.FuelStore.state(host)
-        val fuelSpec = com.mayureshraval.accessnav.fuel.FuelStore.spec(host)
-        val kmPerLitre = com.mayureshraval.accessnav.fuel.FuelBook.mileage(fuelState.refills).average
-            ?: fuelSpec?.defaultKmpl ?: 50.0
-        val lastPaidRefill = fuelState.refills
-            .filter { (it.litres ?: 0.0) > 0.0 && (it.amount ?: 0.0) > 0.0 && !it.litresEstimated }
-            .maxByOrNull { it.at }
-        val fuelPricePerLitre = prefs.manualE20Price.takeIf { it > 0f }?.toDouble()
-            ?: lastPaidRefill?.let { it.amount!! / it.litres!! }
-        val zone = java.time.ZoneId.systemDefault()
-        val grouped = shown.groupBy {
-            java.time.Instant.ofEpochMilli(it.start).atZone(zone).toLocalDate()
-        }.toSortedMap(compareByDescending { it })
-        grouped.entries.forEachIndexed { dayIndex, entry ->
-            val dayTrips = entry.value
-            val dayKm = dayTrips.sumOf { it.distanceKm }
-            val dayLitres = if (kmPerLitre > 0.0) dayKm / kmPerLitre else 0.0
-            val dayCost = fuelPricePerLitre?.let { dayLitres * it }
-            val dayLabel = TripFormat.day(dayTrips.minOf { it.start })
-            val dayRiding = TripFormat.shortDuration(dayTrips.sumOf { it.ridingSeconds })
-            val summary = "${dayTrips.size} ${if (dayTrips.size == 1) "Ride" else "Rides"} • " + String.format(Locale.US, "%.1f km", dayKm) +
-                " • " + String.format(Locale.US, "%.1f L", dayLitres) +
-                " • " + (dayCost?.let { "₹" + String.format(Locale.US, "%.0f", it) } ?: "₹--")
-            val timeline = ui.button("View timeline", Ui.Btn.SECONDARY, 36) { TodayTimeline.show(host, entry.key) }
-            timeline.contentDescription = "View timeline for $dayLabel"
-            val dayHeader = LinearLayout(ui.ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                addView(cap(dayLabel), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                addView(timeline)
-            }
-            list.addView(ui.vstack(4, dayHeader, ui.text("$summary · Riding $dayRiding", 12f, Palette.MUTED)).apply {
-                setPadding(ui.dp(4), if (dayIndex == 0) 0 else ui.dp(6), ui.dp(4), ui.dp(2))
-            })
-            dayTrips.sortedByDescending { it.start }.forEach { list.addView(row(it)) }
-        }
-        empty.visibility = if (shown.isEmpty()) View.VISIBLE else View.GONE
-        empty.text = when {
-            starredOnly && all.isNotEmpty() -> "No starred trips. Star a trip to keep it; older trips are removed after 300 rides."
+        empty.visibility = if (data.rows.isEmpty()) View.VISIBLE else View.GONE
+        empty.updateText(when {
+            data.starred && all.isNotEmpty() -> "No starred trips. Star a trip to keep it; older trips are removed after 300 rides."
             !prefs.recordTrips -> "Trip recording is off. Turn on Record Trips in Settings."
             else -> "No trips yet. Rides save automatically when connected, or tap + Log Ride above."
+        })
+
+        if (!forceRowsRefresh && hasRendered && data.rows == currentRows && data.kmpl == currentKmpl &&
+            data.price == currentFuelPrice && data.is24 == current24Hour && data.starred == currentFilter) return
+        val scrolling = historyView
+        val first = scrolling?.firstVisiblePosition ?: 0
+        val top = scrolling?.let { (it.getChildAt(0)?.top ?: it.paddingTop) - it.paddingTop } ?: 0
+        val oldAnchor = currentRows.getOrNull(first - 1)?.stableId
+        val sameFilter = hasRendered && currentFilter == data.starred
+        currentRows = data.rows
+        currentKmpl = data.kmpl
+        currentFuelPrice = data.price
+        current24Hour = data.is24
+        currentFilter = data.starred
+        hasRendered = true
+        forceRowsRefresh = false
+        if (scrolling != null) {
+            historyAdapter.notifyDataSetChanged()
+            if (sameFilter) {
+                val anchor = oldAnchor?.let { TripHistoryRow.anchorIndex(currentRows, it) } ?: -1
+                scrolling.setSelectionFromTop(if (anchor >= 0) anchor + 1 else first.coerceAtMost(currentRows.size + 1), top)
+            }
+        } else {
+            // Resolve visibility preferences once, not once per async route callback.
+            hiddenStudioKeys = DesignStudio.elementStyles(host, "TRIPS").filterValues { it.hidden }.keys.toSet()
+            list.removeAllViews()
+            currentRows.forEach { item ->
+                list.addView(when (item) {
+                    is TripHistoryRow.Day -> DayRow().apply { bind(item) }
+                    is TripHistoryRow.Ride -> RideRow().apply { bind(item.trip) }
+                })
+            }
+            // The editor's real (non-recycled) views are now present.
+            DesignStudio.attachElementInspector(host, view, "TRIPS", "trips")
         }
+        revealPendingSetting()
+    }
+
+    /** Settings search may arrive before the asynchronous history has finished loading. */
+    internal fun revealSetting(anchor: String, focus: (View, String) -> Unit) {
+        pendingSetting = anchor to focus
+        if (hasRendered) revealPendingSetting()
+    }
+
+    private fun revealPendingSetting() {
+        val (anchor, focus) = pendingSetting ?: return
+        pendingSetting = null
+        val history = historyView
+        val footer = footerView
+        if (history == null || footer == null) {
+            view.post { if (visible && view.isAttachedToWindow) focus(view, anchor) }
+        } else {
+            // Settings live in the one native ListView footer; the search target is a child of it.
+            history.setSelectionFromTop(history.headerViewsCount + currentRows.size, 0)
+            fun waitForFooter(attempt: Int) {
+                if (!visible) return
+                if (footer.isAttachedToWindow) focus(footer, anchor)
+                else if (attempt < 5) history.postDelayed({ waitForFooter(attempt + 1) }, 50L)
+            }
+            history.post { waitForFooter(0) }
+        }
+    }
+
+    private inner class HistoryAdapter : BaseAdapter() {
+        override fun getCount(): Int = currentRows.size
+        override fun getItem(position: Int): TripHistoryRow = currentRows[position]
+        override fun getItemId(position: Int): Long = getItem(position).stableId
+        override fun hasStableIds(): Boolean = true
+        override fun getViewTypeCount(): Int = 2
+        override fun getItemViewType(position: Int): Int = if (getItem(position) is TripHistoryRow.Day) 0 else 1
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View = when (val item = getItem(position)) {
+            is TripHistoryRow.Day -> (convertView as? DayRow ?: DayRow()).apply { bind(item) }
+            is TripHistoryRow.Ride -> (convertView as? RideRow ?: RideRow()).apply { bind(item.trip) }
+        }
+    }
+
+    private inner class DayRow : LinearLayout(ui.ctx) {
+        private val label = cap("")
+        private val detail = ui.text("", 12f, Palette.MUTED)
+        private var day: java.time.LocalDate? = null
+        private var previous: TripHistoryRow.Day? = null
+        private var previousKmpl = Double.NaN
+        private var previousPrice: Double? = null
+        private val timeline = ui.button("View timeline", Ui.Btn.SECONDARY, 36) {
+            day?.let { TodayTimeline.show(host, it) }
+        }
+
+        init {
+            orientation = VERTICAL
+            addView(LinearLayout(ui.ctx).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(label, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(timeline)
+            }, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(detail, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ui.dp(4)
+            })
+        }
+
+        fun bind(item: TripHistoryRow.Day) {
+            if (previous == item && previousKmpl == currentKmpl && previousPrice == currentFuelPrice) return
+            previous = item
+            previousKmpl = currentKmpl
+            previousPrice = currentFuelPrice
+            day = item.date
+            val dayTrips = item.trips
+            val dayKm = dayTrips.sumOf { it.distanceKm }
+            val litres = if (currentKmpl > 0.0) dayKm / currentKmpl else 0.0
+            val cost = currentFuelPrice?.let { litres * it }
+            val dayLabel = TripFormat.day(dayTrips.minOf { it.start })
+            label.text = dayLabel
+            timeline.contentDescription = "View timeline for $dayLabel"
+            val riding = TripFormat.shortDuration(dayTrips.sumOf { it.ridingSeconds })
+            detail.text = "${dayTrips.size} ${if (dayTrips.size == 1) "Ride" else "Rides"} • " +
+                String.format(Locale.US, "%.1f km • %.1f L • ", dayKm, litres) +
+                (cost?.let { "₹" + String.format(Locale.US, "%.0f", it) } ?: "₹--") + " · Riding $riding"
+            setPadding(ui.dp(4), if (item.first) 0 else ui.dp(6), ui.dp(4), ui.dp(2))
+            if (studioLayout) {
+                StudioNodes.mark(this, "history-day-${item.date}")
+                StudioNodes.mark(label, "history-day-${item.date}-label")
+                StudioNodes.mark(detail, "history-day-${item.date}-summary")
+                StudioNodes.mark(timeline, "history-day-${item.date}-timeline")
+            }
+        }
+    }
+
+    private data class ThumbKey(val id: Long, val end: Long, val km: Double, val top: Int, val moving: Long) {
+        constructor(t: Trip) : this(t.id, t.end, t.distanceKm, t.topSpeedKmh, t.movingSeconds)
+    }
+
+    private data class TripThumb(val xy: List<Pair<Double, Double>>, val stationary: Boolean) {
+        val hasRoute get() = xy.size >= 2
+    }
+
+    private fun invalidateThumbnails() {
+        thumbnailEpoch++
+        thumbnails.evictAll()
+        pendingThumbs.clear()
+        forceRowsRefresh = true
+    }
+
+    private fun requestThumb(trip: Trip, row: RideRow) {
+        val key = ThumbKey(trip)
+        thumbnails.get(key)?.let { row.showThumb(key, it); return }
+        pendingThumbs[key]?.let { waiters ->
+            // A fast fling can bind the same view many times. Keep at most one live waiter per view.
+            waiters.removeAll { it.get() == null || it.get() === row }
+            waiters.add(WeakReference(row))
+            return
+        }
+        pendingThumbs[key] = mutableListOf(WeakReference(row))
+        val epoch = thumbnailEpoch
+        val app = host.applicationContext
+        thumbnailWorker.execute {
+            val thumb = runCatching {
+                // No RouteStore.has/stat, route parsing, or coordinate projection on the UI thread.
+                val points = Route.thin(RouteStore.points(app, trip), 60)
+                TripThumb(Route.project(points),
+                    Route.isStationary(points, trip.distanceKm, trip.topSpeedKmh, trip.movingSeconds))
+            }.getOrElse { TripThumb(emptyList(), false) }
+            main.post {
+                if (epoch != thumbnailEpoch) return@post
+                thumbnails.put(key, thumb)
+                val waiters = pendingThumbs.remove(key).orEmpty()
+                if (historyView == null || !scrollingHistory) {
+                    waiters.forEach { it.get()?.showThumb(key, thumb) }
+                }
+            }
+        }
+    }
+
+    private fun TextView.updateText(value: String) {
+        if (text.toString() != value) text = value
     }
 
     private fun stat() = android.widget.TextView(ui.ctx).apply {
@@ -295,66 +567,180 @@ class TripsScreen(host: MainActivity) : Screen(host) {
     private fun column(value: android.widget.TextView, label: String): LinearLayout =
         ui.vstack(0, value, cap(label).apply { gravity = Gravity.CENTER }).apply { gravity = Gravity.CENTER_HORIZONTAL }
 
-    private fun row(t: Trip): View {
-        val thumbPoints = if (RouteStore.has(host, t.id)) RouteStore.thumb(host, t) else emptyList()
-        val routeStatus = when {
-            thumbPoints.size >= 2 -> null
-            t.startLat != null && t.startLng != null && t.endLat != null && t.endLng != null -> "Start and end only"
-            else -> "No GPS route"
+    private inner class RideRow : LinearLayout(ui.ctx) {
+        private var trip: Trip? = null
+        private var key: ThumbKey? = null
+        private var subtitle = ""
+        private var bound24 = false
+        private var boundEpoch = -1
+        private val title = ui.text("", 15f, Palette.TEXT, Ui.Weight.MEDIUM).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
         }
-        val is24 = DateFormat.is24HourFormat(host)
-        val title = LinearLayout(ui.ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
+        private val sub = ui.text("", 12f, Palette.MUTED)
+        private val star = ui.text("★", 18f, Palette.WARN)
+        private val km = small("")
+        private val duration = small("")
+        private val average = small("")
+        private val topSpeedText = small("")
+        private val thumb = ThumbnailView(ui.ctx).apply {
+            clipToOutline = true
+            background = ui.rounded(Palette.INSET, 12)
+        }
+
+        init {
+            orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(ui.vstack(
-                2,
-                ui.text(TripFormat.title(t), 15f, Palette.TEXT, Ui.Weight.MEDIUM).apply {
-                    maxLines = 1
-                    ellipsize = android.text.TextUtils.TruncateAt.END
-                },
-                ui.text(
-                    TripFormat.time(t.rideStart, is24) + " – " + TripFormat.time(t.end, is24) +
-                        (TripFormat.stops(t)?.let { " · $it" } ?: "") +
-                        (routeStatus?.let { " · $it" } ?: ""),
-                    12f, Palette.MUTED,
-                ),
-            ), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            if (t.starred) addView(ui.text("★", 18f, Palette.WARN))
-        }
-        val isZeroStationary = com.mayureshraval.accessnav.trips.Route.isStationary(
-            thumbPoints, t.distanceKm, t.topSpeedKmh, t.movingSeconds,
-        )
-        val distance = if (t.distanceKm < 1.0) String.format(Locale.US, "%.2f", t.distanceKm) else String.format(Locale.US, "%.1f", t.distanceKm)
-        val numbers = ui.hstack(
-            0,
-            column(small(distance), "km"),
-            column(small(TripFormat.shortDuration(t.ridingSeconds)), "Riding"),
-            column(small(t.averageKmh?.toInt()?.toString() ?: "-"), "Avg"),
-            column(small(t.topSpeedKmh.toString()), "Top"),
-            weighted = true,
-        )
-        val body = ui.vstack(12, title, numbers)
-        val content: View = if (thumbPoints.size >= 2) {
-            LinearLayout(ui.ctx).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                addView(RouteView(ui.ctx, thumbnail = true).apply {
-                    set(thumbPoints, com.mayureshraval.accessnav.util.Prefs.ROUTE_PLAIN, stationaryHint = isZeroStationary)
-                    clipToOutline = true
-                    background = ui.rounded(Palette.INSET, 12)
-                }, LinearLayout.LayoutParams(ui.dp(72), ui.dp(72)).apply { marginEnd = ui.dp(12) })
-                addView(body, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            }
-        } else body
-        return ui.vstack(0, content).apply {
             background = ui.pressable(Palette.SURFACE, 18, Palette.BORDER)
             setPadding(ui.dp(16), ui.dp(14), ui.dp(16), ui.dp(14))
+            minimumHeight = ui.dp(100)
             isClickable = true
             isFocusable = true
+            setOnClickListener { trip?.let { host.showTrip(it.id) } }
+            addView(thumb, LayoutParams(ui.dp(72), ui.dp(72)).apply { marginEnd = ui.dp(12) })
+            val heading = LinearLayout(ui.ctx).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(ui.vstack(2, title, sub), LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(star)
+            }
+            val body = ui.vstack(12, heading, ui.hstack(
+                0,
+                column(km, "km"),
+                column(duration, "Riding"),
+                column(average, "Avg"),
+                column(topSpeedText, "Top"),
+                weighted = true,
+            ))
+            addView(body, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+
+        fun bind(t: Trip) {
+            if (trip == t && bound24 == current24Hour && boundEpoch == thumbnailEpoch) return
+            val epochChanged = boundEpoch != thumbnailEpoch
+            bound24 = current24Hour
+            boundEpoch = thumbnailEpoch
+            trip = t
+            val newKey = ThumbKey(t)
+            val changed = key != newKey || epochChanged
+            key = newKey
+            title.text = TripFormat.title(t)
+            subtitle = TripFormat.time(t.rideStart, current24Hour) + " – " + TripFormat.time(t.end, current24Hour) +
+                (TripFormat.stops(t)?.let { " · $it" } ?: "")
+            sub.text = subtitle
+            star.visibility = if (t.starred) View.VISIBLE else View.GONE
+            km.text = if (t.distanceKm < 1.0) String.format(Locale.US, "%.2f", t.distanceKm)
+                else String.format(Locale.US, "%.1f", t.distanceKm)
+            duration.text = TripFormat.shortDuration(t.ridingSeconds)
+            average.text = t.averageKmh?.toInt()?.toString() ?: "-"
+            topSpeedText.text = t.topSpeedKmh.toString()
             contentDescription = TripFormat.title(t) + ", " + TripFormat.distance(t.distanceKm)
-            setOnClickListener { host.showTrip(t.id) }
+            if (changed) {
+                thumb.setThumb(null)
+                thumb.visibility = View.GONE
+            }
+            if (studioLayout) {
+                val base = "history-ride-${t.id}"
+                StudioNodes.mark(this, base)
+                StudioNodes.mark(thumb, "$base-route")
+                StudioNodes.mark(title, "$base-title")
+                StudioNodes.mark(sub, "$base-subtitle")
+                StudioNodes.mark(star, "$base-star")
+                StudioNodes.mark(km, "$base-distance")
+                StudioNodes.mark(duration, "$base-duration")
+                StudioNodes.mark(average, "$base-average")
+                StudioNodes.mark(topSpeedText, "$base-top")
+            }
+            requestThumb(t, this)
+        }
+
+        fun showCachedThumb() {
+            val current = key ?: return
+            thumbnails.get(current)?.let { showThumb(current, it) }
+        }
+
+        fun showThumb(forKey: ThumbKey, data: TripThumb) {
+            if (key != forKey) return // A recycled view may now represent a different ride.
+            val t = trip ?: return
+            thumb.setThumb(data.takeIf { it.hasRoute })
+            val hiddenByStudio = studioLayout && !DesignStudio.editMode &&
+                StudioIdentity.stable("trips", "history-ride-${t.id}-route") in hiddenStudioKeys
+            val visibility = if (data.hasRoute && !hiddenByStudio) View.VISIBLE else View.GONE
+            if (thumb.visibility != visibility) thumb.visibility = visibility
+            val routeStatus = when {
+                data.hasRoute -> null
+                t.startLat != null && t.startLng != null && t.endLat != null && t.endLng != null -> "Start and end only"
+                else -> "No GPS route"
+            }
+            val text = subtitle + (routeStatus?.let { " · $it" } ?: "")
+            if (sub.text.toString() != text) sub.text = text
         }
     }
+
+    /** Static route thumbnails keep their geometry until data/size changes; drawing a fling is allocation-free. */
+    private class ThumbnailView(ctx: android.content.Context) : View(ctx) {
+        private val density = resources.displayMetrics.density
+        private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 3f * density
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val dot = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val path = Path()
+        private var model: TripThumb? = null
+
+        fun setThumb(value: TripThumb?) {
+            if (model === value) return
+            model = value
+            rebuildPath()
+            invalidate()
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            rebuildPath()
+        }
+
+        private fun rebuildPath() {
+            path.reset()
+            val m = model ?: return
+            if (!m.hasRoute || m.stationary || width <= 0 || height <= 0) return
+            val minX = m.xy.minOf { it.first }; val maxX = m.xy.maxOf { it.first }
+            val minY = m.xy.minOf { it.second }; val maxY = m.xy.maxOf { it.second }
+            val spanX = (maxX - minX).coerceAtLeast(1.0)
+            val spanY = (maxY - minY).coerceAtLeast(1.0)
+            val pad = 8 * density
+            val scale = minOf((width - 2 * pad).coerceAtLeast(1f) / spanX,
+                (height - 2 * pad).coerceAtLeast(1f) / spanY)
+            val ox = (width - spanX * scale) / 2 - minX * scale
+            val oy = (height - spanY * scale) / 2 - minY * scale
+            m.xy.forEachIndexed { i, (x, y) ->
+                val px = (x * scale + ox).toFloat(); val py = (y * scale + oy).toFloat()
+                if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+            }
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            canvas.drawColor(if (Palette.isLight) Color.rgb(236, 237, 242) else Color.rgb(18, 19, 24))
+            val m = model ?: return
+            if (m.stationary) {
+                dot.color = Color.argb(60, 74, 222, 128)
+                canvas.drawCircle(width / 2f, height / 2f, 10 * density, dot)
+                dot.color = Palette.OK
+                canvas.drawCircle(width / 2f, height / 2f, 4.5f * density, dot)
+            } else {
+                line.color = Palette.ACCENT
+                canvas.drawPath(path, line)
+            }
+        }
+    }
+
+    private companion object {
+        val snapshotWorker = Executors.newSingleThreadExecutor()
+        val thumbnailWorker = Executors.newFixedThreadPool(2)
+    }
+
 
     private fun small(s: String) = stat().apply { text = s; textSize = 19f }
 }
