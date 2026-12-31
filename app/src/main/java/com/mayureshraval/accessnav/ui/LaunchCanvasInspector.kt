@@ -56,6 +56,7 @@ internal class LaunchCanvasInspector(private val host: MainActivity, private val
     private var nudgeStep = 20
     private var fontLayer: String? = null
     private var lastLayer: String? = null
+    private var requestedKind: CanvasItemKind? = null
     private val closed = linkedSetOf<String>()
     private val openColors = linkedSetOf<String>()
     private val sectionHeaders = linkedMapOf<String, View>()
@@ -97,6 +98,7 @@ internal class LaunchCanvasInspector(private val host: MainActivity, private val
         val forButton = listOf("btn bg", "button background", "fill style", "direction", "duration", "fill start color", "fill end color", "preview fill", "theme fill colors").any { key == it }
         val forImage = key == "image fit" || key == "replace image"
         val forText = key in listOf("edit element text", "font", "color", "text size", "spacing", "bold", "italic", "uppercase", "underline", "text align", "text texture", "text effect", "import font ttf / otf")
+        requestedKind = when { forButton -> CanvasItemKind.BUTTON; forImage -> CanvasItemKind.IMAGE; forText -> CanvasItemKind.TEXT; else -> null }
         val idx = canvas.items.indexOfFirst { (forButton && it.kind == CanvasItemKind.BUTTON) || (forImage && it.kind == CanvasItemKind.IMAGE) || (forText && it.kind != CanvasItemKind.IMAGE) }
         if (idx >= 0) canvas.selectedIndex = idx
         host.onLaunchCustomFontImported = { path ->
@@ -317,10 +319,19 @@ internal class LaunchCanvasInspector(private val host: MainActivity, private val
             section("Shadow settings") { panel -> shadowControls(panel, item) }
             if (item.kind == CanvasItemKind.BUTTON) section("Button fill animation") { panel -> fillControls(panel, item) }
         } else addText(body, "Add a text, button or image layer to reveal its editing controls.")
+        if (requestedKind == CanvasItemKind.BUTTON && item?.kind != CanvasItemKind.BUTTON) section("Button fill animation") { panel ->
+            addText(panel, "Select an existing button or add a button from Layers.")
+        }
+        if (requestedKind == CanvasItemKind.IMAGE && item?.kind != CanvasItemKind.IMAGE) section("Image") { panel ->
+            addText(panel, "Select an existing image or add one from Layers.")
+        }
+        if (requestedKind == CanvasItemKind.TEXT && (item == null || item.kind == CanvasItemKind.IMAGE)) section("Text") { panel ->
+            addText(panel, "Select a text or button layer, or add one from Layers.")
+        }
         section("Launch animation") { panel ->
             addText(panel, "Entrance animation controls text only; separate from button fill.")
             options(panel, "Anim", listOf("Fade", "Pulse", "Slide up", "Slide down", "None"), listOf("fade", "pulse", "slide_up", "slide_down", "none").indexOf(canvas.entranceAnimation)) {
-                canvas.entranceAnimation = listOf("fade", "pulse", "slide_up", "slide_down", "none")[it]
+                canvas.changeEntranceAnimation(listOf("fade", "pulse", "slide_up", "slide_down", "none")[it])
             }
         }
         sectionHeaders.forEach { (title, view) ->

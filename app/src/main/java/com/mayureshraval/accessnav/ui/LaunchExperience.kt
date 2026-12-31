@@ -152,9 +152,9 @@ internal class LaunchLayout(
         val texture = item.surfaceTextureUri?.let { layerDrawable(it) } as? android.graphics.drawable.BitmapDrawable
         val bitmap = texture?.bitmap ?: return face
         val textureFace = object : android.graphics.drawable.Drawable() {
-            private val shader = android.graphics.BitmapShader(bitmap, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP)
+            private val bitmapShader = android.graphics.BitmapShader(bitmap, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP)
             private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG).apply {
-                this.shader = shader
+                this.shader = bitmapShader
                 alpha = if (item.surfaceOpacity < 0f) 255 else (item.surfaceOpacity * 255f).toInt().coerceIn(0, 255)
             }
             override fun draw(canvas: android.graphics.Canvas) {
@@ -166,7 +166,7 @@ internal class LaunchLayout(
                     postTranslate(rect.left + (rect.width() - bitmap.width * scale) / 2f,
                         rect.top + (rect.height() - bitmap.height * scale) / 2f)
                 }
-                shader.setLocalMatrix(matrix)
+                bitmapShader.setLocalMatrix(matrix)
                 canvas.drawRoundRect(rect, radius, radius, paint)
             }
             override fun setAlpha(alpha: Int) { paint.alpha = alpha; invalidateSelf() }

@@ -77,6 +77,7 @@ class LaunchCanvasEditor(
         override fun onScale(detector: ScaleGestureDetector): Boolean {
             val cur = selectedItem()?.takeUnless { it.locked || !draggingItem } ?: return false
             val ratio = detector.scaleFactor
+            redo.clear()
             items[selectedIndex] = cur.copy(
                 scale = (cur.scale * ratio).coerceIn(0.3f, 3.5f),
                 widthDp = if (cur.widthDp > 0) (cur.widthDp * ratio).coerceIn(1f, 600f) else 0f,
@@ -171,6 +172,10 @@ class LaunchCanvasEditor(
         prefs.launchAnimation = entranceAnimation
     }
 
+    fun changeEntranceAnimation(value: String) {
+        if (entranceAnimation != value) { redo.clear(); entranceAnimation = value }
+    }
+
     fun playSelectedFill() { if (refreshQueued) persistAndRefresh(); preview.playButtonFills(selectedIndex) }
 
     fun moveLayer(delta: Int, notify: Boolean = true) {
@@ -178,6 +183,7 @@ class LaunchCanvasEditor(
         if (from !in items.indices) return
         val to = (from + delta).coerceIn(0, items.lastIndex)
         if (to == from) return
+        redo.clear()
         items.add(to, items.removeAt(from))
         _selectedIndex = to
         if (notify) { persistAndRefresh(); onSelectionChanged?.invoke(to) } else schedulePreview()
@@ -185,6 +191,7 @@ class LaunchCanvasEditor(
 
     fun addItem(item: CanvasItem) {
         applySelection()
+        redo.clear()
         items.add(item)
         _selectedIndex = items.lastIndex
         persistAndRefresh()
@@ -193,7 +200,10 @@ class LaunchCanvasEditor(
 
     fun updateSelected(live: Boolean = false, transform: (CanvasItem) -> CanvasItem) {
         val cur = selectedItem() ?: return
-        items[selectedIndex] = transform(cur)
+        val next = transform(cur)
+        if (next == cur) return
+        redo.clear()
+        items[selectedIndex] = next
         if (live) schedulePreview() else persistAndRefresh()
     }
 
@@ -217,12 +227,15 @@ class LaunchCanvasEditor(
         }
         val dx = ((x ?: cur.x) - cur.x).coerceIn(-peers.minOf { items[it].x }, 1f - peers.maxOf { items[it].x })
         val dy = ((y ?: cur.y) - cur.y).coerceIn(-peers.minOf { items[it].y }, 1f - peers.maxOf { items[it].y })
+        if (dx == 0f && dy == 0f) return
+        redo.clear()
         peers.forEach { i -> items[i] = items[i].copy(x = (items[i].x + dx).coerceIn(0f, 1f), y = (items[i].y + dy).coerceIn(0f, 1f)) }
         if (live) schedulePreview() else persistAndRefresh()
     }
 
     fun removeSelected(): Boolean {
         if (selectedIndex !in items.indices) return false
+        redo.clear()
         items.removeAt(selectedIndex)
         _selectedIndex = if (items.isEmpty()) -1 else selectedIndex.coerceAtMost(items.lastIndex)
         persistAndRefresh()
