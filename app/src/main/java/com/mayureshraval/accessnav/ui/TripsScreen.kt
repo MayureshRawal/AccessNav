@@ -79,6 +79,8 @@ class TripsScreen(host: MainActivity) : Screen(host) {
     private val loadHistoryJob = Runnable { loadHistory() }
     private val changed: () -> Unit = { render() }
     private var historyView: ListView? = null
+    private var footerView: View? = null
+    private var pendingSetting: Pair<String, (View, String) -> Unit>? = null
     private val historyAdapter = HistoryAdapter()
     private var currentRows: List<TripHistoryRow> = emptyList()
     private var currentKmpl = 50.0
@@ -177,7 +179,9 @@ class TripsScreen(host: MainActivity) : Screen(host) {
                 dividerHeight = ui.dp(10)
                 selector = ColorDrawable(Color.TRANSPARENT)
                 addHeaderView(ui.vstack(gap, *top), null, false)
-                addFooterView(ui.vstack(gap, *bottom), null, false)
+                val footer = ui.vstack(gap, *bottom)
+                footerView = footer
+                addFooterView(footer, null, false)
                 adapter = historyAdapter
                 setOnItemClickListener { _, _, position, _ ->
                     (currentRows.getOrNull(position - headerViewsCount) as? TripHistoryRow.Ride)?.let {
@@ -284,6 +288,7 @@ class TripsScreen(host: MainActivity) : Screen(host) {
         visible = false
         scrollingHistory = false
         deferredHistory = null
+        pendingSetting = null
         requested = false
         main.removeCallbacks(loadHistoryJob)
         TripStore.removeListener(changed)
@@ -404,6 +409,32 @@ class TripsScreen(host: MainActivity) : Screen(host) {
             }
             // The editor's real (non-recycled) views are now present.
             DesignStudio.attachElementInspector(host, view, "TRIPS", "trips")
+        }
+        revealPendingSetting()
+    }
+
+    /** Settings search may arrive before the asynchronous history has finished loading. */
+    internal fun revealSetting(anchor: String, focus: (View, String) -> Unit) {
+        pendingSetting = anchor to focus
+        if (hasRendered) revealPendingSetting()
+    }
+
+    private fun revealPendingSetting() {
+        val (anchor, focus) = pendingSetting ?: return
+        pendingSetting = null
+        val history = historyView
+        val footer = footerView
+        if (history == null || footer == null) {
+            view.post { if (visible && view.isAttachedToWindow) focus(view, anchor) }
+        } else {
+            // Settings live in the one native ListView footer; the search target is a child of it.
+            history.setSelection(history.headerViewsCount + currentRows.size)
+            fun waitForFooter(attempt: Int) {
+                if (!visible) return
+                if (footer.isAttachedToWindow) focus(footer, anchor)
+                else if (attempt < 5) history.postDelayed({ waitForFooter(attempt + 1) }, 50L)
+            }
+            history.post { waitForFooter(0) }
         }
     }
 
