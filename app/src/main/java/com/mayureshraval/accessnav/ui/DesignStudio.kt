@@ -2164,7 +2164,9 @@ object DesignStudio {
     }
 
     /** Per-activity customizer sheet opened by the non-overlapping top Studio Bar `⋮`. */
-    fun showScreenSheet(host: MainActivity, tab: MainActivity.Tab) {
+    fun showScreenSheet(host: MainActivity, tab: MainActivity.Tab) = showScreenSheet(host, tab, null)
+
+    fun showScreenSheet(host: MainActivity, tab: MainActivity.Tab, searchAnchor: String?) {
         if (!canEditNow()) { host.toast("Park before editing the design"); return }
         val ui = host.ui
         val s = screenStyle(host, tab.name)
@@ -2234,9 +2236,12 @@ object DesignStudio {
             },
         )
         dialog = ui.sheet(content)
+        SettingsSearchFocus.reveal(dialog?.window?.decorView, searchAnchor)
     }
 
-    fun showGlobalTokensSheet(host: MainActivity) {
+    fun showGlobalTokensSheet(host: MainActivity) = showGlobalTokensSheet(host, null)
+
+    fun showGlobalTokensSheet(host: MainActivity, searchAnchor: String?) {
         val ui = host.ui
         val t = tokens(host).copy()
         var dialog: android.app.Dialog? = null
@@ -2291,9 +2296,12 @@ object DesignStudio {
             },
         )
         dialog = ui.sheet(content)
+        SettingsSearchFocus.reveal(dialog?.window?.decorView, searchAnchor)
     }
 
-    fun showHomeReorderSheet(host: MainActivity) {
+    fun showHomeReorderSheet(host: MainActivity) = showHomeReorderSheet(host, null)
+
+    fun showHomeReorderSheet(host: MainActivity, searchAnchor: String?) {
         val ui = host.ui
         val t = tokens(host).copy()
         val order = t.homeOrder.toMutableList()
@@ -2356,9 +2364,12 @@ object DesignStudio {
                 ),
             ),
         )
+        SettingsSearchFocus.reveal(dialog?.window?.decorView, searchAnchor)
     }
 
-    fun showTabBarStudioSheet(host: MainActivity) {
+    fun showTabBarStudioSheet(host: MainActivity) = showTabBarStudioSheet(host, null)
+
+    fun showTabBarStudioSheet(host: MainActivity, searchAnchor: String?) {
         if (!canEditNow()) { host.toast("Park before editing the design"); return }
         val ui = host.ui
         val screenH = host.resources.displayMetrics.heightPixels
@@ -2530,6 +2541,7 @@ object DesignStudio {
         }
 
         host.mountTabBarSheet(sheetRoot, sheetH)
+        SettingsSearchFocus.reveal(sheetRoot, searchAnchor)
     }
 
     /** Re-applies per-element styles on the bottom bar and makes it tappable to inspect when editing. */

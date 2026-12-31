@@ -54,6 +54,9 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         .apply { visibility = View.GONE }
     private val menuParts = ArrayList<View>()
     private lateinit var searchBox: android.widget.EditText
+    private val searchHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var pendingSearch: Runnable? = null
+    private var launchSearchEditor: ((String) -> Unit)? = null
 
     override val view: View
 
@@ -83,7 +86,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         StudioNodes.mark(connect, "auto-connect")
         connect.addView(icon(R.drawable.ic_set_bluetooth), 0, iconParams())
 
-        searchBox = ui.input("", "Search Settings") { search(it) }.apply {
+        searchBox = ui.input("", "Search Settings") { queueSearch(it) }.apply {
             StudioNodes.mark(this, "settings-search")
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             ui.applyTypography(this, 15f)
@@ -143,10 +146,26 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
     }
 
     private var searching = false
+    private var resultLimit = 24
+    private var lastQuery = ""
+
+    private fun queueSearch(query: String) {
+        pendingSearch?.let { searchHandler.removeCallbacks(it) }
+        if (query.isBlank()) { pendingSearch = null; search(query); return }
+        // Coalesce keyboard bursts and do not allow a result from an earlier query to be tapped.
+        results.removeAllViews()
+        noResults.visibility = View.GONE
+        val task = Runnable { pendingSearch = null; search(query) }
+        pendingSearch = task
+        searchHandler.postDelayed(task, 100L)
+    }
 
     /** Shows the settings matching [query] in place of the menu. */
     private fun search(query: String) {
-        val found = SettingsIndex.search(query)
+        if (query != lastQuery) { resultLimit = 24; lastQuery = query }
+        val found = SettingsIndex.search(query).filter { e ->
+            fakeAlertsPage != null || (e.target as? SettingsIndex.Target.Page)?.key != PAGE_FAKE_ALERTS
+        }
         val active = query.isNotBlank()
         if (active != searching) {
             searching = active
@@ -157,11 +176,12 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         results.removeAllViews()
         results.visibility = if (active && found.isNotEmpty()) View.VISIBLE else View.GONE
         noResults.visibility = if (active && found.isEmpty()) View.VISIBLE else View.GONE
-        for (e in found.take(12)) {
+        if (active && found.isNotEmpty()) results.addView(ui.text("${found.size} matches", 12f, Palette.MUTED))
+        for (e in found.take(resultLimit)) {
             val texts = ui.vstack(
                 2,
                 ui.text(e.title, 15f, Palette.TEXT, Ui.Weight.MEDIUM),
-                ui.text(e.detail, 12f, Palette.MUTED),
+                ui.text(e.detail, 12f, Palette.MUTED).apply { if (e.detail.isBlank()) visibility = View.GONE },
                 ui.text(e.path, 11f, Palette.ACCENT_SOFT, Ui.Weight.BOLD),
             )
             val row = LinearLayout(ui.ctx).apply {
@@ -175,20 +195,55 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 )
                 addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 addView(ui.text("›", 20f, Palette.MUTED))
-                setOnClickListener { open(e.target) }
+                setOnClickListener { open(e) }
             }
             results.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
+        if (found.size > resultLimit) {
+            results.addView(ui.button("Show more (${found.size - resultLimit} remaining)", Ui.Btn.SECONDARY, 44) {
+                resultLimit += 24
+                search(query)
+            })
+        }
     }
 
-    private fun open(target: SettingsIndex.Target) {
+    private fun open(entry: SettingsIndex.Entry) {
         hideKeyboard()
-        when (target) {
+        val anchor = entry.anchor
+        when (val target = entry.target) {
             is SettingsIndex.Target.Page ->
-                if (target.key == SettingsKeys.MENU) searchBox.setText("") else host.showSettingsPage(target.key)
-            is SettingsIndex.Target.Bike -> host.showBikeSection(target.section)
-            SettingsIndex.Target.Trips -> host.showTab(MainActivity.Tab.TRIPS)
-            SettingsIndex.Target.Checklist -> host.showSettingsPage(PAGE_CHECKLIST)
+                if (target.key == SettingsKeys.MENU) {
+                    searchBox.setText("")
+                    if (entry.title == "Wake On Ignition" && wakeRow == null) host.toast("Wake On Ignition is not available on this device")
+                    else SettingsSearchFocus.reveal(view, anchor)
+                } else host.showSettingsPage(target.key, anchor)
+            is SettingsIndex.Target.Bike -> {
+                host.showBikeSection(target.section)
+                host.revealCurrentSetting(anchor)
+            }
+            SettingsIndex.Target.Trips -> {
+                host.showTab(MainActivity.Tab.TRIPS)
+                host.revealCurrentSetting(anchor)
+            }
+            SettingsIndex.Target.Checklist -> host.showSettingsPage(PAGE_CHECKLIST, anchor)
+            SettingsIndex.Target.About -> { host.showAbout(); host.revealCurrentSetting(anchor) }
+            SettingsIndex.Target.LaunchCanvas -> {
+                host.showSettingsPage(PAGE_LAUNCH)
+                launchSearchEditor?.invoke(anchor)
+            }
+            SettingsIndex.Target.Offline -> host.startActivity(android.content.Intent(host, OfflineMapsActivity::class.java)
+                .putExtra(OfflineMapsActivity.EXTRA_SEARCH_ANCHOR, anchor))
+            is SettingsIndex.Target.Studio -> {
+                host.showSettingsPage(PAGE_APPEARANCE)
+                when (target.section) {
+                    "tokens" -> DesignStudio.showGlobalTokensSheet(host, anchor)
+                    "bar" -> DesignStudio.showTabBarStudioSheet(host, anchor)
+                    "screen" -> DesignStudio.showScreenSheet(host, MainActivity.Tab.SETTINGS, anchor)
+                    "home" -> DesignStudio.showHomeReorderSheet(host, anchor)
+                    "profiles" -> ThemeProfiles.show(host)
+                    else -> Unit
+                }
+            }
         }
     }
 
@@ -431,6 +486,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
 
     private fun dashPage(): SettingsPage {
         val greetingTime = ui.durationRow(prefs.greetingSeconds) { prefs.greetingSeconds = it }.apply {
+            contentDescription = "Greeting Duration"
             visibility = if (prefs.startupGreeting.isNotBlank()) View.VISIBLE else View.GONE
         }
         val keyStatus = ui.text("", 13f, Palette.MUTED)
@@ -827,7 +883,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 .setPositiveButton("Apply") { _, _ -> save(field.text.toString()); host.showSettingsPage(PAGE_LAUNCH) }
                 .setNegativeButton("Cancel", null).show()
         }
-        fun editorDialog() {
+        fun editorDialog(searchAnchor: String? = null) {
             var nudgeStepPx = 20
             var toolsExpanded = true
             var refreshChips: (() -> Unit)? = null
@@ -863,9 +919,9 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 syncStyleButtons?.invoke()
             }
 
-            val boldBtn = android.widget.Button(host).apply { text = "B"; isAllCaps = false; textSize = 13f }
-            val italicBtn = android.widget.Button(host).apply { text = "I"; isAllCaps = false; textSize = 13f }
-            val shadowBtn = android.widget.Button(host).apply { text = "S"; isAllCaps = false; textSize = 13f }
+            val boldBtn = android.widget.Button(host).apply { text = "B"; contentDescription = "Bold"; isAllCaps = false; textSize = 13f }
+            val italicBtn = android.widget.Button(host).apply { text = "I"; contentDescription = "Italic"; isAllCaps = false; textSize = 13f }
+            val shadowBtn = android.widget.Button(host).apply { text = "S"; contentDescription = "Shadow"; isAllCaps = false; textSize = 13f }
             val stepLabel = ui.text("Move step: $nudgeStepPx px", 11.5f, Palette.MUTED)
 
             refreshChips = {
@@ -892,6 +948,14 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
 
             fun miniBtn(label: String, click: () -> Unit) = android.widget.Button(host).apply {
                 text = label
+                contentDescription = when (label) {
+                    "+ Text" -> "Add Text"
+                    "+ Button" -> "Add Button"
+                    "+ Image" -> "Add Image"
+                    "Delete" -> "Delete Element"
+                    "Text" -> "Edit Element Text"
+                    else -> null
+                }
                 isAllCaps = false
                 textSize = 11f
                 setPadding(ui.dp(4), 0, ui.dp(4), 0)
@@ -1138,7 +1202,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             relPosPanel.addView(relRow2, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(4) })
             relPosPanel.addView(relDone, LinearLayout.LayoutParams(-1, ui.dp(36)).apply { topMargin = ui.dp(4) })
 
-            val nudgeRow = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            val nudgeRow = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; contentDescription = "Nudge Element" }
             nudgeRow.addView(miniBtn("←") { canvas.nudgeSelected(-nudgeStepPx.toFloat(), 0f) }, LinearLayout.LayoutParams(0, ui.dp(40), 1f).apply { marginEnd = ui.dp(3) })
             nudgeRow.addView(miniBtn("↑") { canvas.nudgeSelected(0f, -nudgeStepPx.toFloat()) }, LinearLayout.LayoutParams(0, ui.dp(40), 1f).apply { marginEnd = ui.dp(3) })
             nudgeRow.addView(miniBtn("↓") { canvas.nudgeSelected(0f, nudgeStepPx.toFloat()) }, LinearLayout.LayoutParams(0, ui.dp(40), 1f).apply { marginEnd = ui.dp(3) })
@@ -1199,7 +1263,9 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 setOnDismissListener { host.onLaunchCustomFontImported = null }
             }
             dialog.show()
+            SettingsSearchFocus.reveal(root, searchAnchor)
         }
+        launchSearchEditor = { anchor -> editorDialog(anchor) }
         return SettingsPage(host, "Launch Screen Studio", listOf(
             ui.card(
                 ui.text("Design your launch screen visually", 17f, Palette.TEXT, Ui.Weight.BOLD),
@@ -1796,11 +1862,11 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         const val PAGE_CALLS = SettingsKeys.CALLS
         const val PAGE_MESSAGES = SettingsKeys.MESSAGES
         const val PAGE_APPEARANCE = SettingsKeys.APPEARANCE
-        const val PAGE_LAUNCH = "launch_screen"
+        const val PAGE_LAUNCH = SettingsKeys.LAUNCH
         const val PAGE_UPDATES = SettingsKeys.UPDATES
         const val PAGE_BACKUP = SettingsKeys.BACKUP
         const val PAGE_TROUBLESHOOTING = SettingsKeys.TROUBLESHOOTING
-        const val PAGE_CHECKLIST = "checklist"
+        const val PAGE_CHECKLIST = SettingsKeys.CHECKLIST
         const val PAGE_FAKE_ALERTS = "fake_alerts"
 
         /** Mayuresh Sim's Fake Alerts page; null in the real app. */

@@ -21,6 +21,7 @@ class OfflineMapsActivity : Activity() {
         const val EXTRA_LABEL = "label"
         const val EXTRA_OPEN_MAP = "show_downloaded_map"
         const val EXTRA_ROUTE = "route_mode"
+        const val EXTRA_SEARCH_ANCHOR = "settings_search_anchor"
     }
 
     private val ui by lazy { Ui(this) }
@@ -197,13 +198,15 @@ class OfflineMapsActivity : Activity() {
                         }
                     }.show()
             }).apply { setPadding(ui.dp(14),ui.dp(6),ui.dp(14),ui.dp(32)) }
-        setContentView(LinearLayout(this).apply {
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             fitsSystemWindows = true
             background = ui.screenBackground()
             addView(row(back,gear).apply { setPadding(ui.dp(16),ui.dp(8),ui.dp(12),ui.dp(8)) })
             addView(ScrollView(this@OfflineMapsActivity).apply { addView(content) },LinearLayout.LayoutParams(-1,0,1f))
-        })
+        }
+        setContentView(root)
+        SettingsSearchFocus.reveal(root, intent.getStringExtra(EXTRA_SEARCH_ANCHOR))
         preview.onPosition = { mode, y,x,s,w,n,e ->
             if (!downloading && mode == selection.mode.name && y in -84.0..84.0 && x in -179.0..179.0) {
                 anchor = y to x

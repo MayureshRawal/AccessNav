@@ -1178,9 +1178,19 @@ class MainActivity : Activity() {
     }
 
     /** Opens one page of Settings (Dash, Calls, Messages...), with the Settings tab still selected. */
-    fun showSettingsPage(key: String) {
+    fun showSettingsPage(key: String) = showSettingsPage(key, null)
+
+    fun showSettingsPage(key: String, searchAnchor: String?) {
         val settings = screen("settings") { SettingsScreen(this) } as SettingsScreen
-        swapTo(screen("settings:$key") { settings.makePage(key) })
+        val page = screen("settings:$key") { settings.makePage(key) }
+        swapTo(page)
+        SettingsSearchFocus.reveal(page.view, searchAnchor)
+    }
+
+    internal fun revealCurrentSetting(anchor: String) {
+        val active = current
+        if (active is TripsScreen) active.revealSetting(anchor) { root, label -> SettingsSearchFocus.reveal(root, label) }
+        else SettingsSearchFocus.reveal(active?.view, anchor)
     }
 
     /** Opens the Maps tab and plays a recorded ride or full-day timeline turn-by-turn on Google Maps. */
