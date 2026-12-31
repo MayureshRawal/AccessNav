@@ -1187,7 +1187,11 @@ class MainActivity : Activity() {
         SettingsSearchFocus.reveal(page.view, searchAnchor)
     }
 
-    internal fun revealCurrentSetting(anchor: String) = SettingsSearchFocus.reveal(current?.view, anchor)
+    internal fun revealCurrentSetting(anchor: String) {
+        val active = current
+        if (active is TripsScreen) active.revealSetting(anchor) { root, label -> SettingsSearchFocus.reveal(root, label) }
+        else SettingsSearchFocus.reveal(active?.view, anchor)
+    }
 
     /** Opens the Maps tab and plays a recorded ride or full-day timeline turn-by-turn on Google Maps. */
     fun playTimelineOnMap(

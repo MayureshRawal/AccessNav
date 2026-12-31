@@ -1,4 +1,4 @@
-package com.mayureshrawal.accessnav.ui
+package com.mayureshraval.accessnav.ui
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -40,6 +40,7 @@ class SettingsIndexTest {
         assertEquals(setOf("tokens", "screen", "home", "bar", "profiles"), studios)
         assertTrue(entries.any { it.target == SettingsIndex.Target.Offline })
         assertTrue(entries.any { it.target == SettingsIndex.Target.About })
+        assertTrue(entries.any { it.target == SettingsIndex.Target.LaunchCanvas })
         assertTrue(entries.any { it.target == SettingsIndex.Target.Trips })
     }
 

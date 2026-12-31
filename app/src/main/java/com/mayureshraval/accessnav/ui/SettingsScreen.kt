@@ -56,6 +56,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
     private lateinit var searchBox: android.widget.EditText
     private val searchHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var pendingSearch: Runnable? = null
+    private var launchSearchEditor: ((String) -> Unit)? = null
 
     override val view: View
 
@@ -213,7 +214,8 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             is SettingsIndex.Target.Page ->
                 if (target.key == SettingsKeys.MENU) {
                     searchBox.setText("")
-                    SettingsSearchFocus.reveal(view, anchor)
+                    if (entry.title == "Wake On Ignition" && wakeRow == null) host.toast("Wake On Ignition is not available on this device")
+                    else SettingsSearchFocus.reveal(view, anchor)
                 } else host.showSettingsPage(target.key, anchor)
             is SettingsIndex.Target.Bike -> {
                 host.showBikeSection(target.section)
@@ -225,6 +227,10 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             }
             SettingsIndex.Target.Checklist -> host.showSettingsPage(PAGE_CHECKLIST, anchor)
             SettingsIndex.Target.About -> { host.showAbout(); host.revealCurrentSetting(anchor) }
+            SettingsIndex.Target.LaunchCanvas -> {
+                host.showSettingsPage(PAGE_LAUNCH)
+                launchSearchEditor?.invoke(anchor)
+            }
             SettingsIndex.Target.Offline -> host.startActivity(android.content.Intent(host, OfflineMapsActivity::class.java)
                 .putExtra(OfflineMapsActivity.EXTRA_SEARCH_ANCHOR, anchor))
             is SettingsIndex.Target.Studio -> {
@@ -235,6 +241,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                     "screen" -> DesignStudio.showScreenSheet(host, MainActivity.Tab.SETTINGS, anchor)
                     "home" -> DesignStudio.showHomeReorderSheet(host, anchor)
                     "profiles" -> ThemeProfiles.show(host)
+                    else -> Unit
                 }
             }
         }
@@ -876,7 +883,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 .setPositiveButton("Apply") { _, _ -> save(field.text.toString()); host.showSettingsPage(PAGE_LAUNCH) }
                 .setNegativeButton("Cancel", null).show()
         }
-        fun editorDialog() {
+        fun editorDialog(searchAnchor: String? = null) {
             var nudgeStepPx = 20
             var toolsExpanded = true
             var refreshChips: (() -> Unit)? = null
@@ -912,9 +919,9 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 syncStyleButtons?.invoke()
             }
 
-            val boldBtn = android.widget.Button(host).apply { text = "B"; isAllCaps = false; textSize = 13f }
-            val italicBtn = android.widget.Button(host).apply { text = "I"; isAllCaps = false; textSize = 13f }
-            val shadowBtn = android.widget.Button(host).apply { text = "S"; isAllCaps = false; textSize = 13f }
+            val boldBtn = android.widget.Button(host).apply { text = "B"; contentDescription = "Bold"; isAllCaps = false; textSize = 13f }
+            val italicBtn = android.widget.Button(host).apply { text = "I"; contentDescription = "Italic"; isAllCaps = false; textSize = 13f }
+            val shadowBtn = android.widget.Button(host).apply { text = "S"; contentDescription = "Shadow"; isAllCaps = false; textSize = 13f }
             val stepLabel = ui.text("Move step: $nudgeStepPx px", 11.5f, Palette.MUTED)
 
             refreshChips = {
@@ -941,6 +948,14 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
 
             fun miniBtn(label: String, click: () -> Unit) = android.widget.Button(host).apply {
                 text = label
+                contentDescription = when (label) {
+                    "+ Text" -> "Add Text"
+                    "+ Button" -> "Add Button"
+                    "+ Image" -> "Add Image"
+                    "Delete" -> "Delete Element"
+                    "Text" -> "Edit Element Text"
+                    else -> null
+                }
                 isAllCaps = false
                 textSize = 11f
                 setPadding(ui.dp(4), 0, ui.dp(4), 0)
@@ -1187,7 +1202,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             relPosPanel.addView(relRow2, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(4) })
             relPosPanel.addView(relDone, LinearLayout.LayoutParams(-1, ui.dp(36)).apply { topMargin = ui.dp(4) })
 
-            val nudgeRow = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+            val nudgeRow = LinearLayout(host).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; contentDescription = "Nudge Element" }
             nudgeRow.addView(miniBtn("←") { canvas.nudgeSelected(-nudgeStepPx.toFloat(), 0f) }, LinearLayout.LayoutParams(0, ui.dp(40), 1f).apply { marginEnd = ui.dp(3) })
             nudgeRow.addView(miniBtn("↑") { canvas.nudgeSelected(0f, -nudgeStepPx.toFloat()) }, LinearLayout.LayoutParams(0, ui.dp(40), 1f).apply { marginEnd = ui.dp(3) })
             nudgeRow.addView(miniBtn("↓") { canvas.nudgeSelected(0f, nudgeStepPx.toFloat()) }, LinearLayout.LayoutParams(0, ui.dp(40), 1f).apply { marginEnd = ui.dp(3) })
@@ -1248,7 +1263,9 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 setOnDismissListener { host.onLaunchCustomFontImported = null }
             }
             dialog.show()
+            SettingsSearchFocus.reveal(root, searchAnchor)
         }
+        launchSearchEditor = { anchor -> editorDialog(anchor) }
         return SettingsPage(host, "Launch Screen Studio", listOf(
             ui.card(
                 ui.text("Design your launch screen visually", 17f, Palette.TEXT, Ui.Weight.BOLD),

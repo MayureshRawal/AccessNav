@@ -16,6 +16,7 @@ object SettingsIndex {
         data class Studio(val section: String) : Target
         data object Offline : Target
         data object About : Target
+        data object LaunchCanvas : Target
     }
 
     data class Entry(
@@ -135,7 +136,10 @@ object SettingsIndex {
         "Reply Again After" to "Reply Again After|Auto-Reply While Riding",
         "Back Up Now" to "Back Up To Folder Now",
         "Back Up After Every Trip" to "Auto-Backup Rides & Engine Off",
-        "Log" to "View Log"
+        "Log" to "View Log",
+        "Trip Places" to "Start And End Places",
+        "Mileage" to "km/l Per Tank|km Per Bar",
+        "Service Reminders" to "Maintenance Settings|Add Reminder"
     )
 
     // Static, audited labels only. Never index live view trees, user values, names,
@@ -275,7 +279,7 @@ object SettingsIndex {
         Entry("Elevation (Z)", "", "Settings › Appearance › Bottom Bar Studio", Target.Studio("bar"), "", "Elevation (Z)"),
         Entry("Bar Background", "", "Settings › Appearance › Bottom Bar Studio", Target.Studio("bar"), "", "Bar Background"),
         Entry("Active Pill Bg", "", "Settings › Appearance › Bottom Bar Studio", Target.Studio("bar"), "", "Active Pill Bg"),
-        Entry("Active Icon/Text", "", "Settings › Appearance › Bottom Bar Studio", Target.Studio("bar"), "active selected highlighted cyan tint icon text color", "Active Icon/Text"),
+        Entry("Active Icon/Text", "", "Settings › Appearance › Bottom Bar Studio", Target.Studio("bar"), "active selected highlighted cyan tint tab navigation icon text color", "Active Icon/Text"),
         Entry("Inactive Icon/Text", "", "Settings › Appearance › Bottom Bar Studio", Target.Studio("bar"), "inactive icon label tint", "Inactive Icon/Text"),
         Entry("Reorder Tabs", "", "Settings › Appearance › Bottom Bar Studio", Target.Studio("bar"), "", "Reorder Tabs"),
         Entry("Icon Layers / Archived Styles", "", "Settings › Appearance › Bottom Bar Studio", Target.Studio("bar"), "", "Icon Layers / Archived Styles"),
@@ -340,22 +344,22 @@ object SettingsIndex {
         Entry("Clay 3D Theme", "", "Settings › Appearance › Theme Style", page(SettingsKeys.APPEARANCE), "theme graphic visual artwork", "Clay 3D"),
         Entry("Neubrutalism Theme", "", "Settings › Appearance › Theme Style", page(SettingsKeys.APPEARANCE), "theme graphic visual artwork", "Neubrutalism"),
         Entry("Make It Move Theme", "", "Settings › Appearance › Theme Style", page(SettingsKeys.APPEARANCE), "theme graphic visual artwork", "Make It Move"),
-        Entry("Launch Canvas: Add Text", "Open the canvas and select an element to edit.", "Settings › Launch Screen Studio › Visual Canvas", page(SettingsKeys.LAUNCH), "launch visual canvas editor Add Text", "Open visual canvas editor"),
-        Entry("Launch Canvas: Add Button", "Open the canvas and select an element to edit.", "Settings › Launch Screen Studio › Visual Canvas", page(SettingsKeys.LAUNCH), "launch visual canvas editor Add Button", "Open visual canvas editor"),
-        Entry("Launch Canvas: Add Image", "Open the canvas and select an element to edit.", "Settings › Launch Screen Studio › Visual Canvas", page(SettingsKeys.LAUNCH), "launch visual canvas editor Add Image", "Open visual canvas editor"),
-        Entry("Launch Canvas: Delete Element", "Open the canvas and select an element to edit.", "Settings › Launch Screen Studio › Visual Canvas", page(SettingsKeys.LAUNCH), "launch visual canvas editor Delete Element", "Open visual canvas editor"),
-        Entry("Launch Canvas: Edit Element Text", "Open the canvas and select an element to edit.", "Settings › Launch Screen Studio › Visual Canvas", page(SettingsKeys.LAUNCH), "launch visual canvas editor Edit Element Text", "Open visual canvas editor"),
-        Entry("Launch Canvas: Element Font / Import Font", "Open the canvas and select an element to edit.", "Settings › Launch Screen Studio › Visual Canvas", page(SettingsKeys.LAUNCH), "launch visual canvas editor Element Font / Import Font", "Open visual canvas editor"),
-        Entry("Launch Canvas: Element Color", "Open the canvas and select an element to edit.", "Settings › Launch Screen Studio › Visual Canvas", page(SettingsKeys.LAUNCH), "launch visual canvas editor Element Color", "Open visual canvas editor"),
-        Entry("Launch Canvas: Element Size", "Open the canvas and select an element to edit.", "Settings › Launch Screen Studio › Visual Canvas", page(SettingsKeys.LAUNCH), "launch visual canvas editor Element Size", "Open visual canvas editor"),
-        Entry("Launch Canvas: Bold", "Open the canvas and select an element to edit.", "Settings › Launch Screen Studio › Visual Canvas", page(SettingsKeys.LAUNCH), "launch visual canvas editor Bold", "Open visual canvas editor"),
-        Entry("Launch Canvas: Italic", "Open the canvas and select an element to edit.", "Settings › Launch Screen Studio › Visual Canvas", page(SettingsKeys.LAUNCH), "launch visual canvas editor Italic", "Open visual canvas editor"),
-        Entry("Launch Canvas: Shadow", "Open the canvas and select an element to edit.", "Settings › Launch Screen Studio › Visual Canvas", page(SettingsKeys.LAUNCH), "launch visual canvas editor Shadow", "Open visual canvas editor"),
-        Entry("Launch Canvas: Button Background", "Open the canvas and select an element to edit.", "Settings › Launch Screen Studio › Visual Canvas", page(SettingsKeys.LAUNCH), "launch visual canvas editor Button Background", "Open visual canvas editor"),
-        Entry("Launch Canvas: Element Animation", "Open the canvas and select an element to edit.", "Settings › Launch Screen Studio › Visual Canvas", page(SettingsKeys.LAUNCH), "launch visual canvas editor Element Animation", "Open visual canvas editor"),
-        Entry("Launch Canvas: Move Step", "Open the canvas and select an element to edit.", "Settings › Launch Screen Studio › Visual Canvas", page(SettingsKeys.LAUNCH), "launch visual canvas editor Move Step", "Open visual canvas editor"),
-        Entry("Launch Canvas: Relative Position / Align", "Open the canvas and select an element to edit.", "Settings › Launch Screen Studio › Visual Canvas", page(SettingsKeys.LAUNCH), "launch visual canvas editor Relative Position / Align", "Open visual canvas editor"),
-        Entry("Launch Canvas: Nudge Element", "Open the canvas and select an element to edit.", "Settings › Launch Screen Studio › Visual Canvas", page(SettingsKeys.LAUNCH), "launch visual canvas editor Nudge Element", "Open visual canvas editor"),
+        Entry("Launch Canvas: Add Text", "Select an eligible canvas element before changing its style.", "Settings › Launch Screen Studio › Visual Canvas", Target.LaunchCanvas, "launch visual canvas editor Add Text", "Add Text"),
+        Entry("Launch Canvas: Add Button", "Select an eligible canvas element before changing its style.", "Settings › Launch Screen Studio › Visual Canvas", Target.LaunchCanvas, "launch visual canvas editor Add Button", "Add Button"),
+        Entry("Launch Canvas: Add Image", "Select an eligible canvas element before changing its style.", "Settings › Launch Screen Studio › Visual Canvas", Target.LaunchCanvas, "launch visual canvas editor Add Image", "Add Image"),
+        Entry("Launch Canvas: Delete Element", "Select an eligible canvas element before changing its style.", "Settings › Launch Screen Studio › Visual Canvas", Target.LaunchCanvas, "launch visual canvas editor Delete Element", "Delete Element"),
+        Entry("Launch Canvas: Edit Element Text", "Select an eligible canvas element before changing its style.", "Settings › Launch Screen Studio › Visual Canvas", Target.LaunchCanvas, "launch visual canvas editor Edit Element Text", "Edit Element Text"),
+        Entry("Launch Canvas: Element Font / Import Font", "Select an eligible canvas element before changing its style.", "Settings › Launch Screen Studio › Visual Canvas", Target.LaunchCanvas, "launch visual canvas editor Element Font / Import Font", "Font"),
+        Entry("Launch Canvas: Element Color", "Select an eligible canvas element before changing its style.", "Settings › Launch Screen Studio › Visual Canvas", Target.LaunchCanvas, "launch visual canvas editor Element Color", "Color"),
+        Entry("Launch Canvas: Element Size", "Select an eligible canvas element before changing its style.", "Settings › Launch Screen Studio › Visual Canvas", Target.LaunchCanvas, "launch visual canvas editor Element Size", "Size"),
+        Entry("Launch Canvas: Bold", "Select an eligible canvas element before changing its style.", "Settings › Launch Screen Studio › Visual Canvas", Target.LaunchCanvas, "launch visual canvas editor Bold", "Bold"),
+        Entry("Launch Canvas: Italic", "Select an eligible canvas element before changing its style.", "Settings › Launch Screen Studio › Visual Canvas", Target.LaunchCanvas, "launch visual canvas editor Italic", "Italic"),
+        Entry("Launch Canvas: Shadow", "Select an eligible canvas element before changing its style.", "Settings › Launch Screen Studio › Visual Canvas", Target.LaunchCanvas, "launch visual canvas editor Shadow", "Shadow"),
+        Entry("Launch Canvas: Button Background", "Select an eligible canvas element before changing its style.", "Settings › Launch Screen Studio › Visual Canvas", Target.LaunchCanvas, "launch visual canvas editor Button Background", "Btn BG"),
+        Entry("Launch Canvas: Element Animation", "Select an eligible canvas element before changing its style.", "Settings › Launch Screen Studio › Visual Canvas", Target.LaunchCanvas, "launch visual canvas editor Element Animation", "Anim"),
+        Entry("Launch Canvas: Move Step", "Select an eligible canvas element before changing its style.", "Settings › Launch Screen Studio › Visual Canvas", Target.LaunchCanvas, "launch visual canvas editor Move Step", "Move step"),
+        Entry("Launch Canvas: Relative Position / Align", "Select an eligible canvas element before changing its style.", "Settings › Launch Screen Studio › Visual Canvas", Target.LaunchCanvas, "launch visual canvas editor Relative Position / Align", "Rel Pos"),
+        Entry("Launch Canvas: Nudge Element", "Select an eligible canvas element before changing its style.", "Settings › Launch Screen Studio › Visual Canvas", Target.LaunchCanvas, "launch visual canvas editor Nudge Element", "Nudge Element"),
         Entry("Element Inspector: Lock Element", "Open Screen Style, enable Edit Mode, then select an eligible element.", "Settings › Appearance › Edit Mode › Element Inspector", Target.Studio("screen"), "studio edit mode element panel Lock Element", "Turn On Edit Mode|Exit Edit Mode"),
         Entry("Element Inspector: Layer Group", "Open Screen Style, enable Edit Mode, then select an eligible element.", "Settings › Appearance › Edit Mode › Element Inspector", Target.Studio("screen"), "studio edit mode element panel Layer Group", "Turn On Edit Mode|Exit Edit Mode"),
         Entry("Element Inspector: Replace Image", "Open Screen Style, enable Edit Mode, then select an eligible element.", "Settings › Appearance › Edit Mode › Element Inspector", Target.Studio("screen"), "studio edit mode element panel Replace Image", "Turn On Edit Mode|Exit Edit Mode"),
@@ -418,6 +422,15 @@ object SettingsIndex {
         Entry("Element Inspector: Border Color", "Open Screen Style, enable Edit Mode, then select an eligible element.", "Settings › Appearance › Edit Mode › Element Inspector", Target.Studio("screen"), "studio edit mode element panel Border Color", "Turn On Edit Mode|Exit Edit Mode"),
         Entry("Element Inspector: Shadow Color", "Open Screen Style, enable Edit Mode, then select an eligible element.", "Settings › Appearance › Edit Mode › Element Inspector", Target.Studio("screen"), "studio edit mode element panel Shadow Color", "Turn On Edit Mode|Exit Edit Mode"),
         Entry("Element Inspector: Text Color", "Open Screen Style, enable Edit Mode, then select an eligible element.", "Settings › Appearance › Edit Mode › Element Inspector", Target.Studio("screen"), "studio edit mode element panel Text Color", "Turn On Edit Mode|Exit Edit Mode"),
+        Entry("Element Inspector: Match Parent", "", "Settings › Appearance › Edit Mode › Element Inspector", Target.Studio("screen"), "match parent div width height", "Turn On Edit Mode|Exit Edit Mode"),
+        Entry("Element Inspector: Ungroup", "", "Settings › Appearance › Edit Mode › Element Inspector", Target.Studio("screen"), "layer group ungroup", "Turn On Edit Mode|Exit Edit Mode"),
+        Entry("Element Inspector: Match Corner", "", "Settings › Appearance › Edit Mode › Element Inspector", Target.Studio("screen"), "border radius match corner", "Turn On Edit Mode|Exit Edit Mode"),
+        Entry("Update: Try Again", "", "Settings › Updates", page(SettingsKeys.UPDATES), "retry failed updates", "Try Again|Check For Updates"),
+        Entry("Update: Cancel / Reset", "", "Settings › Updates", page(SettingsKeys.UPDATES), "cancel reset installing download", "Cancel / Reset|Check For Updates"),
+        Entry("View Release On GitHub", "", "Settings › Updates", page(SettingsKeys.UPDATES), "open release github repository", "View On GitHub|Open On GitHub|Previous Releases"),
+        Entry("Save Layout", "", "Settings › Appearance › Home Order", Target.Studio("home"), "save home layout", "Save Layout"),
+        Entry("Design Tokens: Apply Live", "", "Settings › Appearance › Design Tokens", Target.Studio("tokens"), "apply global design tokens", "Apply Live"),
+        Entry("Export Style Pack From Studio", "", "Settings › Appearance › Design Tokens", Target.Studio("tokens"), "export style pack save Drive", "Export / Save to Drive"),
         Entry("Reset Learned Range", "Reset learned fuel estimates", "Bike › Fuel", Target.Bike(BIKE_FUEL), "fuel reset mileage"),
         Entry("Delete All Fuel Data", "Review deletion control", "Bike › Fuel", Target.Bike(BIKE_FUEL), "fuel clear delete"),
         Entry("Skip Short Rides", "Do not save short rides", "Trips", Target.Trips, "skip short trips"),
