@@ -135,15 +135,75 @@ internal class LaunchLayout(
         "up" -> GradientDrawable.Orientation.BOTTOM_TOP
         else -> GradientDrawable.Orientation.LEFT_RIGHT
     }
-    private fun surface(item: CanvasItem, fallbackRadius: Int): GradientDrawable =
-        GradientDrawable().apply {
+    private fun surfaceColor(color: Int, opacity: Float): Int =
+        if (opacity < 0f) color else (color and 0x00FFFFFF) or ((opacity.coerceIn(0f, 1f) * 255f).toInt() shl 24)
+
+    private fun surface(item: CanvasItem, fallbackRadius: Int): android.graphics.drawable.Drawable {
+        val radius = dp(item.radiusDp.takeIf { it >= 0f }?.toInt() ?: fallbackRadius).toFloat()
+        val face = GradientDrawable().apply {
+            val start = surfaceColor(item.bgColor, item.surfaceOpacity)
+            val end = surfaceColor(item.gradientColor, item.surfaceOpacity)
             if (item.gradient) {
                 orientation = gradientOrientation(item.gradientDirection)
-                colors = intArrayOf(item.bgColor, item.gradientColor)
-            } else setColor(item.bgColor)
-            cornerRadius = dp(item.radiusDp.takeIf { it >= 0f }?.toInt() ?: fallbackRadius).toFloat()
-            if (item.outline && item.borderWidth > 0f) setStroke(dp(item.borderWidth.toInt()).coerceAtLeast(1), item.borderColor)
+                colors = intArrayOf(start, end)
+            } else setColor(start)
+            cornerRadius = radius
         }
+        val texture = item.surfaceTextureUri?.let { layerDrawable(it) } as? android.graphics.drawable.BitmapDrawable
+        val bitmap = texture?.bitmap ?: return face
+        val textureFace = object : android.graphics.drawable.Drawable() {
+            private val shader = android.graphics.BitmapShader(bitmap, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP)
+            private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG).apply {
+                this.shader = shader
+                alpha = if (item.surfaceOpacity < 0f) 255 else (item.surfaceOpacity * 255f).toInt().coerceIn(0, 255)
+            }
+            override fun draw(canvas: android.graphics.Canvas) {
+                val rect = android.graphics.RectF(bounds)
+                if (rect.width() <= 0f || rect.height() <= 0f) return
+                val scale = maxOf(rect.width() / bitmap.width, rect.height() / bitmap.height)
+                val matrix = android.graphics.Matrix().apply {
+                    setScale(scale, scale)
+                    postTranslate(rect.left + (rect.width() - bitmap.width * scale) / 2f,
+                        rect.top + (rect.height() - bitmap.height * scale) / 2f)
+                }
+                shader.setLocalMatrix(matrix)
+                canvas.drawRoundRect(rect, radius, radius, paint)
+            }
+            override fun setAlpha(alpha: Int) { paint.alpha = alpha; invalidateSelf() }
+            override fun setColorFilter(filter: android.graphics.ColorFilter?) { paint.colorFilter = filter; invalidateSelf() }
+            override fun getOutline(outline: android.graphics.Outline) { outline.setRoundRect(bounds, radius) }
+            @Deprecated("Legacy Drawable API") override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
+        }
+        return textureFace
+    }
+
+    private fun hasCustomSurface(item: CanvasItem): Boolean =
+        item.gradient || item.radiusDp >= 0f || item.borderRadiusDp >= 0f ||
+            item.surfaceOpacity >= 0f || item.surfaceTextureUri != null || item.surfaceShadowDepth > 0f
+
+    private fun applySurface(view: View, item: CanvasItem, fallbackRadius: Int) {
+        view.background = surface(item, fallbackRadius)
+        view.clipToOutline = false
+        if (item.outline && item.borderWidth > 0f) {
+            view.foreground = GradientDrawable().apply {
+                setColor(Color.TRANSPARENT)
+                cornerRadius = dp(item.borderRadiusDp.takeIf { it >= 0f }?.toInt()
+                    ?: item.radiusDp.takeIf { it >= 0f }?.toInt() ?: fallbackRadius).toFloat()
+                setStroke(dp(item.borderWidth.toInt()).coerceAtLeast(1), item.borderColor)
+            }
+        }
+        if (item.surfaceShadowDepth > 0f) view.elevation = dp(item.surfaceShadowDepth.toInt()).toFloat()
+    }
+
+    private fun applyTextShadow(view: TextView, item: CanvasItem) {
+        if (item.shadow && item.textEffect != "none" && item.shadowRadius > 0f) {
+            val glow = item.textEffect == "glow"
+            view.setShadowLayer(dp(item.shadowRadius.toInt()).toFloat(),
+                if (glow) 0f else item.shadowX * density,
+                if (glow) 0f else item.shadowY * density,
+                item.shadowColor)
+        } else view.setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
+    }
 
     private fun pad(view: View, item: CanvasItem) {
         val h = dp((item.paddingHorizontalDp.takeIf { it >= 0f } ?: item.paddingDp).toInt())
@@ -170,24 +230,26 @@ internal class LaunchLayout(
     /** Draw a bounded, one-shot progress animation; it never postpones launch dismissal. */
     fun playButtonFills(index: Int? = null) {
         stopFillAnimations()
+        buttonLayers.forEach { it.fill.alpha = 0f; it.fill.clipBounds = null }
         for (layer in buttonLayers) {
             if (index != null && items.getOrNull(index)?.id != layer.item.id) continue
             val item = layer.item
             if (item.fillMode == "none" || !item.visible) continue
             val v = layer.fill
-            v.pivotX = if (item.fillDirection == "left") layer.button.width.toFloat() else 0f
-            v.pivotY = if (item.fillDirection == "up") layer.button.height.toFloat() else 0f
             val animator = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = item.fillDurationMs.toLong()
                 interpolator = android.view.animation.LinearInterpolator()
                 addUpdateListener { a ->
                     val p = a.animatedValue as Float
-                    v.pivotX = if (item.fillDirection == "left") v.width.toFloat() else 0f
-                    v.pivotY = if (item.fillDirection == "up") v.height.toFloat() else 0f
-                    val vertical = item.fillDirection == "up" || item.fillDirection == "down"
+                    val w = v.width
+                    val h = v.height
                     v.alpha = if (item.fillMode == "fade") p else 1f
-                    v.scaleX = if (item.fillMode != "fade" && !vertical) p else 1f
-                    v.scaleY = if (item.fillMode != "fade" && vertical) p else 1f
+                    v.clipBounds = if (item.fillMode == "fade") null else when (item.fillDirection) {
+                        "left" -> android.graphics.Rect(w - (w * p).toInt(), 0, w, h)
+                        "up" -> android.graphics.Rect(0, h - (h * p).toInt(), w, h)
+                        "down" -> android.graphics.Rect(0, 0, w, (h * p).toInt())
+                        else -> android.graphics.Rect(0, 0, (w * p).toInt(), h)
+                    }
                 }
             }
             fillAnimators += animator
@@ -239,39 +301,44 @@ internal class LaunchLayout(
                     gravity = textGravity(item)
                     if (item.underline) paintFlags = paintFlags or android.graphics.Paint.UNDERLINE_TEXT_FLAG
                     typeface = LaunchCanvasModel.resolveTypeface(prefs, item, typography::selectedTypeface)
-                    if (item.shadow && item.shadowRadius > 0f) {
-                        setShadowLayer(dp(item.shadowRadius.toInt()).toFloat(), item.shadowX * density, item.shadowY * density, item.shadowColor)
-                    } else {
-                        setShadowLayer(0f, 0f, 0f, Color.TRANSPARENT)
-                    }
-                    if (item.gradient || item.radiusDp >= 0f) background = surface(item, 0)
+                    applyTextShadow(this, item)
+                    if (hasCustomSurface(item)) applySurface(this, item, 0)
                     textTexture(this, item)
                 }
-                CanvasItemKind.IMAGE -> ImageView(context).apply {
+                CanvasItemKind.IMAGE -> object : ImageView(context) {
+                    override fun onDraw(canvas: android.graphics.Canvas) {
+                        val radius = dp(item.radiusDp.coerceAtLeast(0f).toInt()).toFloat()
+                        if (radius <= 0f) { super.onDraw(canvas); return }
+                        val path = android.graphics.Path().apply {
+                            addRoundRect(0f, 0f, width.toFloat(), height.toFloat(), radius, radius, android.graphics.Path.Direction.CW)
+                        }
+                        val save = canvas.save()
+                        canvas.clipPath(path)
+                        super.onDraw(canvas)
+                        canvas.restoreToCount(save)
+                    }
+                }.apply {
                     scaleType = when (item.imageFit) {
                         "crop" -> ImageView.ScaleType.CENTER_CROP
                         "stretch" -> ImageView.ScaleType.FIT_XY
                         else -> ImageView.ScaleType.FIT_CENTER
                     }
-                    if (item.radiusDp >= 0f || item.gradient) {
-                        background = surface(item, 0)
-                        clipToOutline = true
-                    }
+                    if (hasCustomSurface(item)) applySurface(this, item, 0)
                     item.imageUri?.takeIf { it.isNotBlank() }?.let { uriStr ->
                         layerDrawable(uriStr)?.let { setImageDrawable(it) }
                     }
-                    if (item.shadow && item.shadowRadius > 0f) {
+                    if (item.surfaceShadowDepth <= 0f && item.shadow && item.shadowRadius > 0f) {
                         elevation = dp(item.shadowRadius.toInt().coerceAtMost(12)).toFloat()
                     }
                 }
                 CanvasItemKind.BUTTON -> {
                     val btn = FrameLayout(context).apply {
-                        background = if (!item.gradient && item.radiusDp < 0f && item.borderWidth == 1f &&
+                        if (!hasCustomSurface(item) && item.borderWidth == 1f &&
                             item.borderColor == 0xEFFFFFFF.toInt()) {
-                            typography.themedSurface(item.bgColor, prefs.launchButtonRadius.toInt(),
+                            background = typography.themedSurface(item.bgColor, prefs.launchButtonRadius.toInt(),
                                 PanelRole.BUTTON, if (item.outline) item.borderColor else null)
-                        } else surface(item, prefs.launchButtonRadius.toInt())
-                        clipToOutline = true
+                        } else applySurface(this, item, prefs.launchButtonRadius.toInt())
+                        clipToOutline = !hasCustomSurface(item)
                         contentDescription = item.text.ifBlank { "Button" }
                         isClickable = true
                         isFocusable = true
@@ -279,7 +346,9 @@ internal class LaunchLayout(
                     val fillView = View(context).apply {
                         val c1 = item.fillColor ?: if (theme == null) accent else Accents.blend(accent, Color.BLACK, .53f)
                         val c2 = item.fillColorEnd ?: if (theme == null) secondary else Accents.blend(secondary, Color.BLACK, .53f)
-                        background = GradientDrawable(gradientOrientation(item.fillDirection), intArrayOf(c1, c2, c1))
+                        background = GradientDrawable(gradientOrientation(item.fillDirection), intArrayOf(c1, c2, c1)).apply {
+                            cornerRadius = dp(item.radiusDp.takeIf { it >= 0f }?.toInt() ?: prefs.launchButtonRadius.toInt()).toFloat()
+                        }
                         alpha = 0f
                     }
                     btn.addView(fillView, FrameLayout.LayoutParams(-1, -1))
@@ -291,9 +360,7 @@ internal class LaunchLayout(
                         setTextColor(item.color)
                         textSize = (item.textSp.takeIf { it > 0f } ?: (14f * item.scale)).coerceIn(9f, 100f)
                         typeface = LaunchCanvasModel.resolveTypeface(prefs, item, typography::selectedTypeface)
-                        if (item.shadow && item.shadowRadius > 0f) {
-                            setShadowLayer(dp(item.shadowRadius.toInt()).toFloat(), item.shadowX * density, item.shadowY * density, item.shadowColor)
-                        }
+                        applyTextShadow(this, item)
                     }
                     textTexture(label, item)
                     pad(label, item)

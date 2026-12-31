@@ -40,9 +40,15 @@ data class CanvasItem(
     val widthDp: Float = 0f,
     val heightDp: Float = 0f,
     val radiusDp: Float = -1f,
+    val borderRadiusDp: Float = -1f,
     val borderWidth: Float = 1f,
     val borderColor: Int = 0xEFFFFFFF.toInt(),
     val opacity: Float = 1f,
+    val surfaceOpacity: Float = -1f,
+    val surfaceTextureUri: String? = null,
+    val surfaceShadowDepth: Float = 0f,
+    val groupName: String = "",
+    val textEffect: String = "shadow",
     val paddingDp: Float = 0f,
     val paddingVerticalDp: Float = -1f,
     val paddingHorizontalDp: Float = -1f,
@@ -245,9 +251,15 @@ object LaunchCanvasModel {
                 put("widthDp", it.widthDp.toDouble())
                 put("heightDp", it.heightDp.toDouble())
                 put("radiusDp", it.radiusDp.toDouble())
+                put("borderRadiusDp", it.borderRadiusDp.toDouble())
                 put("borderWidth", it.borderWidth.toDouble())
                 put("borderColor", it.borderColor)
                 put("opacity", it.opacity.toDouble())
+                put("surfaceOpacity", it.surfaceOpacity.toDouble())
+                it.surfaceTextureUri?.let { uri -> put("surfaceTextureUri", uri) }
+                put("surfaceShadowDepth", it.surfaceShadowDepth.toDouble())
+                put("groupName", it.groupName)
+                put("textEffect", it.textEffect)
                 put("paddingDp", it.paddingDp.toDouble())
                 put("paddingVerticalDp", it.paddingVerticalDp.toDouble())
                 put("paddingHorizontalDp", it.paddingHorizontalDp.toDouble())
@@ -302,9 +314,15 @@ object LaunchCanvasModel {
                 widthDp = o.optDouble("widthDp", 0.0).toFloat().coerceIn(0f, 600f),
                 heightDp = o.optDouble("heightDp", 0.0).toFloat().coerceIn(0f, 600f),
                 radiusDp = o.optDouble("radiusDp", -1.0).toFloat().coerceIn(-1f, 150f),
+                borderRadiusDp = o.optDouble("borderRadiusDp", -1.0).toFloat().coerceIn(-1f, 150f),
                 borderWidth = o.optDouble("borderWidth", 1.0).toFloat().coerceIn(0f, 20f),
                 borderColor = o.optInt("borderColor", 0xEFFFFFFF.toInt()),
                 opacity = o.optDouble("opacity", 1.0).toFloat().coerceIn(0.05f, 1f),
+                surfaceOpacity = o.optDouble("surfaceOpacity", -1.0).toFloat().coerceIn(-1f, 1f),
+                surfaceTextureUri = o.optString("surfaceTextureUri").takeIf { it.isNotBlank() },
+                surfaceShadowDepth = o.optDouble("surfaceShadowDepth", 0.0).toFloat().coerceIn(0f, 24f),
+                groupName = o.optString("groupName").takeIf { it in listOf("A", "B", "C") }.orEmpty(),
+                textEffect = o.optString("textEffect", "shadow").takeIf { it in listOf("shadow", "glow", "none") } ?: "shadow",
                 paddingDp = o.optDouble("paddingDp", 0.0).toFloat().coerceIn(0f, 64f),
                 paddingVerticalDp = o.optDouble("paddingVerticalDp", -1.0).toFloat().coerceIn(-1f, 64f),
                 paddingHorizontalDp = o.optDouble("paddingHorizontalDp", -1.0).toFloat().coerceIn(-1f, 64f),
