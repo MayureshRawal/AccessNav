@@ -300,7 +300,7 @@ object DesignStudio {
                     "• Replaced images, textures & Free Icons\n" +
                     "• Locks, Layer Groups & hidden elements\n" +
                     "• Home order & Bottom Bar layout/icons\n\n" +
-                    "Export a portable Style Pack or keep your original artwork before resetting.\n\n" +
+                    "AccessNav will save a private recovery snapshot (including artwork) before resetting. Recover it from Theme Profiles, or export a separate Style Pack for another device.\n\n" +
                     "Your trips, odometer, RoadSense logs, offline maps, and API keys will NOT be touched."
             )
             .setNegativeButton("Cancel", null)
@@ -312,45 +312,60 @@ object DesignStudio {
 
     /** Clears every visual, theme, icon, font, position, lock, group, and layout customization back to factory defaults. */
     fun factoryResetAll(host: MainActivity) {
+        ThemeProfiles.resetWithRecovery(host) { factoryResetNow(host) }
+    }
+
+    private fun factoryResetNow(host: MainActivity) {
         flushActiveInspector()
-        if (host.tabBarEditActive) host.mountTabBarSheet(null, 0)
+        val studio = sp(host)
+        val existingStudio = studio.all
+        val p = host.prefs
+        val existingVisual = p.studioVisualSettings()
+        val resetVisual = existingVisual.copy(
+            theme = Prefs.THEME_SYSTEM, visualTheme = 0, intensity = 1,
+            decorations = true, accent = "aurora", themeImage = null,
+            themeColors = null, lightText = true, background = 0,
+            secondary = 0, highlight = 0, fontStyle = "system", fontPath = null,
+            fontSize = 1f, fontOpacity = 1f, fontSpacing = 1f,
+            fontLetterSpacing = 0f, appIconColor = "auto",
+        )
+        // Both preference stores must be durably saved before deleting any artwork.
+        // SharedPreferences can return false after its in-memory map changed.
+        val committed = runCatching {
+            studio.edit().clear().commit() && p.applyStudioVisualSettings(resetVisual)
+        }.getOrDefault(false)
+        if (!committed) {
+            val rollback = studio.edit().clear()
+            for ((key, value) in existingStudio) when (value) {
+                is String -> rollback.putString(key, value)
+                is Int -> rollback.putInt(key, value)
+                is Long -> rollback.putLong(key, value)
+                is Float -> rollback.putFloat(key, value)
+                is Boolean -> rollback.putBoolean(key, value)
+                is Set<*> -> rollback.putStringSet(key, value.filterIsInstance<String>().toSet())
+                else -> Unit
+            }
+            val studioRestored = runCatching { rollback.commit() }.getOrDefault(false)
+            val visualRestored = runCatching { p.applyStudioVisualSettings(existingVisual) }.getOrDefault(false)
+            cached = null
+            host.toast(if (studioRestored && visualRestored) "Reset cancelled: could not save settings. Artwork kept."
+                else "Reset interrupted: artwork kept. Check Theme Profiles & Recovery.")
+            return
+        }
         editMode = false
         styleClipboard = null
         undoStack.clear()
         redoStack.clear()
         liveViewsByTab.clear()
         cached = Tokens()
+        if (host.tabBarEditActive) host.mountTabBarSheet(null, 0)
 
-        // 1. Wipe all DesignStudio tokens, screen overrides, per-element styles & _TABBAR_
-        sp(host).edit().clear().commit()
-
-        // 2. Delete cached studio icon/texture PNG files
+        // Only the live image cache is removed. Recovery snapshots and named
+        // profiles contain independent copies outside this directory.
         runCatching {
             val dir = java.io.File(host.filesDir, "studio_textures")
             if (dir.exists()) dir.deleteRecursively()
         }
-
-        // 3. Reset theme, graphic style, accent, wallpaper, font, and launcher icon prefs
-        val p = host.prefs
-        p.theme = Prefs.THEME_SYSTEM
-        p.visualTheme = 0
-        p.themeIntensity = 1
-        p.themeDecorations = true
-        p.accent = "aurora"
-        p.customThemeImage = null
-        p.customThemeColors = null
-        p.customThemeLightText = true
-        p.customThemeBackground = 0
-        p.customThemeSecondary = 0
-        p.customThemeHighlight = 0
-        p.fontStyle = "system"
-        p.customFontPath = null
-        p.fontSizeScale = 1f
-        p.fontOpacity = 1f
-        p.fontLineSpacing = 1f
-        p.fontLetterSpacing = 0f
-        p.appIconColor = "auto"
-
         host.toast("Reset all theme & layout changes to factory settings")
         host.recreate()
     }
@@ -2117,6 +2132,7 @@ object DesignStudio {
                 ui.button("Import Pack", Ui.Btn.SECONDARY, 42) { dialog?.dismiss(); host.importStylePack() },
                 weighted = true,
             ),
+            ui.button("Theme Profiles & Recovery", Ui.Btn.SECONDARY, 44) { dialog?.dismiss(); ThemeProfiles.show(host) },
             ui.button("Reset All Theme & Layout to Factory", Ui.Btn.DANGER, 44) {
                 dialog?.dismiss()
                 confirmAndFactoryReset(host)
@@ -2173,6 +2189,7 @@ object DesignStudio {
                 ui.button("Import Pack", Ui.Btn.SECONDARY, 42) { dialog?.dismiss(); host.importStylePack() },
                 weighted = true,
             ),
+            ui.button("Theme Profiles & Recovery", Ui.Btn.SECONDARY, 44) { dialog?.dismiss(); ThemeProfiles.show(host) },
             ui.button("Factory Reset All Theme Changes", Ui.Btn.DANGER, 44) {
                 dialog?.dismiss()
                 confirmAndFactoryReset(host)

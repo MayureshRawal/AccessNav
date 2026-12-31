@@ -1942,14 +1942,16 @@ class MainActivity : Activity() {
                                 pack.discard()
                             } else {
                                 fun importNow() {
-                                    try {
-                                        DesignStudio.applyPreparedStylePack(this, prefs, pack)
-                                        toast(if (pack.missing > 0) "Layout imported; ${pack.missing} artwork references missing"
-                                            else if (pack.root.optInt("version", 1) == 1) "Legacy layout imported (no embedded artwork)"
-                                            else "Style pack imported with artwork")
-                                        recreate()
-                                    } catch (e: Exception) {
-                                        toast("Import failed: " + (e.message ?: "Invalid style pack"))
+                                    ThemeProfiles.importWithRecovery(this, pack::discard) {
+                                        try {
+                                            DesignStudio.applyPreparedStylePack(this, prefs, pack)
+                                            toast(if (pack.missing > 0) "Layout imported; ${pack.missing} artwork references missing"
+                                                else if (pack.root.optInt("version", 1) == 1) "Legacy layout imported (no embedded artwork)"
+                                                else "Style pack imported with artwork")
+                                            recreate()
+                                        } catch (e: Exception) {
+                                            toast("Import failed: " + (e.message ?: "Invalid style pack"))
+                                        }
                                     }
                                 }
                                 if (pack.missing > 0) {
