@@ -696,6 +696,7 @@ class MainActivity : Activity() {
 
     @Deprecated("Back navigates through tab and sub-screen history before exiting")
     override fun onBackPressed() {
+        if (tabBarEditActive) { mountTabBarSheet(null, 0); return }
         if (current is MapsScreen && (current as MapsScreen).clearRouteIfOpen()) return
         if (current is TripDetailScreen) {
             showTab(Tab.TRIPS, recordHistory = false)
@@ -958,6 +959,7 @@ class MainActivity : Activity() {
 
     /** Rebuilds the active Activity UI live after changing DesignStudio tokens/layout/bottom bar. */
     fun reapplyStudioUi() {
+        if (tabBarEditActive) { DesignStudio.cancelBarDraft(); tabBarEditActive = false }
         val activeTab = currentTab ?: Tab.RIDE
         screens.clear()
         tabViews.clear()
@@ -970,6 +972,7 @@ class MainActivity : Activity() {
         if (!::tabBarSheetSlot.isInitialized) return
         tabBarSheetSlot.removeAllViews()
         if (view == null) {
+            DesignStudio.cancelBarDraft()
             tabBarEditActive = false
             tabBarSheetSlot.visibility = View.GONE
             tabBarSheetSlot.layoutParams = (tabBarSheetSlot.layoutParams as LinearLayout.LayoutParams).apply { height = 0 }
