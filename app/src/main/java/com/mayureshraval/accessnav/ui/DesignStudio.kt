@@ -300,7 +300,7 @@ object DesignStudio {
                     "• Replaced images, textures & Free Icons\n" +
                     "• Locks, Layer Groups & hidden elements\n" +
                     "• Home order & Bottom Bar layout/icons\n\n" +
-                    "Export a portable Style Pack or keep your original artwork before resetting.\n\n" +
+                    "AccessNav will save a private recovery snapshot (including artwork) before resetting. Recover it from Theme Profiles, or export a separate Style Pack for another device.\n\n" +
                     "Your trips, odometer, RoadSense logs, offline maps, and API keys will NOT be touched."
             )
             .setNegativeButton("Cancel", null)
@@ -312,6 +312,10 @@ object DesignStudio {
 
     /** Clears every visual, theme, icon, font, position, lock, group, and layout customization back to factory defaults. */
     fun factoryResetAll(host: MainActivity) {
+        ThemeProfiles.resetWithRecovery(host) { factoryResetNow(host) }
+    }
+
+    private fun factoryResetNow(host: MainActivity) {
         flushActiveInspector()
         if (host.tabBarEditActive) host.mountTabBarSheet(null, 0)
         editMode = false
@@ -2117,6 +2121,7 @@ object DesignStudio {
                 ui.button("Import Pack", Ui.Btn.SECONDARY, 42) { dialog?.dismiss(); host.importStylePack() },
                 weighted = true,
             ),
+            ui.button("Theme Profiles & Recovery", Ui.Btn.SECONDARY, 44) { dialog?.dismiss(); ThemeProfiles.show(host) },
             ui.button("Reset All Theme & Layout to Factory", Ui.Btn.DANGER, 44) {
                 dialog?.dismiss()
                 confirmAndFactoryReset(host)
@@ -2173,6 +2178,7 @@ object DesignStudio {
                 ui.button("Import Pack", Ui.Btn.SECONDARY, 42) { dialog?.dismiss(); host.importStylePack() },
                 weighted = true,
             ),
+            ui.button("Theme Profiles & Recovery", Ui.Btn.SECONDARY, 44) { dialog?.dismiss(); ThemeProfiles.show(host) },
             ui.button("Factory Reset All Theme Changes", Ui.Btn.DANGER, 44) {
                 dialog?.dismiss()
                 confirmAndFactoryReset(host)
