@@ -4,6 +4,7 @@ import android.app.Dialog
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
+import android.os.Build
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
@@ -11,6 +12,8 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -27,6 +30,9 @@ internal object LaunchDockSizing {
     const val MIN_FRACTION = .20f
     const val MAX_FRACTION = .68f
     const val DEFAULT_FRACTION = .51f
+    fun availableHeight(windowHeight: Int, topInset: Int, bottomInset: Int, toolbarHeight: Int, gripHeight: Int, footerHeight: Int): Int =
+        (windowHeight - topInset - bottomInset - toolbarHeight - gripHeight - footerHeight).coerceAtLeast(0)
+
     fun bodyHeight(available: Int, fraction: Float, minPreview: Int): Int {
         val space = available.coerceAtLeast(0)
         val reserve = minPreview.coerceAtLeast(0).coerceAtMost(space / 2)
@@ -118,7 +124,8 @@ internal class LaunchCanvasInspector(private val host: MainActivity, private val
             setPadding(dp(8), dp(4), dp(8), dp(4))
             addView(ui.text("Launch Canvas Studio", 16f, Palette.TEXT, Ui.Weight.BOLD), LinearLayout.LayoutParams(0, -2, 1f))
             addView(toolsBtn)
-            addView(chip("Done", true) { canvas.commit(); dialog.dismiss() }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
+            addView(chip("Done", true) { hideKeyboard(); canvas.commit(); dialog.dismiss() }.apply { minHeight = dp(48) },
+                LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
         }
         root.addView(toolbar, LinearLayout.LayoutParams(-1, -2))
         root.addView(canvas, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -185,6 +192,22 @@ internal class LaunchCanvasInspector(private val host: MainActivity, private val
         }
         root.addView(footer, LinearLayout.LayoutParams(-1, -2))
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> resizeDock() }
+        // This is a separate full-screen Dialog window. On Android 15+, its content
+        // extends behind system bars even when FLAG_FULLSCREEN is cleared. Own all
+        // insets here so the Done button and footer never overlap system touch areas.
+        if (Build.VERSION.SDK_INT >= 30) {
+            root.setOnApplyWindowInsetsListener { view, insets ->
+                val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or
+                    WindowInsets.Type.ime() or WindowInsets.Type.mandatorySystemGestures())
+                if (view.paddingLeft != safe.left || view.paddingTop != safe.top ||
+                    view.paddingRight != safe.right || view.paddingBottom != safe.bottom) {
+                    view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+                    // Padding can change without the root's outer bounds changing.
+                    view.post { if (open) resizeDock() }
+                }
+                WindowInsets.CONSUMED
+            }
+        }
 
         dialog = Dialog(host, android.R.style.Theme_Material_NoActionBar).apply {
             setContentView(root)
@@ -198,9 +221,16 @@ internal class LaunchCanvasInspector(private val host: MainActivity, private val
                 setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
                 statusBarColor = Palette.BG
                 navigationBarColor = Palette.BG
-                if (Color.luminance(Palette.BG) > .5f) {
-                    decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
-                        (if (android.os.Build.VERSION.SDK_INT >= 26) View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else 0)
+                val light = Color.luminance(Palette.BG) > .5f
+                if (Build.VERSION.SDK_INT >= 30) {
+                    setDecorFitsSystemWindows(false)
+                    val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                        WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                    insetsController?.setSystemBarsAppearance(if (light) mask else 0, mask)
+                } else {
+                    // API 29 retains the framework's normal fitted dialog content.
+                    decorView.systemUiVisibility = if (light) View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+                        View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else 0
                 }
             }
         }
@@ -209,13 +239,15 @@ internal class LaunchCanvasInspector(private val host: MainActivity, private val
         root.requestFocus()
         dialog.show()
         dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        root.requestApplyInsets()
         root.post {
             resizeDock()
             SettingsSearchFocus.reveal(root, anchor)
         }
     }
 
-    private fun availableHeight(): Int = (root.height - toolbar.height - grip.height - footer.height).coerceAtLeast(0)
+    private fun availableHeight(): Int = LaunchDockSizing.availableHeight(root.height, root.paddingTop,
+        root.paddingBottom, toolbar.height, grip.height, footer.height)
     private fun resizeDock() {
         val target = if (expanded) LaunchDockSizing.bodyHeight(availableHeight(), fraction, dp(120)) else 0
         if (scroll.layoutParams.height != target) {
