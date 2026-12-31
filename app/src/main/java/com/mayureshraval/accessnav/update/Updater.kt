@@ -48,6 +48,12 @@ object Updater {
 
     private val main = Handler(Looper.getMainLooper())
     private val listeners = CopyOnWriteArrayList<(State) -> Unit>()
+    private val checkGate = UpdateCheckGate()
+    private fun elapsed() = android.os.SystemClock.elapsedRealtime()
+    @Volatile private var latestEtag: String? = null
+    @Volatile private var cachedLatest: Release? = null
+    @Volatile var availableRelease: Release? = null
+        private set
 
     @Volatile var state: State = State.Idle
         private set
@@ -55,48 +61,70 @@ object Updater {
     fun addListener(l: (State) -> Unit) { listeners.add(l) }
     fun removeListener(l: (State) -> Unit) { listeners.remove(l) }
 
-    private fun set(s: State) = main.post {
+    @Synchronized private fun set(s: State) {
+        // Reserve busy state synchronously so a second tap/navigation cannot launch a second request.
         state = s
-        listeners.forEach { it(s) }
+        main.post { listeners.forEach { it(s) } }
     }
 
     val busy: Boolean
         get() = state is State.Checking || state is State.Downloading || state is State.Installing
 
-    /** Looks for a newer release than [installed]. */
-    fun check(installed: String) {
-        if (busy) return
-        // The Mayuresh Sim test build is built locally and isn't on GitHub.
+    /** A deliberate manual check bypasses the normal time cooldown, but not an API rate limit. */
+    fun check(installed: String): Boolean =
+        requestCheck(installed, UpdateCheckGate.Trigger.MANUAL, true, true) { true }
+
+    internal fun autoCheck(
+        installed: String, trigger: UpdateCheckGate.Trigger, online: Boolean, stillForeground: () -> Boolean,
+    ): Boolean = requestCheck(installed, trigger, online, stillForeground()) { stillForeground() }
+
+    @Synchronized private fun requestCheck(
+        installed: String, trigger: UpdateCheckGate.Trigger, online: Boolean, foreground: Boolean,
+        stillForeground: () -> Boolean,
+    ): Boolean {
+        if (busy) return false
+        val manual = trigger == UpdateCheckGate.Trigger.MANUAL
         if (com.mayureshraval.accessnav.util.SimHooks.isSim) {
-            set(State.Failed("Mayuresh Sim is a test build; it doesn't update from GitHub"))
-            return
+            if (manual) set(State.Failed("Mayuresh Sim is a test build; it doesn't update from GitHub"))
+            return false
         }
+        if (!checkGate.tryStart(elapsed(), trigger, enabled = foreground, foreground = foreground, online = online)) return false
         set(State.Checking)
         Thread {
             try {
                 val latest = fetchLatest()
                 AppLog.d("Update", "Latest release ${latest.version}, installed $installed")
-                if (Versions.isNewer(latest.version, installed)) {
-                    // Skipped a few versions? Show what changed in all of them.
-                    val notes = try {
+                val result = if (Versions.isNewer(latest.version, installed)) {
+                    val prior = availableRelease?.takeIf { it.version == latest.version }
+                    // Only fetch additional notes when discovery changes the version; never launch
+                    // a second automatic request after the Activity has gone to the background.
+                    val notes = if (prior != null && !manual) prior.notes else if (checkGate.quotaOpen(elapsed()) && (manual || stillForeground())) try {
                         ReleaseNotes.since(fetchNotes(), installed, latest.version).ifBlank { latest.notes }
                     } catch (e: Exception) {
                         AppLog.d("Update", "Couldn't read older release notes: $e")
                         latest.notes
-                    }
-                    set(State.Available(latest.copy(notes = notes)))
+                    } else latest.notes
+                    val release = latest.copy(notes = notes)
+                    availableRelease = release
+                    State.Available(release)
                 } else {
-                    set(State.UpToDate(latest.version))
+                    availableRelease = null
+                    State.UpToDate(latest.version)
                 }
+                checkGate.finish(elapsed(), true)
+                set(result)
             } catch (e: Exception) {
                 AppLog.d("Update", "Check failed: $e")
-                set(State.Failed("Couldn't reach GitHub. Check your connection."))
+                checkGate.finish(elapsed(), false)
+                set(State.Failed(if (e is RateLimited) "GitHub update checks are temporarily rate-limited. Try later."
+                    else "Couldn't reach GitHub. Check your connection."))
             }
         }.start()
+        return true
     }
 
     /** Downloads [release] straight into an install session, retrying automatically on network switches. */
-    fun install(ctx: Context, release: Release) {
+    @Synchronized fun install(ctx: Context, release: Release) {
         if (busy) return
         val app = ctx.applicationContext
         set(State.Downloading(release, 0, release.apkSize, "Connecting…"))
@@ -197,6 +225,11 @@ object Updater {
 
     /** Fetches all published non-draft releases that include an APK asset (newest first), across all pages. */
     fun fetchAllReleases(onResult: (Result<List<Release>>) -> Unit) {
+        if (!checkGate.quotaOpen(elapsed())) {
+            val cached = lastReleases
+            main.post { onResult(if (cached.isNotEmpty()) Result.success(cached) else Result.failure(RateLimited())) }
+            return
+        }
         Thread {
             try {
                 val list = ArrayList<Release>()
@@ -205,11 +238,15 @@ object Updater {
                 while (page <= 15) {
                     val conn = open("$ALL&page=$page")
                     conn.setRequestProperty("Accept", "application/vnd.github+json")
-                    if (conn.responseCode != 200) {
-                        if (page == 1) error("HTTP ${conn.responseCode}")
-                        break
-                    }
-                    val arr = org.json.JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
+                    val arr = try {
+                        val code = conn.responseCode
+                        updateQuota(conn, code)
+                        if (code != 200) {
+                            if (page == 1) error("HTTP $code")
+                            break
+                        }
+                        org.json.JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
+                    } finally { conn.disconnect() }
                     if (arr.length() == 0) break
                     for (i in 0 until arr.length()) {
                         val r = arr.getJSONObject(i)
@@ -237,7 +274,7 @@ object Updater {
                         lastReleases = snapshot
                         main.post { onResult(Result.success(snapshot)) }
                     }
-                    if (arr.length() < 100) break
+                    if (arr.length() < 100 || !checkGate.quotaOpen(elapsed())) break
                     page++
                 }
                 val finalList = list.toList()
@@ -250,27 +287,54 @@ object Updater {
         }.start()
     }
 
+    private class RateLimited : Exception("GitHub request quota reached")
+
+    /** Honor explicit server throttles and keep a little headroom for manual release history. */
+    private fun updateQuota(conn: HttpURLConnection, code: Int) {
+        val retryHeader = conn.getHeaderField("Retry-After")
+        val retrySeconds = retryHeader?.toLongOrNull() ?: retryHeader?.let {
+            runCatching { (java.time.ZonedDateTime.parse(it, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() - System.currentTimeMillis()) / 1000L }.getOrNull()
+        }
+        val remaining = conn.getHeaderField("X-RateLimit-Remaining")?.toIntOrNull()
+        val resetSeconds = conn.getHeaderField("X-RateLimit-Reset")?.toLongOrNull()
+        val limited = code == 429 || (code == 403 && (retrySeconds != null || remaining == 0))
+        if (limited || (remaining != null && remaining <= 2)) {
+            val untilReset = resetSeconds?.let { (it - System.currentTimeMillis() / 1000L) * 1000L }
+            val wait = maxOf((retrySeconds ?: 0L).coerceIn(0L, 86_400L) * 1000L, untilReset ?: 0L)
+                .takeIf { it > 0L } ?: 15 * 60_000L
+            checkGate.limitUntil(elapsed() + wait.coerceIn(1_000L, 24 * 60 * 60_000L))
+        }
+        if (limited) throw RateLimited()
+    }
+
     private fun fetchLatest(): Release {
         val conn = open(LATEST)
-        conn.setRequestProperty("Accept", "application/vnd.github+json")
-        if (conn.responseCode != 200) error("HTTP ${conn.responseCode}")
-        val body = conn.inputStream.bufferedReader().use { it.readText() }
-        val json = JSONObject(body)
-        val assets = json.getJSONArray("assets")
-        var apk: JSONObject? = null
-        for (i in 0 until assets.length()) {
-            val a = assets.getJSONObject(i)
-            if (a.getString("name").endsWith(".apk")) { apk = a; break }
-        }
-        apk ?: error("release has no APK")
-        return Release(
-            version = json.getString("tag_name").removePrefix("v"),
-            notes = cleanNotes(json.optString("body")),
-            pageUrl = json.optString("html_url", RELEASES_PAGE),
-            apkUrl = apk.getString("browser_download_url"),
-            apkSize = apk.optLong("size", -1),
-            publishedAt = formatPublishedAt(json.optString("published_at")),
-        )
+        try {
+            conn.setRequestProperty("Accept", "application/vnd.github+json")
+            latestEtag?.let { conn.setRequestProperty("If-None-Match", it) }
+            val code = conn.responseCode
+            updateQuota(conn, code)
+            if (code == 304) return cachedLatest ?: error("GitHub returned an empty cached release")
+            if (code != 200) error("HTTP $code")
+            val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            require(!json.optBoolean("draft") && !json.optBoolean("prerelease")) { "Release is not published stable" }
+            val assets = json.getJSONArray("assets")
+            var apk: JSONObject? = null
+            for (i in 0 until assets.length()) {
+                val asset = assets.getJSONObject(i)
+                if (asset.optString("name").endsWith(".apk") && asset.optString("state", "uploaded") == "uploaded") { apk = asset; break }
+            }
+            apk ?: error("release has no uploaded APK")
+            val version = json.getString("tag_name").removePrefix("v")
+            require(version.matches(Regex("[0-9]+(?:\\.[0-9]+)+"))) { "Invalid stable version" }
+            val url = apk.getString("browser_download_url")
+            require(url.startsWith("https://github.com/$REPO/releases/download/", ignoreCase = true)) { "Unexpected APK download URL" }
+            val release = Release(version, cleanNotes(json.optString("body")), json.optString("html_url", RELEASES_PAGE),
+                url, apk.optLong("size", -1), formatPublishedAt(json.optString("published_at")))
+            cachedLatest = release
+            latestEtag = conn.getHeaderField("ETag")
+            return release
+        } finally { conn.disconnect() }
     }
 
     private fun formatPublishedAt(iso: String): String {
@@ -287,14 +351,18 @@ object Updater {
     /** Every recent release as (version, notes). */
     private fun fetchNotes(): List<Pair<String, String>> {
         val conn = open(ALL)
-        conn.setRequestProperty("Accept", "application/vnd.github+json")
-        if (conn.responseCode != 200) error("HTTP ${conn.responseCode}")
-        val arr = org.json.JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
-        return (0 until arr.length()).mapNotNull { i ->
-            val r = arr.getJSONObject(i)
-            if (r.optBoolean("draft") || r.optBoolean("prerelease")) null
-            else r.optString("tag_name").removePrefix("v") to cleanNotes(r.optString("body"))
-        }
+        try {
+            conn.setRequestProperty("Accept", "application/vnd.github+json")
+            val code = conn.responseCode
+            updateQuota(conn, code)
+            if (code != 200) error("HTTP $code")
+            val arr = org.json.JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
+            return (0 until arr.length()).mapNotNull { i ->
+                val r = arr.getJSONObject(i)
+                if (r.optBoolean("draft") || r.optBoolean("prerelease")) null
+                else r.optString("tag_name").removePrefix("v") to cleanNotes(r.optString("body"))
+            }
+        } finally { conn.disconnect() }
     }
 
     /** The release notes list commits as "- message (abc1234)"; keep the messages. */
