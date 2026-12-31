@@ -609,11 +609,17 @@ object DesignStudio {
         require(snapshot.optString("fontStyle") != "custom" || snapshot.optString("fontFile").isNotBlank()) {
             "Custom font is unavailable. Select it again."
         }
-        return StylePackCodec.export(snapshot, textureDirectory(ctx), { key, path ->
+        return StylePackCodec.export(JSONObject(snapshot.toString()), textureDirectory(ctx), { key, path ->
             if (key == "themeImage") {
                 val uri = Uri.parse(path)
                 if (uri.scheme == "file") {
-                    val file = requireNotNull(StylePackCodec.ownedArtwork(uri.path.orEmpty(), textureDirectory(ctx))) {
+                    val candidate = java.io.File(uri.path.orEmpty()).canonicalFile
+                    val restoredMedia = java.io.File(ctx.filesDir, "restored_media").canonicalFile
+                    val restoredWallpaper = candidate.takeIf {
+                        it.isFile && it.parentFile == restoredMedia &&
+                            it.name in listOf("launch_wallpaper.png", "launch_wallpaper.webp", "launch_wallpaper.gif", "launch_wallpaper.jpg")
+                    }
+                    val file = requireNotNull(StylePackCodec.ownedArtwork(uri.path.orEmpty(), textureDirectory(ctx)) ?: restoredWallpaper) {
                         "Custom wallpaper is not available. Select it again before exporting."
                     }
                     file.inputStream().use { StylePackCodec.readBounded(it, StylePackCodec.MAX_ASSET_BYTES) }
