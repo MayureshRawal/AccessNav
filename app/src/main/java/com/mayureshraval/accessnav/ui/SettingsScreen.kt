@@ -59,6 +59,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
 
     init {
         val riderCard = LinearLayout(ui.ctx).apply {
+            StudioNodes.mark(this, "rider-card")
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = ui.themedPressable(Palette.SURFACE, 18, PanelRole.PROFILE)
@@ -79,9 +80,11 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             prefs.autoConnect = it
             prefs.startOnBoot = it
         }
+        StudioNodes.mark(connect, "auto-connect")
         connect.addView(icon(R.drawable.ic_set_bluetooth), 0, iconParams())
 
         searchBox = ui.input("", "Search Settings") { search(it) }.apply {
+            StudioNodes.mark(this, "settings-search")
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             ui.applyTypography(this, 15f)
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -94,6 +97,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
         }
         view = host.page(
             ui.title("Settings").apply {
+                StudioNodes.mark(this, "settings-heading")
                 if (ThemeDecor.design != null) {
                     background = ui.themedSurface(Palette.INSET, 15, PanelRole.HEADER)
                     setPadding(ui.dp(16), ui.dp(15), ui.dp(16), ui.dp(13))
@@ -109,7 +113,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 menuRow(PAGE_MAPS, R.drawable.ic_turn_right, "Maps & Offline Downloads"),
                 menuRow(PAGE_CALLS, R.drawable.ic_set_dialer, "Calls"),
                 menuRow(PAGE_MESSAGES, R.drawable.ic_sec_message, "Messages"),
-            ),
+            ).apply { StudioNodes.mark(this, "navigation-communication-group") },
             ui.listCard(
                 menuRow(PAGE_APPEARANCE, R.drawable.ic_sec_palette, "Appearance"),
                 menuRow(PAGE_LAUNCH, R.drawable.ic_sec_palette, "Launch Screen Studio"),
@@ -117,7 +121,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 *listOfNotNull(wakeRow).toTypedArray(),
                 menuRow(PAGE_BACKUP, R.drawable.ic_set_backup, "Backup & Restore"),
                 menuRow(PAGE_UPDATES, R.drawable.ic_sec_download, "Updates"),
-            ),
+            ).apply { StudioNodes.mark(this, "appearance-updates-group") },
             *listOfNotNull(
                 // Mayuresh Sim only.
                 fakeAlertsPage?.let { ui.listCard(menuRow(PAGE_FAKE_ALERTS, R.drawable.ic_sec_phone, "Fake Alerts")) },
@@ -126,7 +130,7 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
                 menuRow(PAGE_CHECKLIST, R.drawable.ic_sec_wrench, "Setup Checklist"),
                 menuRow(PAGE_TROUBLESHOOTING, R.drawable.ic_sec_wrench, "Troubleshooting"),
                 menuRow(null, R.drawable.ic_heart, "About & Support") { host.showAbout() },
-            ),
+            ).apply { StudioNodes.mark(this, "support-group") },
             ui.text("SuperAccess ${host.versionName()} · Unofficial, not affiliated with Suzuki", 12f, Palette.MUTED)
                 .apply { gravity = Gravity.CENTER },
         )
@@ -311,9 +315,11 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
 
     /** One menu row: icon, title, a short summary of what's set, and ›. */
     private fun menuRow(page: String?, iconRes: Int, title: String, onClick: (() -> Unit)? = null): View {
-        val summary = ui.text("", 12f, Palette.MUTED)
+        val menuId = "menu-${page ?: "about"}"
+        val summary = ui.text("", 12f, Palette.MUTED).apply { StudioNodes.mark(this, "$menuId-summary") }
         if (page != null) summaries[page] = summary
         return LinearLayout(ui.ctx).apply {
+            StudioNodes.mark(this, menuId)
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = ui.dp(60)
@@ -324,9 +330,14 @@ class SettingsScreen(host: MainActivity) : Screen(host) {
             else android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(Palette.RIPPLE), null, ui.rounded(android.graphics.Color.WHITE, 8),
             )
-            addView(icon(iconRes), iconParams())
+            addView(icon(iconRes).apply {
+                StudioNodes.mark(this, "$menuId-icon-tile")
+                if (childCount > 0) StudioNodes.mark(getChildAt(0), "$menuId-icon")
+            }, iconParams())
             addView(
-                ui.vstack(2, ui.text(title, 15f, Palette.TEXT, Ui.Weight.MEDIUM)).apply { if (page != null) addView(summary) },
+                ui.vstack(2, ui.text(title, 15f, Palette.TEXT, Ui.Weight.MEDIUM).apply {
+                    StudioNodes.mark(this, "$menuId-title")
+                }).apply { if (page != null) addView(summary) },
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
             )
             addView(ui.text("›", 20f, Palette.MUTED))
@@ -1810,6 +1821,7 @@ class SettingsPage(
 
     init {
         val back = ui.text("‹", 30f, Palette.TEXT).apply {
+            StudioNodes.mark(this, "back-to-settings", StudioIdentity.Policy.PROTECTED)
             isClickable = true
             isFocusable = true
             contentDescription = "Back to Settings"
@@ -1817,6 +1829,7 @@ class SettingsPage(
             setOnClickListener { host.showTab(MainActivity.Tab.SETTINGS) }
         }
         val header = LinearLayout(ui.ctx).apply {
+            StudioNodes.mark(this, "page-header")
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             if (ThemeDecor.design != null) {
