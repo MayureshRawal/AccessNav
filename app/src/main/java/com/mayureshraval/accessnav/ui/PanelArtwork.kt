@@ -47,10 +47,13 @@ internal enum class PanelVariant {
             val words = wordPattern.findAll(clean).map { it.value }.toSet()
             if (words.isEmpty()) return DEFAULT
             return when {
-                words.any { it in controlsWords } -> CONTROLS
+                // A section headed "Navigation & Voice" is primarily navigation, whereas
+                // "Map settings" is a control surface rather than the map content itself.
+                "settings" in words || "setting" in words || "backup" in words || "restore" in words -> CONTROLS
                 words.any { it in telemetryWords } -> TELEMETRY
                 words.any { it in routeWords } -> ROUTE
                 words.any { it in personalWords } -> PERSONAL
+                words.any { it in controlsWords } -> CONTROLS
                 else -> {
                     // Stable fallback for other static labels; unlike view order it is unaffected by
                     // inserting or reordering sibling cards. Ignore numbers in changing summaries.

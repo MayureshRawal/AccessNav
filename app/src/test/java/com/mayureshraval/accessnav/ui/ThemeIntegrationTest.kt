@@ -50,6 +50,7 @@ class ThemeIntegrationTest {
 
     @Test fun panelsUseDistinctSemanticCompositionsWithoutChangingThemeOrElementIdentity() {
         assertEquals(PanelVariant.ROUTE, PanelVariant.fromHint("Navigation"))
+        assertEquals(PanelVariant.ROUTE, PanelVariant.fromHint("Navigation & Voice"))
         assertEquals(PanelVariant.TELEMETRY, PanelVariant.fromHint("Fuel range"))
         assertEquals(PanelVariant.CONTROLS, PanelVariant.fromHint("Map settings"))
         assertEquals(PanelVariant.PERSONAL, PanelVariant.fromHint("Appearance"))
