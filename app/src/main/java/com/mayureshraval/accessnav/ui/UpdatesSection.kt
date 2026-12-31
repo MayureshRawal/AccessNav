@@ -26,7 +26,7 @@ class UpdatesSection(private val host: MainActivity) {
         background = android.graphics.drawable.RippleDrawable(
             ColorStateList.valueOf(Palette.RIPPLE), null, ui.rounded(android.graphics.Color.WHITE, 8),
         )
-        setOnClickListener { Updater.check(installed) }
+        setOnClickListener { if (!Updater.check(installed) && !Updater.busy) host.toast("Update check temporarily paused. Try again later.") }
     }
 
     /** Shown while a newer release is found, downloading or installing. */
@@ -43,12 +43,14 @@ class UpdatesSection(private val host: MainActivity) {
     }
     private var expandedVersion: String? = null
     private var historyLoading = false
+    private var historyLastLoadedAt = -1L
 
     val views: List<View> = listOf(
         ui.listCard(
             checkRow,
-            ui.switchRow("Check On Launch", "Auto-download and prompt install when a release is found", prefs.checkUpdatesOnLaunch) {
+            ui.switchRow("Automatic Update Checks", "When opened or changing screens; about every 90 sec while open. Tap to install.", prefs.checkUpdatesOnLaunch) {
                 prefs.checkUpdatesOnLaunch = it
+                host.updateCheckPreferenceChanged()
             },
         ),
         card,
@@ -74,6 +76,7 @@ class UpdatesSection(private val host: MainActivity) {
 
     private fun loadHistory() {
         if (historyLoading) return
+        if (historyLastLoadedAt >= 0L && android.os.SystemClock.elapsedRealtime() - historyLastLoadedAt < 5 * 60_000L) return
         if (com.mayureshraval.accessnav.util.SimHooks.isSim) {
             historyStatus.text = "Release history is unavailable in the local sim build."
             historyStatus.visibility = View.VISIBLE
@@ -86,7 +89,7 @@ class UpdatesSection(private val host: MainActivity) {
         }
         Updater.fetchAllReleases { result ->
             historyLoading = false
-            result.onSuccess { list -> renderHistory(list) }
+            result.onSuccess { list -> historyLastLoadedAt = android.os.SystemClock.elapsedRealtime(); renderHistory(list) }
                 .onFailure {
                     if (Updater.lastReleases.isEmpty()) {
                         historyStatus.text = "Couldn't load release history. Tap Check For Updates to retry."
@@ -247,6 +250,8 @@ class UpdatesSection(private val host: MainActivity) {
         status.text = label
         status.setTextColor(color)
 
+        // Keep a discovered update visible while a passive recheck runs instead of flashing the card away.
+        if (s is State.Checking && Updater.availableRelease != null && card.childCount > 0) return
         if (s is State.Downloading) {
             downloading(s)
             card.visibility = View.VISIBLE
@@ -260,6 +265,7 @@ class UpdatesSection(private val host: MainActivity) {
         card.removeAllViews()
         when (s) {
             is State.Available -> available(s.release)
+            State.Checking -> Updater.availableRelease?.let { available(it) }
             is State.Installing -> {
                 card.addView(ui.text("Installing v${s.release.version}", 16f, Palette.TEXT, Ui.Weight.MEDIUM))
                 card.addView(ui.text("Confirm in Android's prompt. If you dismissed the prompt or Android blocked it, tap Cancel below.", 13f, Palette.MUTED))
@@ -319,6 +325,7 @@ class UpdatesSection(private val host: MainActivity) {
 
     private fun install(r: Release) {
         // Android asks once to let Mayuresh Nav install apps.
+        if (Updater.busy) { host.toast("Update check or download in progress. Try again in a moment."); return }
         if (!host.packageManager.canRequestPackageInstalls()) {
             host.toast("Allow Mayuresh Nav to install apps, then come back and tap again")
             host.startActivity(
