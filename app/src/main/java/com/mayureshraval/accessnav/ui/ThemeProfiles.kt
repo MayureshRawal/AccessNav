@@ -132,7 +132,7 @@ internal object ThemeProfiles {
         for (tab in elements.keys()) {
             val nodes = elements.getJSONObject(tab)
             overrides += nodes.length()
-            for (id in nodes.keys()) if (id.matches(Regex("(0|bar)(\\.[0-9]+)*"))) legacy++
+            for (id in nodes.keys()) if (StudioNodes.isArchivedKey(id)) legacy++
         }
         val swatches = listOf("themeBackground", "themeSecondary", "themeHighlight").map { root.optInt(it) }
             .filter { it != 0 }.ifEmpty { theme?.accent?.toList().orEmpty() }
@@ -184,7 +184,7 @@ internal object ThemeProfiles {
                         append("${info.elements} element overrides · ${info.assets} embedded assets\n")
                         append("Saved ${savedTime(entry.savedAt)}\n\n")
                         append("Artwork and palette preview. Applying replaces the current look; a recovery snapshot will be saved first.")
-                        if (info.legacyPositions > 0) append("\n\n${info.legacyPositions} older positional overrides are saved for review and may not be applied after layout changes.")
+                        if (info.legacyPositions > 0) append("\n\n${info.legacyPositions} older positional or build-scoped styles will be retained but not guessed onto new elements. Review/copy them in Layers.")
                     }
                 }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = host.ui.dp(10) })
             }
@@ -229,13 +229,10 @@ internal object ThemeProfiles {
             onAbandoned = { it.discard() }) { prepared ->
             withRecovery(host, "Before applying ${entry.name}", "Apply", { prepared.discard() }) {
                 try {
-                    val elements = prepared.root.optJSONObject("elements") ?: JSONObject()
-                    val hasLegacy = elements.keys().asSequence().any { tab ->
-                        elements.getJSONObject(tab).keys().asSequence().any { it.matches(Regex("(0|bar)(\\.[0-9]+)*")) }
-                    }
                     DesignStudio.applyPreparedStylePack(host, host.prefs, prepared)
                     DesignStudio.editMode = false
-                    host.toast(if (hasLegacy) "Look applied; review older positional overrides"
+                    val archived = DesignStudio.archivedStyleCount(host)
+                    host.toast(if (archived > 0) "Look applied; review $archived older styles in Layers"
                         else if (entry.recovery) "Previous look restored" else "Applied ${entry.name}")
                     host.recreate()
                 } catch (e: Exception) { prepared.discard(); host.toast("Could not apply look: ${message(e)}") }

@@ -781,19 +781,23 @@ class MainActivity : Activity() {
                 isClickable = true
                 isFocusable = true
                 contentDescription = tab.label
+                StudioNodes.mark(this, "tab-${tab.name}", StudioIdentity.Policy.PROTECTED)
                 background = android.graphics.drawable.RippleDrawable(
                     android.content.res.ColorStateList.valueOf(Palette.RIPPLE),
                     null,
                     null,
                 )
-                addView(ui.icon(tab.icon, dt.tabIconSize, Palette.MUTED),
+                addView(ui.icon(tab.icon, dt.tabIconSize, Palette.MUTED).apply {
+                    StudioNodes.mark(this, "tab-${tab.name}-icon", StudioIdentity.Policy.APPEARANCE_ONLY)
+                },
                     LinearLayout.LayoutParams(ui.dp(dt.tabIconSize), ui.dp(dt.tabIconSize)))
                 addView(ui.text(tab.label.uppercase(), 9f, Palette.MUTED, Ui.Weight.MEDIUM).apply {
                     gravity = Gravity.CENTER
                     maxLines = 1
                     isSingleLine = true
                     letterSpacing = 0.04f
-                    visibility = if (dt.tabShowLabels) View.VISIBLE else View.GONE
+                    StudioNodes.mark(this, "tab-${tab.name}-label", StudioIdentity.Policy.PROTECTED)
+                    visibility = if (dt.tabShowLabels || tab == Tab.RIDE || tab == Tab.MAPS || tab == Tab.SETTINGS) View.VISIBLE else View.GONE
                 })
                 setOnClickListener { showTab(tab) }
             }
@@ -836,6 +840,7 @@ class MainActivity : Activity() {
             isClickable = true
             isFocusable = true
             setOnClickListener {
+                if (!DesignStudio.editMode && !DesignStudio.canEditNow()) { toast("Park before editing the design"); return@setOnClickListener }
                 DesignStudio.flushActiveInspector()
                 if (tabBarEditActive) mountTabBarSheet(null, 0)
                 DesignStudio.editMode = !DesignStudio.editMode
@@ -1027,17 +1032,21 @@ class MainActivity : Activity() {
                 isClickable = true
                 isFocusable = true
                 contentDescription = tab.label
+                StudioNodes.mark(this, "tab-${tab.name}", StudioIdentity.Policy.PROTECTED)
                 background = android.graphics.drawable.RippleDrawable(
                     android.content.res.ColorStateList.valueOf(Palette.RIPPLE), null, null,
                 )
-                addView(ui.icon(tab.icon, dt.tabIconSize, Palette.MUTED),
+                addView(ui.icon(tab.icon, dt.tabIconSize, Palette.MUTED).apply {
+                    StudioNodes.mark(this, "tab-${tab.name}-icon", StudioIdentity.Policy.APPEARANCE_ONLY)
+                },
                     LinearLayout.LayoutParams(ui.dp(dt.tabIconSize), ui.dp(dt.tabIconSize)))
                 addView(ui.text(tab.label.uppercase(), 9f, Palette.MUTED, Ui.Weight.MEDIUM).apply {
                     gravity = Gravity.CENTER
                     maxLines = 1
                     isSingleLine = true
                     letterSpacing = 0.04f
-                    visibility = if (dt.tabShowLabels) View.VISIBLE else View.GONE
+                    StudioNodes.mark(this, "tab-${tab.name}-label", StudioIdentity.Policy.PROTECTED)
+                    visibility = if (dt.tabShowLabels || tab == Tab.RIDE || tab == Tab.MAPS || tab == Tab.SETTINGS) View.VISIBLE else View.GONE
                 })
                 setOnClickListener { showTab(tab) }
             }
@@ -1047,12 +1056,14 @@ class MainActivity : Activity() {
         currentTab?.let { active ->
             for ((t, item) in tabViews) {
                 val selected = t == active
-                val fg = when {
+                val preferredFg = when {
                     selected && dt.tabActiveFg != 0 -> dt.tabActiveFg
                     selected -> Palette.ACCENT_SOFT
                     dt.tabInactiveFg != 0 -> dt.tabInactiveFg
                     else -> Palette.MUTED
                 }
+                val bg = if (selected) (if (dt.tabActiveBg != 0) dt.tabActiveBg else Palette.ACCENT_BG) else if (dt.tabBg != 0) dt.tabBg else Palette.NAV_BG
+                val fg = if (t == Tab.RIDE || t == Tab.MAPS || t == Tab.SETTINGS) StudioIdentity.readableForeground(preferredFg, bg, Palette.TEXT) else preferredFg
                 (item.getChildAt(0) as? android.widget.ImageView)?.imageTintList = android.content.res.ColorStateList.valueOf(fg)
                 (item.getChildAt(1) as? TextView)?.setTextColor(fg)
                 if (selected && dt.tabActiveBg != 0) {
@@ -1087,8 +1098,9 @@ class MainActivity : Activity() {
         content.removeAllViews()
         content.addView(next.view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         val tabKey = currentTab?.name ?: "RIDE"
-        DesignStudio.applyScreenStyle(next.view, DesignStudio.screenStyle(this, tabKey), resources.displayMetrics.density)
-        DesignStudio.attachElementInspector(this, next.view, tabKey)
+        val screenScope = screens.entries.firstOrNull { it.value === next }?.key ?: next.javaClass.name
+        DesignStudio.applyScreenStyle(next.view, DesignStudio.screenStyle(this, tabKey), resources.displayMetrics.density, tabKey)
+        DesignStudio.attachElementInspector(this, next.view, tabKey, screenScope)
         if (resumed) next.onShow()
     }
 
@@ -1108,12 +1120,14 @@ class MainActivity : Activity() {
         val activeBg = if (dt.tabActiveBg != 0) dt.tabActiveBg else Palette.ACCENT_BG
         for ((t, item) in tabViews) {
             val selected = t == tab
-            val color = if (selected) activeFg else inactiveFg
+            val preferred = if (selected) activeFg else inactiveFg
+            val bg = if (selected) activeBg else if (dt.tabBg != 0) dt.tabBg else Palette.NAV_BG
+            val color = if (t == Tab.RIDE || t == Tab.MAPS || t == Tab.SETTINGS) StudioIdentity.readableForeground(preferred, bg, Palette.TEXT) else preferred
             (item.getChildAt(0) as android.widget.ImageView).imageTintList = android.content.res.ColorStateList.valueOf(color)
             (item.getChildAt(1) as TextView).apply {
                 setTextColor(color)
                 typeface = ui.selectedTypeface(if (selected) Typeface.BOLD else Typeface.NORMAL)
-                visibility = if (dt.tabShowLabels) View.VISIBLE else View.GONE
+                visibility = if (dt.tabShowLabels || t == Tab.RIDE || t == Tab.MAPS || t == Tab.SETTINGS) View.VISIBLE else View.GONE
             }
             when {
                 dt.tabActiveBg != 0 || dt.tabStyle == "pill" || dt.tabStyle == "floating" -> {
@@ -1941,25 +1955,37 @@ class MainActivity : Activity() {
                             if (isFinishing || isDestroyed) {
                                 pack.discard()
                             } else {
+                                val archived = pack.root.optJSONObject("elements")?.let { groups ->
+                                    groups.keys().asSequence().sumOf { tab ->
+                                        groups.optJSONObject(tab)?.keys()?.asSequence()?.count(StudioNodes::isArchivedKey) ?: 0
+                                    }
+                                } ?: 0
                                 fun importNow() {
                                     ThemeProfiles.importWithRecovery(this, pack::discard) {
                                         try {
                                             DesignStudio.applyPreparedStylePack(this, prefs, pack)
-                                            toast(if (pack.missing > 0) "Layout imported; ${pack.missing} artwork references missing"
+                                            val retained = DesignStudio.archivedStyleCount(this)
+                                            val summary = if (pack.missing > 0) "Layout imported; ${pack.missing} artwork references missing"
                                                 else if (pack.root.optInt("version", 1) == 1) "Legacy layout imported (no embedded artwork)"
-                                                else "Style pack imported with artwork")
+                                                else "Style pack imported with artwork"
+                                            toast(summary + if (retained > 0) "; $retained older styles retained for review" else "")
                                             recreate()
                                         } catch (e: Exception) {
                                             toast("Import failed: " + (e.message ?: "Invalid style pack"))
                                         }
                                     }
                                 }
-                                if (pack.missing > 0) {
+                                if (pack.missing > 0 || archived > 0) {
+                                    val warning = buildString {
+                                        if (pack.missing > 0) append("${pack.missing} image or icon references cannot be restored.\n\n")
+                                        if (archived > 0) append("$archived older positional or build-scoped styles will be retained, but not attached to a guessed element. Copy them to the intended item via Layers.\n\n")
+                                        append("Import the compatible look and retain older styles for review?")
+                                    }
                                     android.app.AlertDialog.Builder(this)
-                                        .setTitle("Legacy pack has missing artwork")
-                                        .setMessage("This older JSON did not include image files. ${pack.missing} image or icon references cannot be restored. Import the remaining layout and colors?")
+                                        .setTitle("Some style overrides need review")
+                                        .setMessage(warning)
                                         .setNegativeButton("Cancel") { _, _ -> pack.discard() }
-                                        .setPositiveButton("Import layout only") { _, _ -> importNow() }
+                                        .setPositiveButton("Import compatible look") { _, _ -> importNow() }
                                         .setOnCancelListener { pack.discard() }
                                         .show()
                                 } else importNow()
