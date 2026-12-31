@@ -177,6 +177,11 @@ object DesignStudio {
     private var activeInspectorFlush: (() -> Unit)? = null
     private var styleClipboard: ElementStyle? = null
     private val liveViewsByTab = mutableMapOf<String, MutableMap<String, java.lang.ref.WeakReference<View>>>()
+    private val warnedLegacyTabs = mutableSetOf<String>()
+
+    internal fun canEditNow(): Boolean =
+        (com.mayureshraval.accessnav.service.DashService.liveBike?.speedKmh ?: 0) < 5
+
 
     fun flushActiveInspector() {
         val fn = activeInspectorFlush
@@ -191,6 +196,11 @@ object DesignStudio {
     val redoCount: Int get() = redoStack.size
 
     private val ALL_ELEMENT_KEYS = DEFAULT_TAB_ORDER + "_TABBAR_"
+
+    /** Kept for portable restore/reporting; archived positional paths are not runtime keys. */
+    fun archivedPositionalCount(ctx: Context): Int = ALL_ELEMENT_KEYS.sumOf { tab ->
+        elementStyles(ctx, tab).keys.count(StudioIdentity::legacyPositional)
+    }
 
     private fun captureState(ctx: Context): String {
         val o = JSONObject()
@@ -280,8 +290,13 @@ object DesignStudio {
 
     fun saveTokens(ctx: Context, t: Tokens, recordHistory: Boolean = true) {
         if (recordHistory) pushHistory(ctx)
-        cached = t
-        sp(ctx).edit().putString(K_TOKENS, encodeTokens(t).toString()).apply()
+        val safe = t.copy(homeHidden = StudioIdentity.safeHomeHidden(t.homeHidden),
+            tabOrder = t.tabOrder.distinct(), homeOrder = t.homeOrder.distinct(),
+            tabPadV = t.tabPadV.coerceIn(4, 16), tabIconSize = t.tabIconSize.coerceIn(16, 32),
+            tabRadius = t.tabRadius.coerceIn(0, 40), tabBorderW = t.tabBorderW.coerceIn(0, 5),
+            tabElevation = t.tabElevation.coerceIn(0, 16))
+        cached = safe
+        sp(ctx).edit().putString(K_TOKENS, encodeTokens(safe).toString()).apply()
     }
 
     fun resetTokens(ctx: Context) {
@@ -508,14 +523,14 @@ object DesignStudio {
             return out.ifEmpty { fallback }
         }
         val tabO = listOf("tabO", DEFAULT_TAB_ORDER).let { saved ->
-            val kept = saved.filter { it in DEFAULT_TAB_ORDER }
+            val kept = saved.filter { it in DEFAULT_TAB_ORDER }.distinct()
             kept + DEFAULT_TAB_ORDER.filter { it !in kept }
         }
         val homeO = listOf("hO", DEFAULT_HOME_ORDER).let { saved ->
-            val kept = saved.filter { it in DEFAULT_HOME_ORDER }
+            val kept = saved.filter { it in DEFAULT_HOME_ORDER }.distinct()
             kept + DEFAULT_HOME_ORDER.filter { it !in kept }
         }
-        val hidden = listOf("hH", emptyList()).toSet()
+        val hidden = StudioIdentity.safeHomeHidden(listOf("hH", emptyList()).toSet())
         return Tokens(
             btnEnabled = o.optBoolean("btnEn", false),
             btnRadius = o.optInt("btnR", 16),
@@ -546,12 +561,12 @@ object DesignStudio {
             imgElevation = o.optInt("iEl", 0),
             tabOrder = tabO,
             tabStyle = o.optString("tabS", "dock"),
-            tabRadius = o.optInt("tabR", 20),
-            tabPadV = o.optInt("tabPV", 7),
-            tabBorderW = o.optInt("tabBW", 1),
-            tabElevation = o.optInt("tabEl", 6),
+            tabRadius = o.optInt("tabR", 20).coerceIn(0, 40),
+            tabPadV = o.optInt("tabPV", 7).coerceIn(4, 16),
+            tabBorderW = o.optInt("tabBW", 1).coerceIn(0, 5),
+            tabElevation = o.optInt("tabEl", 6).coerceIn(0, 16),
             tabShowLabels = o.optBoolean("tabL", true),
-            tabIconSize = o.optInt("tabIS", 21),
+            tabIconSize = o.optInt("tabIS", 21).coerceIn(16, 32),
             tabBg = o.optInt("tabBg", 0),
             tabActiveBg = o.optInt("tabABg", 0),
             tabActiveFg = o.optInt("tabAFg", 0),
@@ -749,7 +764,9 @@ object DesignStudio {
         }
     }
 
-    fun applyScreenStyle(root: View, s: ScreenStyle, density: Float) {
+    fun applyScreenStyle(root: View, s: ScreenStyle, density: Float, tab: String = "") {
+        // A screen-level transform or text override would also affect emergency/navigation controls.
+        if (StudioIdentity.ridingSurface(tab)) return
         if (s.bgColor != 0) root.setBackgroundColor(s.bgColor)
         root.translationX = s.offsetX * density
         root.translationY = s.offsetY * density
@@ -839,32 +856,44 @@ object DesignStudio {
         return hit
     }
 
-    fun applySingleElementStyle(v: View, s: ElementStyle, density: Float) {
-        if (s.hidden && !editMode) {
-            v.visibility = View.GONE
-            return
-        } else if (s.hidden && editMode) {
-            v.visibility = View.VISIBLE
-            v.alpha = 0.32f
-        } else {
-            v.alpha = (s.alphaPct.coerceIn(15, 100) / 100f)
-        }
-        v.translationX = s.offsetX * density
-        v.translationY = s.offsetY * density
-        v.scaleX = s.scalePct.coerceIn(50, 150) / 100f
-        v.scaleY = s.scalePct.coerceIn(50, 150) / 100f
-        v.rotation = s.rotation.toFloat()
-        if (s.zIndex >= 0) v.elevation = s.zIndex * density
-        if (s.widthDp > 0 || s.heightDp > 0) {
-            v.layoutParams = v.layoutParams?.apply {
-                if (s.widthDp > 0) width = (s.widthDp * density).toInt()
-                if (s.heightDp > 0) height = (s.heightDp * density).toInt()
+    fun applySingleElementStyle(v: View, style: ElementStyle, density: Float) {
+        val policy = StudioNodes.policy(v)
+        if (policy == StudioIdentity.Policy.PROTECTED) return
+        val full = policy == StudioIdentity.Policy.FULL
+        // Appearance-only nodes keep native bounds, hit targets and visibility. Oversized
+        // shadows/clipping can cover another control; text sizing is also layout-sensitive.
+        val s = if (full) style else style.copy(
+            hidden = false, alphaPct = 100, widthDp = 0, heightDp = 0, padH = -1, padV = -1,
+            offsetX = 0f, offsetY = 0f, zIndex = -1, scalePct = 100, rotation = 0,
+            shadowX = 0, shadowY = 0, shadowZ = 0, shadowSpread = 0, textSizeSp = 0,
+        )
+        if (full) {
+            if (s.hidden && !editMode) {
+                v.visibility = View.GONE
+                return
+            } else if (s.hidden && editMode) {
+                v.visibility = View.VISIBLE
+                v.alpha = 0.32f
+            } else {
+                v.alpha = (s.alphaPct.coerceIn(15, 100) / 100f)
             }
-        }
-        if (s.padH >= 0 || s.padV >= 0) {
-            val ph = if (s.padH >= 0) (s.padH * density).toInt() else v.paddingLeft
-            val pv = if (s.padV >= 0) (s.padV * density).toInt() else v.paddingTop
-            v.setPadding(ph, pv, ph, pv)
+            v.translationX = s.offsetX * density
+            v.translationY = s.offsetY * density
+            v.scaleX = s.scalePct.coerceIn(50, 150) / 100f
+            v.scaleY = s.scalePct.coerceIn(50, 150) / 100f
+            v.rotation = s.rotation.toFloat()
+            if (s.zIndex >= 0) v.elevation = s.zIndex * density
+            if (s.widthDp > 0 || s.heightDp > 0) {
+                v.layoutParams = v.layoutParams?.apply {
+                    if (s.widthDp > 0) width = (s.widthDp * density).toInt()
+                    if (s.heightDp > 0) height = (s.heightDp * density).toInt()
+                }
+            }
+            if (s.padH >= 0 || s.padV >= 0) {
+                val ph = if (s.padH >= 0) (s.padH * density).toInt() else v.paddingLeft
+                val pv = if (s.padV >= 0) (s.padV * density).toInt() else v.paddingTop
+                v.setPadding(ph, pv, ph, pv)
+            }
         }
         val r = if (s.radius >= 0) s.radius else detectCornerRadiusDp(v, density)
         val effBorderR = if (s.borderRadius >= 0) s.borderRadius else r
@@ -923,7 +952,7 @@ object DesignStudio {
                 p.clipChildren = false
                 p.clipToPadding = false
             }
-        } else if (s.radius >= 0) {
+        } else if (full && s.radius >= 0) {
             // Override hardcoded ViewOutlineProvider clipping (e.g., YT Music card's fixed 20dp outline)
             val rPx = s.radius * density
             v.outlineProvider = object : android.view.ViewOutlineProvider() {
@@ -970,13 +999,17 @@ object DesignStudio {
      * makes every wrapper div, inner box, button, text, and icon tappable to open
      * the Element Inspector and draggable to move live!
      */
-    fun attachElementInspector(host: MainActivity, root: View, tabKey: String) {
+    fun attachElementInspector(host: MainActivity, root: View, tabKey: String, scope: String = tabKey) {
         val density = host.resources.displayMetrics.density
         val savedMap = elementStyles(host, tabKey)
         val slop = ViewConfiguration.get(host).scaledTouchSlop.toFloat()
         liveViewsByTab[tabKey] = mutableMapOf()
         val startNode = if (root is ScrollView && root.childCount > 0) root.getChildAt(0) else root
-        walkAndBind(host, startNode, tabKey, "0", savedMap, density, slop, depth = 0)
+        StudioNodes.bind(startNode, tabKey, scope)
+        if (savedMap.keys.any(StudioIdentity::legacyPositional) && warnedLegacyTabs.add(tabKey)) {
+            host.toast("Older positional styles are preserved. Open Layers to review and copy them safely.")
+        }
+        walkAndBind(host, startNode, tabKey, savedMap, density, slop, depth = 0)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -984,16 +1017,17 @@ object DesignStudio {
         host: MainActivity,
         v: View,
         tabKey: String,
-        path: String,
         savedMap: Map<String, ElementStyle>,
         density: Float,
         slop: Float,
         depth: Int,
     ) {
+        val path = StudioNodes.key(v) ?: return
+        val policy = StudioNodes.policy(v)
         liveViewsByTab.getOrPut(tabKey) { mutableMapOf() }[path] = java.lang.ref.WeakReference(v)
         savedMap[path]?.let { applySingleElementStyle(v, it, density) }
 
-        if (editMode && depth >= 1) {
+        if (editMode && depth >= 1 && policy != StudioIdentity.Policy.PROTECTED) {
             val handler = android.os.Handler(android.os.Looper.getMainLooper())
             var downRawX = 0f
             var downRawY = 0f
@@ -1015,6 +1049,7 @@ object DesignStudio {
             }
 
             val pickupRunnable = Runnable {
+                if (policy != StudioIdentity.Policy.FULL || !canEditNow()) return@Runnable
                 val curStyle = elementStyles(host, tabKey)[path]
                 if (curStyle?.locked == true) {
                     v.performHapticFeedback(android.view.HapticFeedbackConstants.REJECT)
@@ -1029,6 +1064,7 @@ object DesignStudio {
                     groupPeers = allStyles.entries.mapNotNull { (p, st) ->
                         if (p == path || st.groupName != gName || st.locked) return@mapNotNull null
                         val pv = viewReg[p]?.get() ?: return@mapNotNull null
+                        if (StudioNodes.policy(pv) != StudioIdentity.Policy.FULL) return@mapNotNull null
                         Triple(p, pv, pv.translationX to pv.translationY)
                     }
                 } else {
@@ -1055,7 +1091,10 @@ object DesignStudio {
             }
 
             v.setOnTouchListener { view, ev ->
-                if (!editMode) return@setOnTouchListener false
+                if (!editMode || !canEditNow()) {
+                    handler.removeCallbacks(pickupRunnable)
+                    return@setOnTouchListener false
+                }
                 when (ev.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         downRawX = ev.rawX
@@ -1065,7 +1104,7 @@ object DesignStudio {
                         pickedUp = false
                         movedBeforePickup = false
                         handler.removeCallbacks(pickupRunnable)
-                        handler.postDelayed(pickupRunnable, 260L)
+                        if (policy == StudioIdentity.Policy.FULL) handler.postDelayed(pickupRunnable, 260L)
                         true
                     }
                     MotionEvent.ACTION_MOVE -> {
@@ -1199,7 +1238,7 @@ object DesignStudio {
 
         if (v is ViewGroup && depth < 6) {
             for (i in 0 until v.childCount) {
-                walkAndBind(host, v.getChildAt(i), tabKey, "$path.$i", savedMap, density, slop, depth + 1)
+                walkAndBind(host, v.getChildAt(i), tabKey, savedMap, density, slop, depth + 1)
             }
         }
     }
@@ -1224,6 +1263,12 @@ object DesignStudio {
 
     /** Half-screen live Element Inspector that keeps the selected element visible in the upper half. */
     fun showElementInspectorSheet(host: MainActivity, tabKey: String, path: String, target: View) {
+        if (!canEditNow()) { host.toast("Park before editing the design"); return }
+        val policy = StudioNodes.policy(target)
+        if (StudioNodes.key(target) != path || policy == StudioIdentity.Policy.PROTECTED) {
+            host.toast("Protected control or unverified element identity"); return
+        }
+        val full = policy == StudioIdentity.Policy.FULL
         val ui = host.ui
         val density = host.resources.displayMetrics.density
         val screenH = host.resources.displayMetrics.heightPixels
@@ -1265,6 +1310,7 @@ object DesignStudio {
             statusLine?.text = "Node: $tabKey · $path$lk$gp  (Undo: $undoCount · Redo: $redoCount)"
         }
         fun liveApply() {
+            if (!canEditNow()) { host.toast("Park before editing the design"); return }
             if (!pushedThisSession) {
                 pushHistory(host)
                 pushedThisSession = true
@@ -1286,11 +1332,11 @@ object DesignStudio {
             }
         }
 
-        val parentPath = path.substringBeforeLast('.', "")
         val parentView = target.parent as? View
+        val parentPath = parentView?.let { StudioNodes.key(it) }.orEmpty()
 
         val navRow = LinearLayout(ui.ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        if (parentPath.contains('.') && parentView != null) {
+        if (parentPath.isNotEmpty() && parentView != null && StudioNodes.policy(parentView) != StudioIdentity.Policy.PROTECTED) {
             navRow.addView(ui.button("↑ Parent", Ui.Btn.SECONDARY, 32) {
                 dialog?.dismiss()
                 showElementInspectorSheet(host, tabKey, parentPath, parentView)
@@ -1302,9 +1348,11 @@ object DesignStudio {
             val childRow = LinearLayout(ui.ctx).apply { orientation = LinearLayout.HORIZONTAL }
             for (i in 0 until target.childCount.coerceAtMost(8)) {
                 val child = target.getChildAt(i)
+                val childKey = StudioNodes.key(child) ?: continue
+                if (StudioNodes.policy(child) == StudioIdentity.Policy.PROTECTED) continue
                 childRow.addView(ui.button("Child $i", Ui.Btn.SECONDARY, 30) {
                     dialog?.dismiss()
-                    showElementInspectorSheet(host, tabKey, "$path.$i", child)
+                    showElementInspectorSheet(host, tabKey, childKey, child)
                 }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
                     LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(30)).apply { marginEnd = ui.dp(4) })
             }
@@ -1358,6 +1406,12 @@ object DesignStudio {
                 s.bgColor = cp.bgColor
                 s.bgTransparent = cp.bgTransparent
                 s.bgAlphaPct = cp.bgAlphaPct
+                // Copy only appearance to the explicitly selected replacement, never old layout or hide flags.
+                s.bgImagePath = cp.bgImagePath
+                if (target is ImageView) s.imgReplacePath = cp.imgReplacePath
+                if (target is TextView) {
+                    s.textColor = cp.textColor; s.textTexturePath = cp.textTexturePath
+                }
                 s.shadowColor = cp.shadowColor
                 s.shadowSpread = cp.shadowSpread
                 s.shadowX = cp.shadowX
@@ -1472,8 +1526,10 @@ object DesignStudio {
             ),
             statusLine,
         )
+        if (!full) items += ui.text("Appearance only: layout, visibility and hit targets stay protected.", 12f, Palette.WARN)
         if (navRow.childCount > 0) items += navRow
         items += styleActionRow
+        if (full) {
         items += ui.switchRow("Lock Element", "Prevents accidental dragging in Edit Mode", s.locked) {
             s.locked = it
             liveApply()
@@ -1487,6 +1543,7 @@ object DesignStudio {
             weighted = true,
         )
 
+        }
         // Image / Free Icon picker pinned right at the TOP for ImageViews!
         if (target is ImageView) {
             items += ui.hstack(6,
@@ -1518,8 +1575,10 @@ object DesignStudio {
             }
         }
 
-        items += ui.text("Align Inside Parent Div", 12.5f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM)
-        items += alignGrid
+        if (full) {
+            items += ui.text("Align Inside Parent Div", 12.5f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM)
+            items += alignGrid
+        }
 
         fun findSwitchIn(v: View): android.widget.Switch? {
             if (v is android.widget.Switch) return v
@@ -1633,6 +1692,7 @@ object DesignStudio {
                 weighted = true,
             ),
         )
+        if (full) {
         items += sliderRow(ui, "Width (0 = auto)", 0, 380, s.widthDp) { s.widthDp = it; liveApply() }
         items += sliderRow(ui, "Height (0 = auto)", 0, 380, s.heightDp) { s.heightDp = it; liveApply() }
         items += sliderRow(ui, "Padding H", 0, 36, s.padH.coerceAtLeast(0)) { s.padH = it; liveApply() }
@@ -1648,6 +1708,7 @@ object DesignStudio {
         items += sliderRow(ui, "Shadow X (Move)", -16, 16, s.shadowX) { s.shadowX = it; liveApply() }
         items += sliderRow(ui, "Shadow Y (Move)", -16, 16, s.shadowY) { s.shadowY = it; liveApply() }
         items += sliderRow(ui, "Shadow Blur / Depth (Z)", 0, 24, s.shadowZ) { s.shadowZ = it; liveApply() }
+        }
         items += ui.switchRow("Gradient Fill", "Blend background with accent color", s.gradient) { s.gradient = it; liveApply() }
 
         if (target is TextView) {
@@ -1665,14 +1726,14 @@ object DesignStudio {
                 ui.button("Clear Font Tex", Ui.Btn.SECONDARY, 36) { s.textTexturePath = ""; liveApply() },
                 weighted = true,
             )
-            items += sliderRow(ui, "Text Size", 10, 42, if (s.textSizeSp > 0) s.textSizeSp else 15, "sp") { s.textSizeSp = it; liveApply() }
+            if (full) items += sliderRow(ui, "Text Size", 10, 42, if (s.textSizeSp > 0) s.textSizeSp else 15, "sp") { s.textSizeSp = it; liveApply() }
             items += ui.switchRow("Bold Text", null, s.textBold) { s.textBold = it; liveApply() }
             items += ui.switchRow("Uppercase Text", null, s.textUppercase) { s.textUppercase = it; liveApply() }
             items += ui.text("Text Effect", 12.5f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM)
             items += ui.segmented(effects, effects.indexOf(s.textEffect).coerceAtLeast(0), padDp = 6, fill = true) { s.textEffect = effects[it]; liveApply() }
         }
 
-        items += ui.switchRow("Hide Element", "Hides when Edit Mode is turned off", s.hidden) { s.hidden = it; liveApply() }
+        if (full) items += ui.switchRow("Hide Element", "Hides when Edit Mode is turned off", s.hidden) { s.hidden = it; liveApply() }
 
         // Build YT-Music-style collapsible HALF-SCREEN sheet (tap or slide handle bar down to minimize!)
         val d = android.app.Dialog(host)
@@ -1776,6 +1837,7 @@ object DesignStudio {
 
     /** Layers & Groups manager: select any element, lock/unlock or hide/show individuals or whole groups. */
     fun showLayersSheet(host: MainActivity, tabKey: String) {
+        if (!canEditNow()) { host.toast("Park before editing the design"); return }
         val ui = host.ui
         var dialog: android.app.Dialog? = null
         val listHost = ui.vstack(6)
@@ -1795,12 +1857,12 @@ object DesignStudio {
                 listHost.addView(ui.hstack(6,
                     ui.text(if (gName == "Ungrouped") "Ungrouped Layers" else "Group $gName (${entries.size})", 13f, Palette.ACCENT_SOFT, Ui.Weight.BOLD),
                     ui.spring(),
-                    if (gName != "Ungrouped") ui.button(if (allLocked) "Unlock All" else "Lock All", Ui.Btn.SECONDARY, 28) {
+                    if (gName != "Ungrouped" && entries.all { reg[it.key]?.get()?.let { v -> StudioNodes.policy(v) } == StudioIdentity.Policy.FULL }) ui.button(if (allLocked) "Unlock All" else "Lock All", Ui.Btn.SECONDARY, 28) {
                         pushHistory(host)
                         entries.forEach { (p, st) -> saveElementStyle(host, tabKey, p, st.copy(locked = !allLocked), recordHistory = false) }
                         render()
                     }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) } else View(host),
-                    if (gName != "Ungrouped") ui.button(if (allHidden) "Show All" else "Hide All", Ui.Btn.SECONDARY, 28) {
+                    if (gName != "Ungrouped" && entries.all { reg[it.key]?.get()?.let { v -> StudioNodes.policy(v) } == StudioIdentity.Policy.FULL }) ui.button(if (allHidden) "Show All" else "Hide All", Ui.Btn.SECONDARY, 28) {
                         pushHistory(host)
                         entries.forEach { (p, st) -> saveElementStyle(host, tabKey, p, st.copy(hidden = !allHidden), recordHistory = false) }
                         host.reapplyStudioUi()
@@ -1809,7 +1871,8 @@ object DesignStudio {
                 ))
                 for ((p, st) in entries) {
                     val liveV = reg[p]?.get()
-                    val name = liveV?.let { viewLabel(it) } ?: "Node $p"
+                    val policy = liveV?.let { StudioNodes.policy(it) } ?: StudioIdentity.Policy.PROTECTED
+                    val name = liveV?.let { viewLabel(it) } ?: if (StudioIdentity.legacyPositional(p)) "Archived positional style $p" else "Unmatched style ${p.take(35)}"
                     listHost.addView(LinearLayout(ui.ctx).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
@@ -1817,13 +1880,20 @@ object DesignStudio {
                         setPadding(ui.dp(10), ui.dp(6), ui.dp(6), ui.dp(6))
                         addView(ui.text((if (st.locked) "🔒 " else "") + name, 12f, if (st.hidden) Palette.MUTED else Palette.TEXT, Ui.Weight.MEDIUM),
                             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                        if (liveV != null) {
+                        if (liveV != null && policy != StudioIdentity.Policy.PROTECTED) {
                             addView(ui.button("Edit", Ui.Btn.PRIMARY, 28) {
                                 dialog?.dismiss()
                                 showElementInspectorSheet(host, tabKey, p, liveV)
                             }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
                                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(28)).apply { marginEnd = ui.dp(4) })
                         }
+                        if (liveV == null) {
+                            addView(ui.button("Copy", Ui.Btn.SECONDARY, 28) {
+                                styleClipboard = st.copy()
+                                host.toast("Style copied. Select the matching element and Paste.")
+                            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(28)))
+                        }
+                        if (policy == StudioIdentity.Policy.FULL) {
                         addView(ui.button(if (st.locked) "Unlock" else "Lock", Ui.Btn.SECONDARY, 28) {
                             saveElementStyle(host, tabKey, p, st.copy(locked = !st.locked))
                             render()
@@ -1835,6 +1905,7 @@ object DesignStudio {
                             render()
                         }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
                             LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(28)))
+                        }
                     })
                 }
             }
@@ -1842,7 +1913,7 @@ object DesignStudio {
         render()
         dialog = ui.sheet(ui.vstack(10,
             ui.title("Layers · $tabKey", 19f),
-            ui.text("Select any layer to edit, lock/unlock to prevent dragging, or group elements to move them together.", 12f, Palette.MUTED),
+            ui.text("Archived/unmatched styles are kept in export but never attached by guessing. Copy an old style, then select the intended element and Paste to reapply appearance. Protected controls cannot be hidden or moved.", 12f, Palette.MUTED),
             listHost,
             ui.button("Close", Ui.Btn.PRIMARY, 42) { dialog?.dismiss() },
         ))
@@ -1910,19 +1981,15 @@ object DesignStudio {
 
     /** Per-activity customizer sheet opened by the non-overlapping top Studio Bar `⋮`. */
     fun showScreenSheet(host: MainActivity, tab: MainActivity.Tab) {
+        if (!canEditNow()) { host.toast("Park before editing the design"); return }
         val ui = host.ui
         val s = screenStyle(host, tab.name)
         var dialog: android.app.Dialog? = null
         val anims = listOf("none", "fade", "slide_up", "scale_pop", "spring")
         val effects = listOf("none", "shadow", "glow", "bold", "uppercase")
-        val content = ui.vstack(
-            11,
-            ui.title("Customize ${tab.label}", 20f),
-            ui.button(if (editMode) "✓ Exit Edit Mode (Drag / Tap Divs)" else "✎ Turn On Edit Mode (Tap & Drag Any Item)", Ui.Btn.PRIMARY, 46) {
-                editMode = !editMode
-                dialog?.dismiss()
-                host.reapplyStudioUi()
-            },
+        val appearanceControls: List<View> = if (StudioIdentity.ridingSurface(tab.name)) {
+            listOf(ui.text("Ride and Maps protect their navigation and emergency controls from screen-wide overrides. Edit available decorative panels or use the global theme.", 12.5f, Palette.WARN))
+        } else listOf(
             colorRow(ui, "Background Color", s.bgColor) { s.bgColor = it },
             colorRow(ui, "Text Color", s.textColor) { s.textColor = it },
             colorRow(ui, "Accent / Glow Color", s.accentColor) { s.accentColor = it },
@@ -1953,6 +2020,17 @@ object DesignStudio {
                 },
                 weighted = true,
             ),
+        )
+        val content = ui.vstack(
+            11,
+            ui.title("Customize ${tab.label}", 20f),
+            ui.button(if (editMode) "✓ Exit Edit Mode (Drag / Tap Divs)" else "✎ Turn On Edit Mode (Tap & Drag Any Item)", Ui.Btn.PRIMARY, 46) {
+                if (!editMode && !canEditNow()) { host.toast("Park before editing the design"); return@button }
+                editMode = !editMode
+                dialog?.dismiss()
+                host.reapplyStudioUi()
+            },
+            *appearanceControls.toTypedArray(),
             ui.text("Global Studio & Backup", 13f, Palette.MUTED, Ui.Weight.BOLD),
             ui.hstack(6,
                 ui.button("Tokens", Ui.Btn.SECONDARY, 40) { dialog?.dismiss(); showGlobalTokensSheet(host) },
@@ -2047,7 +2125,9 @@ object DesignStudio {
                     setPadding(ui.dp(10), ui.dp(6), ui.dp(8), ui.dp(6))
                     addView(ui.text(HOME_LABELS[key] ?: key, 13f, if (isHidden) Palette.MUTED else Palette.TEXT, Ui.Weight.MEDIUM),
                         LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                    addView(ui.button(if (isHidden) "Show" else "Hide", Ui.Btn.SECONDARY, 32) {
+                    if (key in StudioIdentity.essentialHomeSections) {
+                        addView(ui.text("Protected", 11f, Palette.MUTED), LinearLayout.LayoutParams(ui.dp(64), ui.dp(32)))
+                    } else addView(ui.button(if (isHidden) "Show" else "Hide", Ui.Btn.SECONDARY, 32) {
                         if (isHidden) hidden.remove(key) else hidden.add(key)
                         renderList()
                     }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
@@ -2093,6 +2173,7 @@ object DesignStudio {
     }
 
     fun showTabBarStudioSheet(host: MainActivity) {
+        if (!canEditNow()) { host.toast("Park before editing the design"); return }
         val ui = host.ui
         val screenH = host.resources.displayMetrics.heightPixels
         val sheetH = (screenH * 0.46f).toInt()
@@ -2179,15 +2260,16 @@ object DesignStudio {
 
         val body = ui.vstack(9,
             headerRow,
-            ui.text("Bar is pushed above — tap the bar or any tab/icon/label above to style it directly.", 11.5f, Palette.MUTED),
+            ui.text("Long-press a tab icon above to style it. Tap still navigates; core Ride and Maps labels stay visible.", 11.5f, Palette.MUTED),
+            ui.button("Icon Layers / Archived Styles", Ui.Btn.SECONDARY, 34) { showLayersSheet(host, "_TABBAR_") },
             ui.text("Bar Style", 12.5f, Palette.TEXT_SOFT, Ui.Weight.MEDIUM),
             ui.segmented(styles, styles.indexOf(t.tabStyle).coerceAtLeast(0), padDp = 6, fill = true) { t.tabStyle = styles[it]; applyLive() },
-            ui.switchRow("Show Text Labels", "Hide for clean icon-only bar", t.tabShowLabels) { t.tabShowLabels = it; applyLive() },
+            ui.switchRow("Show Text Labels", "Ride and Maps labels stay visible", t.tabShowLabels) { t.tabShowLabels = it; applyLive() },
             sliderRow(ui, "Bar Corner Radius", 0, 36, t.tabRadius) { t.tabRadius = it; applyLive() },
             sliderRow(ui, "Icon Size", 16, 30, t.tabIconSize) { t.tabIconSize = it; applyLive() },
-            sliderRow(ui, "Tab Padding V", 2, 16, t.tabPadV) { t.tabPadV = it; applyLive() },
+            sliderRow(ui, "Tab Padding V", 4, 16, t.tabPadV) { t.tabPadV = it; applyLive() },
             sliderRow(ui, "Border Width", 0, 4, t.tabBorderW) { t.tabBorderW = it; applyLive() },
-            sliderRow(ui, "Elevation (Z)", 0, 20, t.tabElevation) { t.tabElevation = it; applyLive() },
+            sliderRow(ui, "Elevation (Z)", 0, 16, t.tabElevation) { t.tabElevation = it; applyLive() },
             colorRow(ui, "Bar Background", t.tabBg) { t.tabBg = it; applyLive() },
             colorRow(ui, "Active Pill Bg", t.tabActiveBg) { t.tabActiveBg = it; applyLive() },
             colorRow(ui, "Active Icon/Text", t.tabActiveFg) { t.tabActiveFg = it; applyLive() },
@@ -2268,17 +2350,29 @@ object DesignStudio {
     fun bindTabBarInspector(host: MainActivity, tabBarRoot: View, interactive: Boolean) {
         val density = host.resources.displayMetrics.density
         val savedMap = elementStyles(host, "_TABBAR_")
-        fun walk(v: View, path: String) {
+        StudioNodes.mark(tabBarRoot, "container", StudioIdentity.Policy.PROTECTED)
+        StudioNodes.bind(tabBarRoot, "_TABBAR_", "bottom-nav")
+        liveViewsByTab["_TABBAR_"] = mutableMapOf()
+        fun walk(v: View) {
+            val path = StudioNodes.key(v) ?: return
+            liveViewsByTab["_TABBAR_"]?.put(path, java.lang.ref.WeakReference(v))
             savedMap[path]?.let { applySingleElementStyle(v, it, density) }
-            if (interactive) {
-                v.setOnClickListener {
-                    showElementInspectorSheet(host, "_TABBAR_", path, v)
+            if (interactive && StudioNodes.policy(v) != StudioIdentity.Policy.PROTECTED) {
+                // Keep the ordinary single-tap navigation action reachable during editing.
+                if (v is ImageView) v.setOnClickListener { (v.parent as? View)?.performClick() }
+                v.setOnLongClickListener {
+                    if (!canEditNow()) false
+                    else { showElementInspectorSheet(host, "_TABBAR_", path, v); true }
                 }
+            } else {
+                v.setOnLongClickListener(null)
+                v.isLongClickable = false
+                if (v is ImageView) { v.setOnClickListener(null); v.isClickable = false }
             }
             if (v is ViewGroup) {
-                for (i in 0 until v.childCount) walk(v.getChildAt(i), "$path.$i")
+                for (i in 0 until v.childCount) walk(v.getChildAt(i))
             }
         }
-        walk(tabBarRoot, "bar")
+        walk(tabBarRoot)
     }
 }

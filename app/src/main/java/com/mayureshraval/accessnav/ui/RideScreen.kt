@@ -139,6 +139,7 @@ class RideScreen(host: MainActivity) : Screen(host) {
             addView(statusSlot)
         }
         val header = LinearLayout(ui.ctx).apply {
+            StudioNodes.mark(this, "header-emergency", StudioIdentity.Policy.PROTECTED)
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(ui.dp(4), 0, 0, 0)
@@ -196,10 +197,13 @@ class RideScreen(host: MainActivity) : Screen(host) {
 
 
         val scooterImg = ImageView(ui.ctx).apply {
+            StudioNodes.mark(this, "scooter-artwork")
             setImageResource(R.drawable.img_access_matte_black)
             scaleType = ImageView.ScaleType.FIT_CENTER
             contentDescription = "Suzuki Access 125 Matte Black"
         }
+        StudioNodes.mark(scooterSubText, "scooter-subtitle")
+        StudioNodes.mark(scooterMetaChip, "scooter-meta")
         val scooterLeft = ui.vstack(
             4,
             scooterMetaChip,
@@ -235,13 +239,17 @@ class RideScreen(host: MainActivity) : Screen(host) {
             "ride" to rideCard,
             "month" to monthCard.view,
         )
+        for ((section, node) in sections) {
+            StudioNodes.mark(node, "home-$section", if (section in StudioIdentity.essentialHomeSections)
+                StudioIdentity.Policy.PROTECTED else StudioIdentity.Policy.APPEARANCE_ONLY)
+        }
         val dt = DesignStudio.tokens(host)
         val ordered = ArrayList<View>()
         ordered += header
         for (key in dt.homeOrder) {
             val v = sections[key] ?: continue
             v.tag = "home:$key"
-            if (key in dt.homeHidden) v.visibility = View.GONE
+            if (key in StudioIdentity.safeHomeHidden(dt.homeHidden)) v.visibility = View.GONE
             ordered += v
         }
         sections.forEach { (k, v) ->
