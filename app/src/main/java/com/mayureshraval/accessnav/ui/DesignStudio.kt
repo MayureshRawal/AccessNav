@@ -300,6 +300,7 @@ object DesignStudio {
                     "• Replaced images, textures & Free Icons\n" +
                     "• Locks, Layer Groups & hidden elements\n" +
                     "• Home order & Bottom Bar layout/icons\n\n" +
+                    "Export a portable Style Pack or keep your original artwork before resetting.\n\n" +
                     "Your trips, odometer, RoadSense logs, offline maps, and API keys will NOT be touched."
             )
             .setNegativeButton("Cancel", null)
@@ -343,6 +344,7 @@ object DesignStudio {
         p.customThemeSecondary = 0
         p.customThemeHighlight = 0
         p.fontStyle = "system"
+        p.customFontPath = null
         p.fontSizeScale = 1f
         p.fontOpacity = 1f
         p.fontLineSpacing = 1f
@@ -563,68 +565,212 @@ object DesignStudio {
 
     // ---- Cloud (Google Drive) & Offline Theme Pack Export / Import ---------
 
-    fun exportBundleJson(ctx: Context, prefs: Prefs): String {
-        val root = JSONObject()
-        root.put("format", "accessnav_style_pack")
-        root.put("version", 1)
-        root.put("exportedAt", System.currentTimeMillis())
-        root.put("theme", prefs.theme)
-        root.put("visualTheme", prefs.visualTheme)
-        root.put("accent", prefs.accent)
-        root.put("themeIntensity", prefs.themeIntensity)
-        root.put("themeDecorations", prefs.themeDecorations)
-        root.put("tokens", encodeTokens(tokens(ctx)))
-        val screensObj = JSONObject()
-        val elementsObj = JSONObject()
-        for (tab in DEFAULT_TAB_ORDER) {
-            screensObj.put(tab, encodeScreenStyle(screenStyle(ctx, tab)))
+    /** Snapshot on the UI thread, before the document picker or background encoding. */
+    fun stylePackSnapshot(ctx: Context, prefs: Prefs): JSONObject {
+        val g = prefs.studioVisualSettings()
+        return JSONObject(captureState(ctx)).apply {
+            put("exportedAt", System.currentTimeMillis())
+            put("theme", g.theme); put("visualTheme", g.visualTheme); put("accent", g.accent)
+            put("themeIntensity", g.intensity); put("themeDecorations", g.decorations)
+            put("themeImage", g.themeImage.orEmpty()); put("themeColors", g.themeColors.orEmpty())
+            put("themeLightText", g.lightText); put("themeBackground", g.background)
+            put("themeSecondary", g.secondary); put("themeHighlight", g.highlight)
+            put("fontStyle", g.fontStyle); put("fontFile", g.fontPath.orEmpty())
+            put("fontSize", g.fontSize.toDouble()); put("fontOpacity", g.fontOpacity.toDouble())
+            put("fontSpacing", g.fontSpacing.toDouble()); put("fontLetterSpacing", g.fontLetterSpacing.toDouble())
+            put("appIconColor", g.appIconColor)
         }
-        for (key in ALL_ELEMENT_KEYS) {
-            val elMap = elementStyles(ctx, key)
-            if (elMap.isNotEmpty()) {
-                val m = JSONObject()
-                elMap.forEach { (k, v) -> m.put(k, encodeElementStyle(v)) }
-                elementsObj.put(key, m)
-            }
-        }
-        root.put("screens", screensObj)
-        root.put("elements", elementsObj)
-        return root.toString(2)
     }
 
-    fun importBundleJson(ctx: Context, prefs: Prefs, raw: String): Boolean {
-        return runCatching {
-            val root = JSONObject(raw)
-            if (root.optString("format") != "accessnav_style_pack") return false
-            if (root.has("theme")) prefs.theme = root.getInt("theme")
-            if (root.has("visualTheme")) prefs.visualTheme = root.getInt("visualTheme")
-            if (root.has("accent")) prefs.accent = root.getString("accent")
-            if (root.has("themeIntensity")) prefs.themeIntensity = root.getInt("themeIntensity")
-            if (root.has("themeDecorations")) prefs.themeDecorations = root.getBoolean("themeDecorations")
-            root.optJSONObject("tokens")?.let { saveTokens(ctx, parseTokens(it)) }
-            root.optJSONObject("screens")?.let { sObj ->
-                val it = sObj.keys()
-                while (it.hasNext()) {
-                    val tab = it.next()
-                    saveScreenStyle(ctx, tab, parseScreenStyle(sObj.getJSONObject(tab)))
-                }
+    private fun validatePackAsset(ctx: Context, kind: String, data: ByteArray) {
+        if (kind == "image") {
+            val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size, options)
+            require(options.outWidth in 1..4096 && options.outHeight in 1..4096 &&
+                options.outWidth.toLong() * options.outHeight <= 12_000_000) {
+                "Use a valid image up to 4096 pixels per side and 12 megapixels"
             }
-            root.optJSONObject("elements")?.let { eObj ->
-                val it = eObj.keys()
-                while (it.hasNext()) {
-                    val tab = it.next()
-                    val mObj = eObj.getJSONObject(tab)
-                    val map = mutableMapOf<String, ElementStyle>()
-                    val mk = mObj.keys()
-                    while (mk.hasNext()) {
-                        val path = mk.next()
-                        map[path] = parseElementStyle(mObj.getJSONObject(path))
+            val bitmap = android.graphics.BitmapFactory.decodeByteArray(
+                data, 0, data.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = 4 },
+            ) ?: throw IllegalArgumentException("Invalid style image")
+            bitmap.recycle()
+        } else {
+            val temp = java.io.File.createTempFile("studio-font-", ".font", ctx.cacheDir)
+            try {
+                temp.writeBytes(data)
+                Typeface.createFromFile(temp)
+            } finally { temp.delete() }
+        }
+    }
+
+    private fun textureDirectory(ctx: Context) = java.io.File(ctx.filesDir, "studio_textures")
+
+    fun exportBundleJson(ctx: Context, snapshot: JSONObject): String {
+        require(snapshot.optString("fontStyle") != "custom" || snapshot.optString("fontFile").isNotBlank()) {
+            "Custom font is unavailable. Select it again."
+        }
+        return StylePackCodec.export(snapshot, textureDirectory(ctx), { key, path ->
+            if (key == "themeImage") {
+                val uri = Uri.parse(path)
+                if (uri.scheme == "file") {
+                    val file = requireNotNull(StylePackCodec.ownedArtwork(uri.path.orEmpty(), textureDirectory(ctx))) {
+                        "Custom wallpaper is not available. Select it again before exporting."
                     }
-                    saveElementStyles(ctx, tab, map)
+                    file.inputStream().use { StylePackCodec.readBounded(it, StylePackCodec.MAX_ASSET_BYTES) }
+                } else {
+                    require(uri.scheme == "content") { "Unsupported custom wallpaper source" }
+                    val stream = requireNotNull(ctx.contentResolver.openInputStream(uri)) {
+                        "Custom wallpaper is not available. Select it again before exporting."
+                    }
+                    stream.use { StylePackCodec.readBounded(it, StylePackCodec.MAX_ASSET_BYTES) }
+                }
+            } else {
+                val file = java.io.File(path).canonicalFile
+                val imported = StylePackCodec.ownedArtwork(path, textureDirectory(ctx))
+                val oldFont = file.parentFile == ctx.filesDir.canonicalFile &&
+                    file.name in listOf("rider-custom-font.ttf", "rider-custom-font.otf", "rider-custom-font.ttc")
+                require(file.isFile && (imported != null || oldFont)) { "Custom font is unavailable. Select it again." }
+                file.inputStream().use { StylePackCodec.readBounded(it, StylePackCodec.MAX_ASSET_BYTES) }
+            }
+        }, { kind, data -> validatePackAsset(ctx, kind, data) })
+    }
+
+    internal fun prepareStylePack(ctx: Context, raw: String): StylePackCodec.Prepared =
+        StylePackCodec.prepare(raw, textureDirectory(ctx)) { kind, data -> validatePackAsset(ctx, kind, data) }
+
+    /** Parse and validate every style first, then commit explicit style-only keys.
+     * Keep both preference snapshots for rollback if a storage write fails. */
+    internal fun applyPreparedStylePack(ctx: Context, prefs: Prefs, pack: StylePackCodec.Prepared): Int {
+        val root = pack.root
+        val isPortable = root.optInt("version", 1) == StylePackCodec.VERSION
+        val old = prefs.studioVisualSettings()
+        val studio = sp(ctx)
+        val oldStudio = studio.all
+        val oldTokens = cached
+        var studioTouched = false
+        var visualTouched = false
+        try {
+            fun optionalObject(key: String): JSONObject? =
+                if (root.has(key)) root.getJSONObject(key) else null
+            fun int(key: String, fallback: Int): Int {
+                if (!root.has(key)) return fallback
+                val n = root.get(key) as? Number ?: error("Invalid " + key)
+                require(n.toDouble().isFinite() && n.toDouble() == n.toInt().toDouble()) { "Invalid " + key }
+                return n.toInt()
+            }
+            fun str(key: String, fallback: String): String =
+                if (!root.has(key)) fallback else (root.get(key) as? String ?: error("Invalid " + key))
+            fun bool(key: String, fallback: Boolean): Boolean =
+                if (!root.has(key)) fallback else (root.get(key) as? Boolean ?: error("Invalid " + key))
+            fun float(key: String, fallback: Float): Float {
+                if (!root.has(key)) return fallback
+                val v = (root.get(key) as? Number ?: error("Invalid " + key)).toFloat()
+                require(v.isFinite()) { "Invalid " + key }
+                return v
+            }
+            val newVisual = old.copy(
+                theme = int("theme", old.theme), visualTheme = int("visualTheme", old.visualTheme),
+                accent = str("accent", old.accent), intensity = int("themeIntensity", old.intensity),
+                decorations = bool("themeDecorations", old.decorations),
+                themeImage = if (isPortable) str("themeImage", "").takeIf { it.isNotBlank() }?.let {
+                    Uri.fromFile(java.io.File(it)).toString()
+                } else old.themeImage,
+                themeColors = if (isPortable) str("themeColors", "").takeIf { it.isNotBlank() } else old.themeColors,
+                lightText = if (isPortable) bool("themeLightText", true) else old.lightText,
+                background = if (isPortable) int("themeBackground", 0) else old.background,
+                secondary = if (isPortable) int("themeSecondary", 0) else old.secondary,
+                highlight = if (isPortable) int("themeHighlight", 0) else old.highlight,
+                fontStyle = if (isPortable) str("fontStyle", "system") else old.fontStyle,
+                fontPath = if (isPortable) str("fontFile", "").takeIf { it.isNotBlank() } else old.fontPath,
+                fontSize = if (isPortable) float("fontSize", 1f) else old.fontSize,
+                fontOpacity = if (isPortable) float("fontOpacity", 1f) else old.fontOpacity,
+                fontSpacing = if (isPortable) float("fontSpacing", 1.15f) else old.fontSpacing,
+                fontLetterSpacing = if (isPortable) float("fontLetterSpacing", 0f) else old.fontLetterSpacing,
+                appIconColor = if (isPortable) str("appIconColor", "auto") else old.appIconColor,
+            )
+            require(!isPortable || newVisual.fontStyle != "custom" || newVisual.fontPath != null) {
+                "Custom typeface is missing"
+            }
+            if (isPortable) require(listOf("tokens", "screens", "elements", "theme", "visualTheme", "accent",
+                "themeIntensity", "themeDecorations", "themeImage", "themeColors", "themeLightText",
+                "themeBackground", "themeSecondary", "themeHighlight", "fontStyle", "fontFile",
+                "fontSize", "fontOpacity", "fontSpacing", "fontLetterSpacing", "appIconColor").all { root.has(it) }) {
+                "Incomplete portable style pack"
+            }
+            val tokensObj = optionalObject("tokens")
+            val newTokens = tokensObj?.let { validateStyleObject(it, encodeTokens(Tokens())); parseTokens(it) }
+                ?: Tokens()
+            newTokens.tabOrder = newTokens.tabOrder.distinct()
+            newTokens.homeOrder = newTokens.homeOrder.distinct()
+            val screensObj = optionalObject("screens")
+            val elementsObj = optionalObject("elements")
+            if (screensObj != null) require(screensObj.keys().asSequence().all { it in DEFAULT_TAB_ORDER }) {
+                "Unknown screen in style pack"
+            }
+            if (elementsObj != null) require(elementsObj.keys().asSequence().all { it in ALL_ELEMENT_KEYS }) {
+                "Unknown element screen in style pack"
+            }
+            val editor = studio.edit().clear().putString(K_TOKENS, encodeTokens(newTokens).toString())
+            for (tab in DEFAULT_TAB_ORDER) if (screensObj?.has(tab) == true) {
+                val obj = screensObj.getJSONObject(tab)
+                validateStyleObject(obj, encodeScreenStyle(ScreenStyle()))
+                editor.putString(K_SCREEN_PREFIX + tab, encodeScreenStyle(parseScreenStyle(obj)).toString())
+            }
+            for (tab in ALL_ELEMENT_KEYS) if (elementsObj?.has(tab) == true) {
+                val source = elementsObj.getJSONObject(tab)
+                require(source.length() <= 3000) { "Too many element overrides" }
+                val entries = JSONObject()
+                for (path in source.keys()) {
+                    require(path.length in 1..256) { "Invalid element identifier" }
+                    val obj = source.getJSONObject(path)
+                    validateStyleObject(obj, encodeElementStyle(ElementStyle()))
+                    entries.put(path, encodeElementStyle(parseElementStyle(obj)))
+                }
+                editor.putString(K_ELEMENTS_PREFIX + tab, entries.toString())
+            }
+            studioTouched = true
+            check(editor.commit()) { "Could not save Studio settings" }
+            visualTouched = true
+            check(prefs.applyStudioVisualSettings(newVisual)) { "Could not save visual settings" }
+            cached = newTokens
+            undoStack.clear(); redoStack.clear()
+            styleClipboard = null
+            return pack.missing
+        } catch (e: Exception) {
+            if (visualTouched) prefs.applyStudioVisualSettings(old)
+            if (studioTouched) {
+                // Studio stores strings only. Do not clear the user's broader Prefs file.
+                val rollback = studio.edit().clear()
+                oldStudio.forEach { (key, value) -> if (value is String) rollback.putString(key, value) }
+                rollback.commit()
+            }
+            cached = oldTokens
+            pack.discard()
+            throw e
+        }
+    }
+
+    /** Reject malformed field types and oversized layout values before committing. */
+    private fun validateStyleObject(obj: JSONObject, template: JSONObject) {
+        val colorKeys = setOf("bg", "fg", "ac", "bc", "shc", "tabBg", "tabABg", "tabAFg", "tabIFg")
+        for (key in obj.keys()) {
+            if (!template.has(key)) continue // tolerate additive fields from older compatible packs
+            val value = obj.get(key)
+            val expected = template.get(key)
+            when (expected) {
+                is Boolean -> require(value is Boolean) { "Invalid style flag: " + key }
+                is Number -> {
+                    val n = (value as? Number)?.toDouble() ?: error("Invalid style number: " + key)
+                    require(n.isFinite() && (if (key in colorKeys) n in Int.MIN_VALUE.toDouble()..Int.MAX_VALUE.toDouble()
+                        else n in -10000.0..10000.0)) { "Invalid style value: " + key }
+                }
+                is String -> require(value is String && value.length <= 4096) { "Invalid style text: " + key }
+                is JSONArray -> {
+                    require(value is JSONArray && value.length() <= 100) { "Invalid style list: " + key }
+                    for (i in 0 until value.length()) require(value.get(i) is String) { "Invalid style list entry" }
                 }
             }
-            true
-        }.getOrDefault(false)
+        }
     }
 
     // ---- Native CRED-style drawable & motion builders ----------------------
