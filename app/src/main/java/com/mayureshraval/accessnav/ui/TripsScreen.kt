@@ -90,6 +90,7 @@ class TripsScreen(host: MainActivity) : Screen(host) {
     private var hasRendered = false
     private var thumbnailEpoch = 0
     private var forceRowsRefresh = false
+    private var hiddenStudioKeys: Set<String> = emptySet()
     private val thumbnails = LruCache<ThumbKey, TripThumb>(128)
     private val pendingThumbs = mutableMapOf<ThumbKey, MutableList<WeakReference<RideRow>>>()
     // Keep Studio's original hierarchy for editing and active per-element overrides.
@@ -400,6 +401,8 @@ class TripsScreen(host: MainActivity) : Screen(host) {
                 scrolling.setSelectionFromTop(if (anchor >= 0) anchor + 1 else first.coerceAtMost(currentRows.size + 1), top)
             }
         } else {
+            // Resolve visibility preferences once, not once per async route callback.
+            hiddenStudioKeys = DesignStudio.elementStyles(host, "TRIPS").filterValues { it.hidden }.keys.toSet()
             list.removeAllViews()
             currentRows.forEach { item ->
                 list.addView(when (item) {
@@ -660,7 +663,9 @@ class TripsScreen(host: MainActivity) : Screen(host) {
             if (key != forKey) return // A recycled view may now represent a different ride.
             val t = trip ?: return
             thumb.setThumb(data.takeIf { it.hasRoute })
-            val visibility = if (data.hasRoute) View.VISIBLE else View.GONE
+            val hiddenByStudio = studioLayout && !DesignStudio.editMode &&
+                StudioIdentity.stable("trips", "history-ride-${t.id}-route") in hiddenStudioKeys
+            val visibility = if (data.hasRoute && !hiddenByStudio) View.VISIBLE else View.GONE
             if (thumb.visibility != visibility) thumb.visibility = visibility
             val routeStatus = when {
                 data.hasRoute -> null
