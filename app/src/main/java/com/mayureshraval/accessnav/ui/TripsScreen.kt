@@ -6,6 +6,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.Switch
+import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.ListView
 import android.widget.TextView
@@ -65,12 +66,14 @@ class TripsScreen(host: MainActivity) : Screen(host) {
             }
         })
     }
-    private val empty = ui.text("", 14f, Palette.MUTED).apply {
+    private val empty = ui.text("Loading rides…", 14f, Palette.MUTED).apply {
         gravity = Gravity.CENTER
         setPadding(ui.dp(16), ui.dp(32), ui.dp(16), ui.dp(32))
     }
     private val main = Handler(Looper.getMainLooper())
     private var visible = false
+    private var scrollingHistory = false
+    private var deferredHistory: HistorySnapshot? = null
     private var requested = false
     private var loadingSnapshot = false
     private val loadHistoryJob = Runnable { loadHistory() }
@@ -176,6 +179,24 @@ class TripsScreen(host: MainActivity) : Screen(host) {
                 addHeaderView(ui.vstack(gap, *top), null, false)
                 addFooterView(ui.vstack(gap, *bottom), null, false)
                 adapter = historyAdapter
+                setOnItemClickListener { _, _, position, _ ->
+                    (currentRows.getOrNull(position - headerViewsCount) as? TripHistoryRow.Ride)?.let {
+                        host.showTrip(it.trip.id)
+                    }
+                }
+                setOnScrollListener(object : AbsListView.OnScrollListener {
+                    override fun onScrollStateChanged(view: AbsListView, state: Int) {
+                        scrollingHistory = state != AbsListView.OnScrollListener.SCROLL_STATE_IDLE
+                        if (!scrollingHistory && visible) {
+                            val pending = deferredHistory
+                            deferredHistory = null
+                            if (pending != null && pending.starred == starredOnly) applyHistory(pending)
+                            // Route thumbnails discovered during a fling update only once motion stops.
+                            for (i in 0 until view.childCount) (view.getChildAt(i) as? RideRow)?.showCachedThumb()
+                        }
+                    }
+                    override fun onScroll(view: AbsListView, first: Int, visible: Int, total: Int) = Unit
+                })
             }
         }
     }
@@ -261,6 +282,8 @@ class TripsScreen(host: MainActivity) : Screen(host) {
 
     override fun onHide() {
         visible = false
+        scrollingHistory = false
+        deferredHistory = null
         requested = false
         main.removeCallbacks(loadHistoryJob)
         TripStore.removeListener(changed)
@@ -305,7 +328,13 @@ class TripsScreen(host: MainActivity) : Screen(host) {
             main.post {
                 loadingSnapshot = false
                 if (visible && !host.isFinishing && !host.isDestroyed && filtering == starredOnly) {
-                    result.onSuccess { applyHistory(it) }
+                    result.onSuccess { data ->
+                        if (scrollingHistory && hasRendered && data.starred == currentFilter) deferredHistory = data
+                        else {
+                            deferredHistory = null
+                            applyHistory(data)
+                        }
+                    }
                         .onFailure { com.mayureshraval.accessnav.util.AppLog.d("Trips", "History refresh failed: $it") }
                     // The trip store is warm now; retrying old place names won't cold-read trips on the UI thread.
                     TripLog.retryPlaces(host)
@@ -349,7 +378,7 @@ class TripsScreen(host: MainActivity) : Screen(host) {
             data.price == currentFuelPrice && data.is24 == current24Hour && data.starred == currentFilter) return
         val scrolling = historyView
         val first = scrolling?.firstVisiblePosition ?: 0
-        val top = scrolling?.getChildAt(0)?.top ?: 0
+        val top = scrolling?.let { (it.getChildAt(0)?.top ?: it.paddingTop) - it.paddingTop } ?: 0
         val oldAnchor = currentRows.getOrNull(first - 1)?.stableId
         val sameFilter = hasRendered && currentFilter == data.starred
         currentRows = data.rows
@@ -480,7 +509,10 @@ class TripsScreen(host: MainActivity) : Screen(host) {
             main.post {
                 if (epoch != thumbnailEpoch) return@post
                 thumbnails.put(key, thumb)
-                pendingThumbs.remove(key).orEmpty().forEach { it.get()?.showThumb(key, thumb) }
+                val waiters = pendingThumbs.remove(key).orEmpty()
+                if (historyView == null || !scrollingHistory) {
+                    waiters.forEach { it.get()?.showThumb(key, thumb) }
+                }
             }
         }
     }
@@ -586,6 +618,11 @@ class TripsScreen(host: MainActivity) : Screen(host) {
                 StudioNodes.mark(topSpeedText, "$base-top")
             }
             requestThumb(t, this)
+        }
+
+        fun showCachedThumb() {
+            val current = key ?: return
+            thumbnails.get(current)?.let { showThumb(current, it) }
         }
 
         fun showThumb(forKey: ThumbKey, data: TripThumb) {
