@@ -48,6 +48,37 @@ class ThemeIntegrationTest {
         }
     }
 
+    @Test fun panelsUseDistinctSemanticCompositionsWithoutChangingThemeOrElementIdentity() {
+        assertEquals(PanelVariant.ROUTE, PanelVariant.fromHint("Navigation"))
+        assertEquals(PanelVariant.TELEMETRY, PanelVariant.fromHint("Fuel range"))
+        assertEquals(PanelVariant.CONTROLS, PanelVariant.fromHint("Map settings"))
+        assertEquals(PanelVariant.PERSONAL, PanelVariant.fromHint("Appearance"))
+        assertEquals(4, listOf("Navigation", "Fuel range", "Map settings", "Appearance")
+            .map { PanelVariant.fromHint(it) }.toSet().size)
+        assertEquals(PanelVariant.fromHint("custom title 123"), PanelVariant.fromHint("Custom Title 456"))
+        assertEquals(PanelVariant.DEFAULT, PanelVariant.fromHint(null))
+        assertEquals(PanelVariant.DEFAULT, PanelVariant.fromHint("123"))
+    }
+
+    @Test fun panelArtworkLeavesCentralContentQuietAndSmallPanelsBare() {
+        assertEquals(null, contentPanelBounds(68f, 32f, false))
+        for (width in listOf(120f, 180f, 360f, 720f)) {
+            for (height in listOf(80f, 160f, 440f)) {
+                val card = requireNotNull(contentPanelBounds(width, height, false))
+                val group = requireNotNull(contentPanelBounds(width, height, true))
+                for (bounds in listOf(card, group)) {
+                    assertTrue(bounds.left >= width * .68f)
+                    assertTrue(bounds.left + bounds.width <= width)
+                    assertTrue(bounds.top >= 0f)
+                    assertTrue(bounds.top + bounds.height <= height)
+                    assertTrue(bounds.height <= height * .21f)
+                }
+                assertTrue(card.top + card.height < height * .5f)
+                assertTrue(group.top > height * .5f)
+            }
+        }
+    }
+
     @Test fun everyDesignAccentSupportsReadableButtonsInEveryMode() {
         for (style in VisualTheme.entries) for (mode in Palette.Mode.entries) {
             val palette = style.accentFor(mode, mode == Palette.Mode.LIGHT || mode == Palette.Mode.PAPER)

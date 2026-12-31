@@ -392,7 +392,8 @@ class Ui(val ctx: Context) {
 
     internal fun themedSurface(
         color: Int, radiusDp: Int, role: PanelRole, stroke: Int? = Palette.BORDER,
-    ): Drawable = ThemeDecor.drawable(density, color, radiusDp.toFloat(), stroke, role)
+        variant: PanelVariant = PanelVariant.DEFAULT,
+    ): Drawable = ThemeDecor.drawable(density, color, radiusDp.toFloat(), stroke, role, variant = variant)
         ?: rounded(color, radiusDp, stroke)
 
     internal fun themedPressable(
@@ -707,7 +708,29 @@ class Ui(val ctx: Context) {
         layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
     }
 
-    fun card(vararg views: View, gapDp: Int = 12, padDp: Int = 16, radiusDp: Int = 20): LinearLayout {
+    /**
+     * A card's existing heading is a decorative hint only: stable across sibling reordering and
+     * independent of Studio's style IDs. Callers without a clear textual title can pass a fixed key.
+     * Never read editable text fields or use a global counter (which changes on screen rebuild).
+     */
+    private fun panelVariant(views: Array<out View>, artworkKey: String?): PanelVariant {
+        if (artworkKey != null) return PanelVariant.fromHint(artworkKey)
+        fun heading(view: View, depth: Int): String? {
+            if (depth > 4 || view is EditText || view.visibility == View.GONE) return null
+            if (view is TextView && view !is Button && view !is Switch) {
+                val label = view.text?.toString()?.lineSequence()?.firstOrNull()?.trim().orEmpty()
+                if (label.length in 2..96 && label.any(Char::isLetter) && !label.first().isDigit()) return label
+            }
+            if (view is ViewGroup) for (i in 0 until view.childCount) {
+                heading(view.getChildAt(i), depth + 1)?.let { return it }
+            }
+            return null
+        }
+        return PanelVariant.fromHint(views.firstNotNullOfOrNull { heading(it, 0) })
+    }
+
+    fun card(vararg views: View, gapDp: Int = 12, padDp: Int = 16, radiusDp: Int = 20,
+             artworkKey: String? = null): LinearLayout {
         val dt = DesignStudio.tokens(ctx)
         val effectiveGap = if (dt.cardEnabled) dt.cardGap else gapDp
         val effectivePad = if (dt.cardEnabled) dt.cardPad else padDp
@@ -718,6 +741,9 @@ class Ui(val ctx: Context) {
                     density, Palette.SURFACE, endCol, dt.cardRadius, dt.cardBorderW, Palette.BORDER,
                     dt.cardShadowX, dt.cardShadowY, dt.cardElevation,
                 )
+            } else if (ThemeDecor.design != null) {
+                themedSurface(Palette.SURFACE, radiusDp, PanelRole.CARD,
+                    variant = panelVariant(views, artworkKey))
             } else {
                 cardSurface(Palette.SURFACE, radiusDp, Palette.BORDER)
             }
@@ -734,9 +760,10 @@ class Ui(val ctx: Context) {
     }
 
     /** A card of rows separated by hairlines. */
-    fun listCard(vararg rows: View): LinearLayout = LinearLayout(ctx).apply {
+    fun listCard(vararg rows: View, artworkKey: String? = null): LinearLayout = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
-        background = if (ThemeDecor.design != null) themedSurface(Palette.SURFACE, 18, PanelRole.GROUP)
+        background = if (ThemeDecor.design != null) themedSurface(Palette.SURFACE, 18, PanelRole.GROUP,
+            variant = panelVariant(rows, artworkKey))
             else cardSurface(Palette.SURFACE, 20, Palette.BORDER)
         if (Palette.surfaceStyle == Palette.SurfaceStyle.NEUMORPHISM ||
             Palette.surfaceStyle == Palette.SurfaceStyle.SKEUOMORPHISM ||

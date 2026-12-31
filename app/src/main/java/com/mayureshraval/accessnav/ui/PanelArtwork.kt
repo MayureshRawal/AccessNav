@@ -26,12 +26,59 @@ internal val PanelRole.artworkKind: PanelArtworkKind
         PanelRole.CHOOSER, PanelRole.ICON, PanelRole.BUTTON, PanelRole.ROW -> PanelArtworkKind.BARE
     }
 
+/**
+ * A content panel uses one of four complementary compositions within the same graphic theme.
+ * This intentionally varies the artwork geometry, not the selected accent or typography.
+ * The source labels only select a composition; no view identity or stored theme keys depend on them.
+ */
+internal enum class PanelVariant {
+    DEFAULT, ROUTE, TELEMETRY, CONTROLS, PERSONAL;
+
+    companion object {
+        private val routeWords = setOf("navigation", "navigate", "map", "maps", "route", "routes", "trip", "trips", "ride", "traffic", "replay", "offline", "journey")
+        private val telemetryWords = setOf("fuel", "range", "reserve", "speed", "odometer", "mileage", "distance", "stats", "statistics", "total", "month", "day", "battery", "voltage", "roadsense", "calibration", "economy")
+        private val controlsWords = setOf("setting", "settings", "control", "controls", "notifications", "permission", "permissions", "voice", "calls", "call", "messages", "message", "alerts", "backup", "restore", "connection", "bluetooth", "sound", "audio")
+        private val personalWords = setOf("rider", "profile", "appearance", "theme", "design", "studio", "font", "bike", "scooter", "avatar", "wallpaper", "icon")
+        private val wordPattern = Regex("[a-z]+")
+
+        fun fromHint(hint: String?): PanelVariant {
+            val clean = hint?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
+            if (clean.isEmpty()) return DEFAULT
+            val words = wordPattern.findAll(clean).map { it.value }.toSet()
+            if (words.isEmpty()) return DEFAULT
+            return when {
+                words.any { it in controlsWords } -> CONTROLS
+                words.any { it in telemetryWords } -> TELEMETRY
+                words.any { it in routeWords } -> ROUTE
+                words.any { it in personalWords } -> PERSONAL
+                else -> {
+                    // Stable fallback for other static labels; unlike view order it is unaffected by
+                    // inserting or reordering sibling cards. Ignore numbers in changing summaries.
+                    val index = Math.floorMod(words.joinToString(" ").hashCode(), 4)
+                    entries[index + 1]
+                }
+            }
+        }
+    }
+}
+
+/** Decorative region in dp; tiny panels stay bare, and the central text area remains unpainted. */
+internal data class PanelArtBounds(val left: Float, val top: Float, val width: Float, val height: Float)
+
+internal fun contentPanelBounds(width: Float, height: Float, group: Boolean): PanelArtBounds? {
+    val w = min(width * .22f, if (group) 64f else 58f)
+    val h = min(height * .21f, if (group) 28f else 25f)
+    if (w < 17f || h < 9f) return null
+    return PanelArtBounds(width - w - 9f, if (group) height - h - 7f else 8f, w, h)
+}
+
 /** Builds bounded, cached paths once per surface size. Positions are in dp so a wide card never stretches the art. */
 internal class PanelArtwork(
     private val style: VisualTheme,
     private val kind: PanelArtworkKind,
     private val width: Float,
     private val height: Float,
+    private val variant: PanelVariant = PanelVariant.DEFAULT,
 ) {
     val shapes = Path()
     val lines = Path()
@@ -42,8 +89,8 @@ internal class PanelArtwork(
         when (kind) {
             PanelArtworkKind.EMBLEM -> emblem()
             PanelArtworkKind.PROFILE -> profile()
-            PanelArtworkKind.GROUP_EDGE -> groupEdge()
-            PanelArtworkKind.CARD_CORNER -> cardCorner()
+            PanelArtworkKind.GROUP_EDGE -> if (variant == PanelVariant.DEFAULT) groupEdge() else contentPanel()
+            PanelArtworkKind.CARD_CORNER -> if (variant == PanelVariant.DEFAULT) cardCorner() else contentPanel()
             PanelArtworkKind.KEYLINE -> Unit
             PanelArtworkKind.ACTIVE_MARK -> activeMark()
             PanelArtworkKind.GAUGE -> gauge()
@@ -431,6 +478,201 @@ internal class PanelArtwork(
                 line(lines, x - 2, y - 4, x + 5, y + 2)
                 circle(points, x - 2, y - 4, 2f)
             }
+        }
+    }
+
+    /**
+     * Keep four independent compositions in the right-side trim of content panels. A group uses
+     * the lower corner; a regular card uses the upper one. Their decorations never fill the
+     * whole panel or re-use a header emblem. Geometry is expressed in a local bounded box.
+     */
+    private fun contentPanel() {
+        val bounds = contentPanelBounds(width, height, kind == PanelArtworkKind.GROUP_EDGE) ?: return
+        val w = bounds.width
+        val h = bounds.height
+        val left = bounds.left
+        val top = bounds.top
+        fun x(u: Float) = left + w * u
+        fun y(v: Float) = top + h * v
+        fun segment(u: Float, v: Float, u2: Float, v2: Float, target: Path = lines) =
+            line(target, x(u), y(v), x(u2), y(v2))
+        fun dot(u: Float, v: Float, r: Float = 1.6f, target: Path = points) =
+            circle(target, x(u), y(v), min(r, h * .13f))
+        fun block(u: Float, v: Float, u2: Float, v2: Float, target: Path = shapes, rounded: Boolean = false) {
+            if (rounded) target.addRoundRect(x(u), y(v), x(u2), y(v2), 2f, 2f, Path.Direction.CW)
+            else target.addRect(x(u), y(v), x(u2), y(v2), Path.Direction.CW)
+        }
+        fun ribbon(u: Float, v: Float, u2: Float, v2: Float, thickness: Float, target: Path = shapes) =
+            stripe(target, x(u), y(v), x(u2), y(v2), thickness)
+        fun arc(u: Float, v: Float, u2: Float, v2: Float, bend: Float = .0f, target: Path = lines) {
+            target.moveTo(x(u), y(v))
+            target.quadTo(x((u + u2) / 2), y(bend), x(u2), y(v2))
+        }
+        fun angular(u: Float, v: Float, midU: Float, midV: Float, endU: Float, endV: Float) {
+            lines.moveTo(x(u), y(v))
+            lines.lineTo(x(midU), y(midV))
+            lines.lineTo(x(endU), y(endV))
+        }
+
+        when (variant) {
+            PanelVariant.ROUTE -> when (style) {
+                VisualTheme.Y2K_FUTURISM -> {
+                    arc(.08f, .76f, .86f, .30f, -.1f); arc(.24f, .90f, .96f, .38f, .12f)
+                }
+                VisualTheme.K_DESIGN -> {
+                    angular(.06f, .68f, .42f, .34f, .9f, .34f); dot(.42f, .34f, 2.6f); dot(.90f, .34f)
+                }
+                VisualTheme.HALFTONE -> {
+                    ribbon(.12f, .91f, .66f, .19f, 5f); fadeDots(x(.55f), y(.48f), w * .35f, h * .38f, 3.5f)
+                }
+                VisualTheme.HYPERBLOOM -> {
+                    arc(.10f, .64f, .88f, .48f, -.28f); dot(.68f, .31f, 3.1f, shapes)
+                }
+                VisualTheme.NEO_SWISS -> {
+                    segment(.05f, .75f, .67f, .75f); segment(.67f, .75f, .95f, .22f); dot(.95f, .22f, 1.4f)
+                }
+                VisualTheme.SODA_POP -> {
+                    arc(.1f, .28f, .89f, .73f, 1.10f); dot(.29f, .27f, 2.6f); dot(.72f, .19f, 1.4f)
+                }
+                VisualTheme.WIZARD_CASTLE -> {
+                    arc(.1f, .88f, .9f, .88f, -.54f); dot(.5f, .36f, 2.2f); sparkle(x(.9f), y(.30f), min(4f, h * .19f))
+                }
+                VisualTheme.WEB_SLINGER -> {
+                    angular(.05f, .93f, .47f, .20f, .95f, .63f); segment(.47f, .20f, .7f, .95f)
+                }
+                VisualTheme.MECH_ARMOR -> {
+                    angular(.03f, .80f, .34f, .34f, .94f, .34f); segment(.48f, .64f, .94f, .64f)
+                }
+                VisualTheme.NEON_CLAW -> {
+                    ribbon(.17f, .92f, .63f, .07f, 2.7f); ribbon(.36f, .92f, .83f, .07f, 1.5f)
+                }
+                VisualTheme.AERO_CHARGE -> {
+                    ribbon(.04f, .70f, .76f, .25f, 4f); segment(.31f, .87f, .94f, .48f)
+                }
+                VisualTheme.FLAT_UI -> {
+                    block(.08f, .55f, .34f, .85f); block(.34f, .34f, .60f, .55f); block(.60f, .13f, .86f, .34f, points)
+                }
+                VisualTheme.MINIMAL_UI -> segment(.08f, .5f, .92f, .5f)
+                VisualTheme.CLAYMORPHISM -> {
+                    block(.11f, .48f, .66f, .85f, rounded = true); dot(.77f, .35f, 4f, shapes)
+                }
+                VisualTheme.NEUBRUTALISM -> {
+                    block(.12f, .54f, .88f, .79f); segment(.36f, .12f, .36f, .96f)
+                }
+                VisualTheme.MAKING_IT_MOVE -> {
+                    angular(.06f, .8f, .41f, .28f, .90f, .72f); dot(.06f, .8f); dot(.41f, .28f, 2.6f); dot(.90f, .72f)
+                }
+            }
+            PanelVariant.TELEMETRY -> {
+                // A data-register fragment, with different marks matching the design material.
+                // It is deliberately a short, unlabelled trim, never a second operational gauge.
+                for (i in 0..4) {
+                    val u = .13f + .18f * i
+                    val tall = i == 0 || i == 4
+                    when (style) {
+                        VisualTheme.HALFTONE, VisualTheme.WEB_SLINGER, VisualTheme.MAKING_IT_MOVE -> {
+                            dot(u, .45f, if (tall) 2.2f else 1.3f)
+                            dot(u, .73f, 1.1f)
+                        }
+                        VisualTheme.HYPERBLOOM, VisualTheme.SODA_POP, VisualTheme.CLAYMORPHISM ->
+                            dot(u, .59f, if (tall) 3.2f else 1.8f, shapes)
+                        VisualTheme.K_DESIGN, VisualTheme.FLAT_UI -> block(u - .045f, .26f, u + .045f, .72f, if (tall) points else shapes)
+                        VisualTheme.NEUBRUTALISM -> block(u - .058f, if (tall) .2f else .4f, u + .058f, .84f)
+                        VisualTheme.NEON_CLAW, VisualTheme.AERO_CHARGE -> segment(u - .05f, .8f, u + .04f, if (tall) .15f else .35f)
+                        VisualTheme.NEO_SWISS, VisualTheme.MINIMAL_UI -> segment(u, .55f, u, if (tall) .25f else .39f)
+                        VisualTheme.WIZARD_CASTLE -> dot(u, .54f, if (tall) 2.4f else 1.3f, if (tall) shapes else points)
+                        VisualTheme.Y2K_FUTURISM, VisualTheme.MECH_ARMOR -> {
+                            segment(u - .03f, .82f, u + .04f, .35f)
+                            if (tall) dot(u + .04f, .18f)
+                        }
+                    }
+                }
+            }
+            PanelVariant.CONTROLS -> when (style) {
+                VisualTheme.Y2K_FUTURISM, VisualTheme.MECH_ARMOR -> {
+                    angular(.12f, .88f, .12f, .30f, .45f, .30f); angular(.62f, .11f, .92f, .11f, .92f, .66f)
+                }
+                VisualTheme.K_DESIGN, VisualTheme.FLAT_UI -> {
+                    block(.14f, .25f, .43f, .43f, rounded = style == VisualTheme.K_DESIGN)
+                    block(.58f, .60f, .87f, .80f, points); dot(.85f, .32f)
+                }
+                VisualTheme.HALFTONE, VisualTheme.MAKING_IT_MOVE ->
+                    fadeDots(x(.12f), y(.12f), w * .77f, h * .72f, if (style == VisualTheme.HALFTONE) 3.7f else 5f)
+                VisualTheme.HYPERBLOOM, VisualTheme.CLAYMORPHISM -> {
+                    block(.09f, .25f, .90f, .76f, rounded = true); dot(.75f, .5f, 3.0f, points)
+                }
+                VisualTheme.NEO_SWISS, VisualTheme.MINIMAL_UI -> {
+                    segment(.12f, .36f, .92f, .36f); segment(.42f, .68f, .92f, .68f)
+                }
+                VisualTheme.SODA_POP -> {
+                    dot(.27f, .57f, 3.4f, shapes); dot(.56f, .31f, 2.1f); segment(.66f, .75f, .93f, .75f)
+                }
+                VisualTheme.WIZARD_CASTLE -> {
+                    segment(.07f, .36f, .42f, .36f); segment(.57f, .72f, .93f, .72f)
+                    sparkle(x(.50f), y(.49f), min(3.7f, h * .18f))
+                }
+                VisualTheme.WEB_SLINGER -> {
+                    angular(.13f, .13f, .13f, .88f, .46f, .88f); angular(.55f, .13f, .91f, .13f, .91f, .88f)
+                    segment(.29f, .12f, .72f, .88f)
+                }
+                VisualTheme.NEON_CLAW, VisualTheme.AERO_CHARGE -> {
+                    ribbon(.10f, .66f, .35f, .28f, 3f); ribbon(.65f, .86f, .94f, .48f, 2f)
+                }
+                VisualTheme.NEUBRUTALISM -> {
+                    block(.16f, .22f, .38f, .78f); block(.55f, .22f, .88f, .78f, lines)
+                }
+            }
+            PanelVariant.PERSONAL -> when (style) {
+                VisualTheme.Y2K_FUTURISM -> {
+                    arc(.19f, .78f, .86f, .73f, -.48f); dot(.53f, .42f, 2.1f)
+                }
+                VisualTheme.K_DESIGN -> {
+                    dot(.32f, .56f, 4.0f, shapes); block(.53f, .30f, .89f, .73f, rounded = true)
+                }
+                VisualTheme.HALFTONE -> {
+                    ribbon(.12f, .94f, .46f, .09f, 4f); ribbon(.54f, .94f, .84f, .09f, 4f)
+                }
+                VisualTheme.HYPERBLOOM -> {
+                    arc(.06f, .50f, .91f, .51f, 1.28f); sparkle(x(.51f), y(.35f), min(4f, h * .22f))
+                }
+                VisualTheme.NEO_SWISS -> {
+                    block(.32f, .16f, .60f, .83f, lines); segment(.65f, .20f, .90f, .20f)
+                }
+                VisualTheme.SODA_POP -> {
+                    arc(.17f, .78f, .85f, .78f, -.6f); dot(.51f, .43f, 3.2f, shapes)
+                }
+                VisualTheme.WIZARD_CASTLE -> {
+                    sparkle(x(.5f), y(.48f), min(5f, h * .23f)); dot(.22f, .65f); dot(.78f, .28f)
+                }
+                VisualTheme.WEB_SLINGER -> {
+                    segment(.08f, .62f, .88f, .30f); fadeDots(x(.45f), y(.48f), w * .45f, h * .35f, 3.5f)
+                }
+                VisualTheme.MECH_ARMOR -> {
+                    angular(.19f, .23f, .48f, .82f, .79f, .23f); dot(.48f, .20f, 2.6f, shapes)
+                }
+                VisualTheme.NEON_CLAW -> {
+                    ribbon(.08f, .82f, .47f, .18f, 3f); dot(.74f, .51f, 2.9f)
+                }
+                VisualTheme.AERO_CHARGE -> {
+                    angular(.10f, .65f, .40f, .28f, .90f, .65f); segment(.56f, .86f, .91f, .86f)
+                }
+                VisualTheme.FLAT_UI -> {
+                    block(.22f, .22f, .47f, .75f); dot(.72f, .52f, 3.5f, points)
+                }
+                VisualTheme.MINIMAL_UI -> {
+                    dot(.50f, .5f, 2.8f); segment(.64f, .50f, .86f, .50f)
+                }
+                VisualTheme.CLAYMORPHISM -> {
+                    dot(.33f, .60f, 4f, shapes); dot(.58f, .43f, 3f, points); dot(.79f, .61f, 2f, shapes)
+                }
+                VisualTheme.NEUBRUTALISM -> {
+                    block(.22f, .19f, .70f, .83f, lines); block(.30f, .31f, .79f, .96f)
+                }
+                VisualTheme.MAKING_IT_MOVE -> {
+                    angular(.05f, .71f, .42f, .19f, .93f, .71f); dot(.42f, .19f, 3f); segment(.18f, .83f, .78f, .83f)
+                }
+            }
+            PanelVariant.DEFAULT -> Unit
         }
     }
 
