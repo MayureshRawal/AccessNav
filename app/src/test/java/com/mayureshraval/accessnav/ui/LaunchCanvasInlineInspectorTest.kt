@@ -15,6 +15,24 @@ class LaunchCanvasInlineInspectorTest {
         assertTrue(LaunchDockSizing.bodyHeight(800, .68f, 120) > LaunchDockSizing.bodyHeight(800, .20f, 120))
     }
 
+    @Test fun dockUsesOnlyTheSpaceInsideSystemBarsAndKeyboard() {
+        val height = 800
+        val toolbar = 56
+        val grip = 42
+        val footer = 56
+        for ((top, bottom) in listOf(0 to 0, 24 to 24, 48 to 32, 24 to 320, 48 to 680)) {
+            val other = toolbar + grip + footer + top + bottom
+            val available = LaunchDockSizing.availableHeight(height, top, bottom, toolbar, grip, footer)
+            assertEquals((height - other).coerceAtLeast(0), available)
+            for (fraction in listOf(.20f, .51f, .68f)) {
+                val dock = LaunchDockSizing.bodyHeight(available, fraction, 120)
+                assertTrue(dock <= available)
+                assertTrue(available - dock >= minOf(120, available / 2))
+                if (other <= height) assertTrue(other + dock <= height)
+            }
+        }
+    }
+
     @Test fun newSurfacePropertiesRoundTripWithoutChangingLayerPosition() {
         val item = CanvasItem(id="a", kind=CanvasItemKind.BUTTON, x=.23f, y=.86f,
             radiusDp=20f, borderRadiusDp=0f, surfaceOpacity=.4f, surfaceTextureUri="content://surface",
