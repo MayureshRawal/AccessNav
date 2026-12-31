@@ -1149,8 +1149,10 @@ object DesignStudio {
         if (v is ImageView && s.imgReplacePath.isNotBlank()) {
             val bmp = runCatching { android.graphics.BitmapFactory.decodeFile(s.imgReplacePath) }.getOrNull()
             if (bmp != null) {
-                v.imageTintList = null
+                // A replacement bottom-navigation icon must still reflect the selected tab tint.
+                val navTint = if (StudioNodes.key(v)?.startsWith("stable:bottom-nav:") == true) v.imageTintList else null
                 v.setImageBitmap(bmp)
+                v.imageTintList = navTint
                 v.scaleType = ImageView.ScaleType.FIT_CENTER
             }
         }

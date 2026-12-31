@@ -765,7 +765,8 @@ class MainActivity : Activity() {
             val sidePad = if (dt.tabStyle == "floating" || dt.tabStyle == "pill") 14 else 8
             setPadding(ui.dp(sidePad), ui.dp(5), ui.dp(sidePad), ui.dp(8))
             clipToPadding = false
-            setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            // A real, opaque underlay makes a transparent tab bar contrast predictable even over custom wallpaper.
+            setBackgroundColor(Palette.BG or 0xff000000.toInt())
             if (!glass && ThemeDecor.design == null && dt.tabStyle == "dock") addView(View(this@MainActivity).apply {
                 setBackgroundColor(Palette.DIVIDER)
             }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(1), Gravity.TOP))
@@ -1053,25 +1054,41 @@ class MainActivity : Activity() {
             tabBar.addView(item, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             tabViews += tab to item
         }
-        currentTab?.let { active ->
-            for ((t, item) in tabViews) {
-                val selected = t == active
-                val preferredFg = when {
-                    selected && dt.tabActiveFg != 0 -> dt.tabActiveFg
-                    selected -> Palette.ACCENT_SOFT
-                    dt.tabInactiveFg != 0 -> dt.tabInactiveFg
-                    else -> Palette.MUTED
-                }
-                val bg = if (selected) (if (dt.tabActiveBg != 0) dt.tabActiveBg else Palette.ACCENT_BG) else if (dt.tabBg != 0) dt.tabBg else Palette.NAV_BG
-                val fg = if (t == Tab.RIDE || t == Tab.MAPS || t == Tab.SETTINGS) StudioIdentity.readableForeground(preferredFg, bg, Palette.TEXT) else preferredFg
-                (item.getChildAt(0) as? android.widget.ImageView)?.imageTintList = android.content.res.ColorStateList.valueOf(fg)
-                (item.getChildAt(1) as? TextView)?.setTextColor(fg)
-                if (selected && dt.tabActiveBg != 0) {
-                    item.background = ui.rounded(dt.tabActiveBg, dt.tabRadius.coerceAtLeast(10))
-                }
+        DesignStudio.bindTabBarInspector(this, tabBar, interactive = DesignStudio.editMode || tabBarEditActive)
+        currentTab?.let { applyBottomTabSelection(it) }
+    }
+
+    /** Single selection path for taps and rebuilds; apply after Studio replaces any icon bitmap. */
+    private fun applyBottomTabSelection(active: Tab) {
+        val dt = DesignStudio.tokens(this)
+        val glass = Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM
+        val styledBar = dt.tabStyle == "pill" || dt.tabStyle == "floating" ||
+            (dt.tabStyle != "flat" && (ThemeDecor.design != null || glass))
+        val barFill = if (dt.tabBg != 0) dt.tabBg else if (styledBar) Palette.NAV_BG else 0
+        val filled = dt.tabActiveBg != 0 || styledBar
+        val activeFill = if (dt.tabActiveBg != 0) dt.tabActiveBg else Palette.ACCENT_BG
+        for ((tab, item) in tabViews) {
+            val selected = tab == active
+            val colors = BottomNavColors.resolve(selected, filled, Palette.BG or 0xff000000.toInt(),
+                barFill, activeFill, dt.tabActiveFg, dt.tabInactiveFg, Palette.ACCENT_SOFT,
+                Palette.ACCENT, if (ThemeDecor.design != null) Palette.TEXT_SOFT else Palette.MUTED, Palette.TEXT)
+            // When decorated, a solid composited selected pill is deliberate: the rendered artwork
+            // behind it can vary, but the selected icon still has a guaranteed contrasting surface.
+            val face = if (selected && filled) ui.rounded(colors.selectedSurface, 14) else null
+            item.background = android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(Palette.RIPPLE), face,
+                ui.rounded(android.graphics.Color.WHITE, 14))
+            item.isSelected = selected
+            (item.getChildAt(0) as android.widget.ImageView).apply {
+                clearColorFilter()
+                imageTintList = android.content.res.ColorStateList.valueOf(colors.foreground)
+            }
+            (item.getChildAt(1) as TextView).apply {
+                setTextColor(colors.foreground)
+                typeface = ui.selectedTypeface(if (selected) Typeface.BOLD else Typeface.NORMAL)
+                visibility = if (dt.tabShowLabels || tab == Tab.RIDE || tab == Tab.MAPS || tab == Tab.SETTINGS) View.VISIBLE else View.GONE
             }
         }
-        DesignStudio.bindTabBarInspector(this, tabBar, interactive = DesignStudio.editMode || tabBarEditActive)
     }
 
     /** Wraps a screen's content in a padded, scrolling page. */
@@ -1113,38 +1130,7 @@ class MainActivity : Activity() {
         currentTab = tab
         tabDock.visibility = View.VISIBLE
         padContent()
-        val dt = DesignStudio.tokens(this)
-        val activeFg = if (dt.tabActiveFg != 0) dt.tabActiveFg else Palette.ACCENT_SOFT
-        val inactiveFg = if (dt.tabInactiveFg != 0) dt.tabInactiveFg
-            else if (ThemeDecor.design != null) Palette.TEXT_SOFT else Palette.MUTED
-        val activeBg = if (dt.tabActiveBg != 0) dt.tabActiveBg else Palette.ACCENT_BG
-        for ((t, item) in tabViews) {
-            val selected = t == tab
-            val preferred = if (selected) activeFg else inactiveFg
-            val bg = if (selected) activeBg else if (dt.tabBg != 0) dt.tabBg else Palette.NAV_BG
-            val color = if (t == Tab.RIDE || t == Tab.MAPS || t == Tab.SETTINGS) StudioIdentity.readableForeground(preferred, bg, Palette.TEXT) else preferred
-            (item.getChildAt(0) as android.widget.ImageView).imageTintList = android.content.res.ColorStateList.valueOf(color)
-            (item.getChildAt(1) as TextView).apply {
-                setTextColor(color)
-                typeface = ui.selectedTypeface(if (selected) Typeface.BOLD else Typeface.NORMAL)
-                visibility = if (dt.tabShowLabels || t == Tab.RIDE || t == Tab.MAPS || t == Tab.SETTINGS) View.VISIBLE else View.GONE
-            }
-            when {
-                dt.tabActiveBg != 0 || dt.tabStyle == "pill" || dt.tabStyle == "floating" -> {
-                    item.background = if (selected) ui.rounded(activeBg, 14) else null
-                }
-                ThemeDecor.design != null -> {
-                    item.background = if (selected) ui.themedPressable(activeBg, 11, PanelRole.SELECTED, Palette.INPUT_BORDER)
-                        else android.graphics.drawable.RippleDrawable(
-                            android.content.res.ColorStateList.valueOf(Palette.RIPPLE), null, ui.rounded(android.graphics.Color.WHITE, 11))
-                }
-                Palette.surfaceStyle == Palette.SurfaceStyle.GLASSMORPHISM -> {
-                    item.background = ui.pressable(if (selected) activeBg else android.graphics.Color.TRANSPARENT,
-                        15, if (selected) Palette.GLASS_BORDER else android.graphics.Color.TRANSPARENT)
-                }
-            }
-            item.isSelected = selected
-        }
+        applyBottomTabSelection(tab)
         swapTo(
             when (tab) {
                 Tab.RIDE -> screen("ride") { RideScreen(this) }
