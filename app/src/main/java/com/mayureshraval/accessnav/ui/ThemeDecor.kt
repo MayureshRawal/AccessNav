@@ -58,6 +58,7 @@ internal object ThemeDecor {
     fun drawable(
         density: Float, fill: Int, radius: Float, border: Int?,
         role: PanelRole, gradientEnd: Int? = null,
+        variant: PanelVariant = PanelVariant.DEFAULT,
     ): Drawable? {
         val style = design ?: return null
         val light = Palette.isLight
@@ -72,6 +73,7 @@ internal object ThemeDecor {
             Accents.blend(Palette.BG, fill or Color.BLACK, Color.alpha(fill) / 255f)
         } else fill
         return ThemePanelDrawable(style, density, role, panelFill, radius, border, accents,
+            variant = if (role == PanelRole.CARD || role == PanelRole.GROUP) variant else PanelVariant.DEFAULT,
             foreground = Palette.TEXT, light = light, gradientEnd = gradientEnd,
             level = { decorationLevel(enabled, savedIntensity, riding) }).also { surfaces[it] = Unit }
     }
@@ -88,12 +90,18 @@ private class ThemePanelDrawable(
     private val foreground: Int,
     private val light: Boolean,
     private val gradientEnd: Int?,
+    private val variant: PanelVariant,
     private val level: () -> Int,
 ) : Drawable() {
     private val face = Path()
     private val box = RectF()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val kind = role.artworkKind
+    private val majorSurface = when (kind) {
+        PanelArtworkKind.EMBLEM, PanelArtworkKind.PROFILE, PanelArtworkKind.GROUP_EDGE,
+        PanelArtworkKind.CARD_CORNER, PanelArtworkKind.DIALOG_CORNER, PanelArtworkKind.GAUGE -> true
+        else -> false
+    }
     private var artwork: PanelArtwork? = null
     private var surfaceShader: Shader? = null
     private var ambientShader: Shader? = null
@@ -139,7 +147,7 @@ private class ThemePanelDrawable(
 
         artwork = when (kind) {
             PanelArtworkKind.BARE, PanelArtworkKind.AMBIENT, PanelArtworkKind.KEYLINE -> null
-            else -> PanelArtwork(style, kind, box.width() / density, box.height() / density)
+            else -> PanelArtwork(style, kind, box.width() / density, box.height() / density, variant)
         }
         val maxBlast = style == VisualTheme.SODA_POP || style == VisualTheme.WIZARD_CASTLE ||
             style == VisualTheme.WEB_SLINGER || style == VisualTheme.MECH_ARMOR ||
@@ -155,11 +163,24 @@ private class ThemePanelDrawable(
                 val botClay = Accents.blend(fill, Color.BLACK, if (light) .08f else .22f)
                 LinearGradient(bl, bt, bl, bb, intArrayOf(topClay, fill, botClay), floatArrayOf(0f, .55f, 1f), Shader.TileMode.CLAMP)
             }
-            maxBlast && role != PanelRole.SCREEN && Color.alpha(fill) > 110 && fill != Color.BLACK -> {
-                val topGlow = Accents.blend(fill, accents[0], if (light) .18f else .30f)
-                val midTint = Accents.blend(fill, accents[1], if (light) .06f else .11f)
-                val botTint = Accents.blend(fill, accents[2], if (light) .10f else .22f)
-                LinearGradient(bl, bt, br, bb, intArrayOf(topGlow, midTint, botTint), floatArrayOf(0f, .52f, 1f), Shader.TileMode.CLAMP)
+            maxBlast && majorSurface && Color.alpha(fill) > 110 && fill != Color.BLACK -> {
+                // Content panels share the same palette but use a different material light angle.
+                // Keep the text area close to the base fill, especially for dense control lists.
+                val topGlow = Accents.blend(fill, accents[0], if (light) .10f else .16f)
+                val edge = Accents.blend(fill, accents[2], if (light) .07f else .12f)
+                val personal = Accents.blend(fill, accents[1], if (light) .08f else .14f)
+                when (variant) {
+                    PanelVariant.ROUTE -> LinearGradient(bl, bb, br, bt, intArrayOf(fill, fill, topGlow),
+                        floatArrayOf(0f, .64f, 1f), Shader.TileMode.CLAMP)
+                    PanelVariant.TELEMETRY -> LinearGradient(bl, bt, br, bt, intArrayOf(fill, fill, edge),
+                        floatArrayOf(0f, .72f, 1f), Shader.TileMode.CLAMP)
+                    PanelVariant.CONTROLS -> LinearGradient(bl, bt, bl, bb, intArrayOf(fill, fill, edge),
+                        floatArrayOf(0f, .82f, 1f), Shader.TileMode.CLAMP)
+                    PanelVariant.PERSONAL -> LinearGradient(bl, bt, br, bb, intArrayOf(fill, fill, personal),
+                        floatArrayOf(0f, .57f, 1f), Shader.TileMode.CLAMP)
+                    PanelVariant.DEFAULT -> LinearGradient(bl, bt, br, bb, intArrayOf(topGlow, fill, edge),
+                        floatArrayOf(0f, .52f, 1f), Shader.TileMode.CLAMP)
+                }
             }
             glossy && (kind == PanelArtworkKind.EMBLEM || kind == PanelArtworkKind.PROFILE || kind == PanelArtworkKind.GAUGE) &&
                 Color.alpha(fill) > 170 && fill != Color.BLACK -> {
@@ -229,14 +250,14 @@ private class ThemePanelDrawable(
             canvas.save()
             canvas.clipPath(face)
             // Glossy top specular highlight band for max-blast pop themes & clay inner bevel
-            if (maxBlast && role != PanelRole.SCREEN && role != PanelRole.ROW && role != PanelRole.NAVIGATION) {
+            if (maxBlast && majorSurface && intensity > 1) {
                 paint.style = Paint.Style.FILL
                 paint.shader = LinearGradient(box.left, box.top, box.left, box.top + box.height() * .42f,
                     intArrayOf(0x36FFFFFF, 0x00FFFFFF), null, Shader.TileMode.CLAMP)
                 paint.alpha = drawableAlpha
                 canvas.drawRect(box, paint)
                 paint.shader = null
-            } else if (style == VisualTheme.CLAYMORPHISM && role != PanelRole.SCREEN) {
+            } else if (style == VisualTheme.CLAYMORPHISM && majorSurface && intensity > 1) {
                 paint.style = Paint.Style.STROKE
                 paint.strokeWidth = 3f * density
                 paint.color = Color.WHITE
