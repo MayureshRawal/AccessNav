@@ -32,6 +32,7 @@ internal class MapSettingsPanel(
     private val styles = listOf("light","grey","satellite")
     private val buttons = choices.map { provider ->
         label(provider.label,16f).apply {
+            StudioNodes.mark(this, "provider-${provider.name}")
             clickable {
                 prefs.mapProvider = provider
                 prefs.mapsView3d = true
@@ -67,6 +68,7 @@ internal class MapSettingsPanel(
             clipToOutline = true
         }
         ui.vstack(5,sample,text).apply {
+            StudioNodes.mark(this, "appearance-$key")
             setPadding(ui.dp(4),ui.dp(4),ui.dp(4),ui.dp(6))
             clickable {
                 if (key == "satellite" && satelliteNeedsImport()) manage()
@@ -88,6 +90,7 @@ internal class MapSettingsPanel(
         }
     }
     private val manual = label("",14f).apply {
+        StudioNodes.mark(this, "manual-online-offline", StudioIdentity.Policy.PROTECTED)
         clickable {
             prefs.mapProvider = if (prefs.mapProvider==MapProvider.OFFLINE || coverageVisible()) prefs.onlineProvider else MapProvider.OFFLINE
             prefs.mapsView3d=true
@@ -103,6 +106,7 @@ internal class MapSettingsPanel(
         }
     }
     private val manager = ui.vstack(3,label("⇩   Manage offline maps    ›",15f),storage).apply {
+        StudioNodes.mark(this, "offline-manager", StudioIdentity.Policy.PROTECTED)
         background=ui.pressable(Palette.INSET,14,Palette.BORDER)
         setPadding(ui.dp(12),ui.dp(12),ui.dp(12),ui.dp(12))
         clickable(manage)
@@ -114,6 +118,7 @@ internal class MapSettingsPanel(
         setOnClickListener { action() }
     }
     private fun toggle(name: String,key: String,read: () -> Boolean,write:(Boolean)->Unit) = label("",14.5f).apply {
+        StudioNodes.mark(this, "feature-$key")
         clickable { write(!read()); applyChange(key) }
         refreshers += {
             isSelected=read()
@@ -123,12 +128,17 @@ internal class MapSettingsPanel(
     private fun section(s:String)=ui.text(s,13f,Palette.MUTED).apply { setPadding(0,ui.dp(12),0,ui.dp(4)) }
     private fun divider()=View(ui.ctx).apply { minimumHeight=ui.dp(1); setBackgroundColor(Palette.BORDER) }
     val view = ui.vstack(3).apply {
+        StudioNodes.mark(this, "map-settings-panel", if (close != null) StudioIdentity.Policy.APPEARANCE_ONLY else null)
         if(close!=null) addView(LinearLayout(ui.ctx).apply {
             gravity=Gravity.CENTER_VERTICAL
             addView(label("Map settings",21f),LinearLayout.LayoutParams(0,-2,1f))
-            addView(label("  ×  ",23f).apply { contentDescription="Close settings"; clickable(close) })
+            addView(label("  ×  ",23f).apply {
+                StudioNodes.mark(this, "close-map-settings", StudioIdentity.Policy.PROTECTED)
+                contentDescription="Close settings"; clickable(close)
+            })
         })
         addView(status.apply {
+            StudioNodes.mark(this, "offline-status", StudioIdentity.Policy.PROTECTED)
             background=ui.themedSurface(Palette.INSET,12,PanelRole.HEADER)
             setPadding(ui.dp(12),ui.dp(10),ui.dp(12),ui.dp(10))
         })
