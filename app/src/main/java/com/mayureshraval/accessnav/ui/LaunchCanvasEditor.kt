@@ -32,6 +32,7 @@ class LaunchCanvasEditor(
     var entranceAnimation = prefs.launchAnimation
     private data class Snapshot(val items: List<CanvasItem>, val selection: Int, val animation: String)
     private val undo = java.util.ArrayDeque<Snapshot>()
+    private val redo = java.util.ArrayDeque<Snapshot>()
     private var _selectedIndex: Int = if (items.isEmpty()) -1 else 0
     var selectedIndex: Int
         get() = _selectedIndex
@@ -76,6 +77,7 @@ class LaunchCanvasEditor(
         override fun onScale(detector: ScaleGestureDetector): Boolean {
             val cur = selectedItem()?.takeUnless { it.locked || !draggingItem } ?: return false
             val ratio = detector.scaleFactor
+            redo.clear()
             items[selectedIndex] = cur.copy(
                 scale = (cur.scale * ratio).coerceIn(0.3f, 3.5f),
                 widthDp = if (cur.widthDp > 0) (cur.widthDp * ratio).coerceIn(1f, 600f) else 0f,
@@ -94,15 +96,33 @@ class LaunchCanvasEditor(
         preview.pivotY = 0f
     }
 
+    private val queuedPreviewRefresh = Runnable { persistAndRefresh() }
+    private var refreshQueued = false
+
     fun persistAndRefresh() {
+        if (refreshQueued) removeCallbacks(queuedPreviewRefresh)
+        refreshQueued = false
         preview.refresh(items)
         invalidate()
+    }
+
+    private fun schedulePreview() {
+        if (refreshQueued) return
+        refreshQueued = true
+        postOnAnimation(queuedPreviewRefresh)
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(queuedPreviewRefresh)
+        refreshQueued = false
+        super.onDetachedFromWindow()
     }
 
     /** Work-in-progress never reaches preferences until Done. */
     fun applySelection() {
         if (checkpoint != items || entranceCheckpoint != entranceAnimation) {
             undo.addLast(Snapshot(checkpoint, checkpointSelection, entranceCheckpoint))
+            redo.clear()
             if (undo.size > 40) undo.removeFirst()
         }
         checkpoint = items.toList()
@@ -120,10 +140,23 @@ class LaunchCanvasEditor(
 
     fun undoSelection() {
         if (checkpoint != items || entranceAnimation != entranceCheckpoint) {
+            redo.addLast(Snapshot(items.toList(), _selectedIndex, entranceAnimation))
             cancelSelection()
             return
         }
         val previous = undo.pollLast() ?: return
+        redo.addLast(Snapshot(items.toList(), _selectedIndex, entranceAnimation))
+        restoreSnapshot(previous)
+    }
+
+    fun redoSelection() {
+        if (checkpoint != items || entranceAnimation != entranceCheckpoint) return
+        val next = redo.pollLast() ?: return
+        undo.addLast(Snapshot(items.toList(), _selectedIndex, entranceAnimation))
+        restoreSnapshot(next)
+    }
+
+    private fun restoreSnapshot(previous: Snapshot) {
         items = previous.items.toMutableList()
         _selectedIndex = previous.selection.coerceAtMost(items.lastIndex).coerceAtLeast(if (items.isEmpty()) -1 else 0)
         entranceAnimation = previous.animation
@@ -139,35 +172,70 @@ class LaunchCanvasEditor(
         prefs.launchAnimation = entranceAnimation
     }
 
-    fun playSelectedFill() { preview.playButtonFills(selectedIndex) }
+    fun changeEntranceAnimation(value: String) {
+        if (entranceAnimation != value) { redo.clear(); entranceAnimation = value }
+    }
 
-    fun moveLayer(delta: Int) {
+    fun playSelectedFill() { if (refreshQueued) persistAndRefresh(); preview.playButtonFills(selectedIndex) }
+
+    fun moveLayer(delta: Int, notify: Boolean = true) {
         val from = selectedIndex
         if (from !in items.indices) return
         val to = (from + delta).coerceIn(0, items.lastIndex)
         if (to == from) return
+        redo.clear()
         items.add(to, items.removeAt(from))
         _selectedIndex = to
-        persistAndRefresh()
-        onSelectionChanged?.invoke(to)
+        if (notify) { persistAndRefresh(); onSelectionChanged?.invoke(to) } else schedulePreview()
     }
 
     fun addItem(item: CanvasItem) {
         applySelection()
+        redo.clear()
         items.add(item)
         _selectedIndex = items.lastIndex
         persistAndRefresh()
         onSelectionChanged?.invoke(_selectedIndex)
     }
 
-    fun updateSelected(transform: (CanvasItem) -> CanvasItem) {
+    fun updateSelected(live: Boolean = false, transform: (CanvasItem) -> CanvasItem) {
         val cur = selectedItem() ?: return
-        items[selectedIndex] = transform(cur)
-        persistAndRefresh()
+        val next = transform(cur)
+        if (next == cur) return
+        redo.clear()
+        items[selectedIndex] = next
+        if (live) schedulePreview() else persistAndRefresh()
+    }
+
+    fun scaleSelectedTo(value: Float) {
+        val cur = selectedItem() ?: return
+        if (cur.locked) return
+        val scale = value.coerceIn(0.3f, 3.5f)
+        val ratio = scale / cur.scale.coerceAtLeast(.3f)
+        updateSelected(live = true) { it.copy(
+            scale = scale,
+            widthDp = if (it.widthDp > 0f) (it.widthDp * ratio).coerceIn(1f, 600f) else 0f,
+            heightDp = if (it.heightDp > 0f) (it.heightDp * ratio).coerceIn(1f, 600f) else 0f,
+            textSp = if (it.textSp > 0f) (it.textSp * ratio).coerceIn(8f, 100f) else 0f,
+        ) }
+    }
+
+    fun setSelectedPosition(x: Float? = null, y: Float? = null, live: Boolean = false) {
+        val cur = selectedItem()?.takeUnless { it.locked } ?: return
+        val peers = items.indices.filter { i ->
+            i == selectedIndex || (cur.groupName.isNotBlank() && items[i].groupName == cur.groupName && !items[i].locked)
+        }
+        val dx = ((x ?: cur.x) - cur.x).coerceIn(-peers.minOf { items[it].x }, 1f - peers.maxOf { items[it].x })
+        val dy = ((y ?: cur.y) - cur.y).coerceIn(-peers.minOf { items[it].y }, 1f - peers.maxOf { items[it].y })
+        if (dx == 0f && dy == 0f) return
+        redo.clear()
+        peers.forEach { i -> items[i] = items[i].copy(x = (items[i].x + dx).coerceIn(0f, 1f), y = (items[i].y + dy).coerceIn(0f, 1f)) }
+        if (live) schedulePreview() else persistAndRefresh()
     }
 
     fun removeSelected(): Boolean {
         if (selectedIndex !in items.indices) return false
+        redo.clear()
         items.removeAt(selectedIndex)
         _selectedIndex = if (items.isEmpty()) -1 else selectedIndex.coerceAtMost(items.lastIndex)
         persistAndRefresh()
@@ -180,8 +248,7 @@ class LaunchCanvasEditor(
         val cur = selectedItem()?.takeUnless { it.locked } ?: return
         val nx = (cur.x + dxPx / screenWidth.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
         val ny = (cur.y + dyPx / screenHeight.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
-        items[selectedIndex] = cur.copy(x = nx, y = ny)
-        persistAndRefresh()
+        setSelectedPosition(nx, ny)
     }
 
     /**
@@ -206,8 +273,7 @@ class LaunchCanvasEditor(
             1 -> (1f - halfH).coerceIn(0.5f, 1f)
             else -> cur.y
         }
-        items[selectedIndex] = cur.copy(x = nx, y = ny)
-        persistAndRefresh()
+        setSelectedPosition(nx, ny)
     }
 
     fun refresh() {
@@ -242,7 +308,7 @@ class LaunchCanvasEditor(
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
         val view = preview.viewAt(selectedIndex) ?: return
-        paint.color = 0xFF64C7FF.toInt()
+        paint.color = Palette.ACCENT
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 2f * density
         canvas.save()
@@ -277,11 +343,9 @@ class LaunchCanvasEditor(
                 if (cur != null && !cur.locked && draggingItem && moved) {
                     val nx = (cur.x + rawDx / (screenWidth * factor).coerceAtLeast(1f)).coerceIn(0f, 1f)
                     val ny = (cur.y + rawDy / (screenHeight * factor).coerceAtLeast(1f)).coerceIn(0f, 1f)
-                    items[selectedIndex] = cur.copy(x = nx, y = ny)
+                    setSelectedPosition(nx, ny, live = true)
                     downX = event.x
                     downY = event.y
-                    preview.refresh(items)
-                    invalidate()
                 }
                 return true
             }
@@ -291,7 +355,7 @@ class LaunchCanvasEditor(
                 downY = event.getY(remaining)
             }
             MotionEvent.ACTION_UP -> {
-                if (!moved && draggingItem && !scaleDetector.isInProgress) {
+                if (draggingItem) {
                     onSelectionChanged?.invoke(_selectedIndex)
                 }
                 performClick()
