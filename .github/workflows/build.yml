@@ -1,5 +1,9 @@
-name: Launch Canvas Studio · AccessNav APK
-run-name: Launch Canvas Studio · build #${{ github.run_number }} · ${{ github.sha }}
+name: AccessNav · Android APK
+run-name: >-
+  ${{ github.ref_type == 'tag' && format('Release {0} · {1}', github.ref_name, github.event.head_commit.message || 'Signed APK')
+  || github.event_name == 'pull_request' && format('{0} · PR #{1}', github.event.pull_request.title, github.event.pull_request.number)
+  || github.event_name == 'push' && format('{0} · {1}', github.event.head_commit.message || 'APK verification', github.ref_name)
+  || format('Manual APK build · {0}', github.ref_name) }}
 
 # Builds on the guidance branch and main, or when a version tag is pushed
 # (e.g. v0.2.0) or the workflow is started by hand from the Actions tab.
