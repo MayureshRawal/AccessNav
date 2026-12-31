@@ -1885,17 +1885,26 @@ class MainActivity : Activity() {
         Runtime.getRuntime().exit(0)
     }
 
-    /** Saves the complete theme + layout + element style pack offline or to Google Drive. */
+    /** Saves style-only JSON with embedded artwork and fonts to Files or Google Drive. */
     fun exportStylePack() {
-        val json = DesignStudio.exportBundleJson(this, prefs)
+        DesignStudio.flushActiveInspector()
+        val snapshot = DesignStudio.stylePackSnapshot(this, prefs)
         fileCallback = { uri ->
             if (uri != null) {
-                try {
-                    contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
-                    toast("Style pack saved")
-                } catch (e: Exception) {
-                    toast("Save failed: ${e.message}")
-                }
+                toast("Preparing portable style pack…")
+                Thread {
+                    val result = runCatching {
+                        val json = DesignStudio.exportBundleJson(applicationContext, snapshot)
+                        val stream = requireNotNull(contentResolver.openOutputStream(uri, "wt")) { "Cannot open selected file" }
+                        stream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                    }
+                    runOnUiThread {
+                        result.fold(
+                            onSuccess = { toast("Style pack saved with artwork") },
+                            onFailure = { toast("Save failed: " + (it.message ?: "Could not save style pack")) },
+                        )
+                    }
+                }.start()
             }
         }
         val i = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
@@ -1908,30 +1917,54 @@ class MainActivity : Activity() {
             startActivityForResult(i, REQ_STYLE_EXPORT)
         } catch (_: Exception) {
             fileCallback = null
-            val share = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "AccessNav Style Pack")
-                putExtra(Intent.EXTRA_TEXT, json)
-            }
-            startActivity(Intent.createChooser(share, "Share Style Pack to Drive / Files"))
+            // Embedded packs may be several MB. Never put them in an Intent extra.
+            toast("No document picker found")
         }
     }
 
-    /** Restores a previously exported style pack from Google Drive or offline storage. */
+    /** Validates an entire style pack before applying settings. Legacy packs may be layout-only. */
     fun importStylePack() {
+        DesignStudio.flushActiveInspector()
         fileCallback = { uri ->
             if (uri != null) {
-                try {
-                    val raw = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
-                    if (DesignStudio.importBundleJson(this, prefs, raw)) {
-                        toast("Style pack imported")
-                        recreate()
-                    } else {
-                        toast("Invalid AccessNav style pack")
+                toast("Checking style pack…")
+                Thread {
+                    val result = runCatching {
+                        val stream = requireNotNull(contentResolver.openInputStream(uri)) { "Cannot read selected file" }
+                        val raw = stream.use {
+                            StylePackCodec.readBounded(it, StylePackCodec.MAX_DOCUMENT_BYTES).toString(Charsets.UTF_8)
+                        }
+                        DesignStudio.prepareStylePack(applicationContext, raw)
                     }
-                } catch (e: Exception) {
-                    toast("Import failed: ${e.message}")
-                }
+                    runOnUiThread {
+                        result.fold(onSuccess = { pack ->
+                            if (isFinishing || isDestroyed) {
+                                pack.discard()
+                            } else {
+                                fun importNow() {
+                                    try {
+                                        DesignStudio.applyPreparedStylePack(this, prefs, pack)
+                                        toast(if (pack.missing > 0) "Layout imported; ${pack.missing} artwork references missing"
+                                            else if (pack.root.optInt("version", 1) == 1) "Legacy layout imported (no embedded artwork)"
+                                            else "Style pack imported with artwork")
+                                        recreate()
+                                    } catch (e: Exception) {
+                                        toast("Import failed: " + (e.message ?: "Invalid style pack"))
+                                    }
+                                }
+                                if (pack.missing > 0) {
+                                    android.app.AlertDialog.Builder(this)
+                                        .setTitle("Legacy pack has missing artwork")
+                                        .setMessage("This older JSON did not include image files. ${pack.missing} image or icon references cannot be restored. Import the remaining layout and colors?")
+                                        .setNegativeButton("Cancel") { _, _ -> pack.discard() }
+                                        .setPositiveButton("Import layout only") { _, _ -> importNow() }
+                                        .setOnCancelListener { pack.discard() }
+                                        .show()
+                                } else importNow()
+                            }
+                        }, onFailure = { toast("Import failed: " + (it.message ?: "Invalid style pack")) })
+                    }
+                }.start()
             }
         }
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
