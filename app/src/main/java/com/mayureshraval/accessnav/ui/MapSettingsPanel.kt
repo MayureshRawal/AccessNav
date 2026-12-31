@@ -123,6 +123,7 @@ internal class MapSettingsPanel(
     private fun section(s:String)=ui.text(s,13f,Palette.MUTED).apply { setPadding(0,ui.dp(12),0,ui.dp(4)) }
     private fun divider()=View(ui.ctx).apply { minimumHeight=ui.dp(1); setBackgroundColor(Palette.BORDER) }
     val view = ui.vstack(3).apply {
+        StudioNodes.mark(this, "map-settings-panel", if (close != null) StudioIdentity.Policy.APPEARANCE_ONLY else null)
         if(close!=null) addView(LinearLayout(ui.ctx).apply {
             gravity=Gravity.CENTER_VERTICAL
             addView(label("Map settings",21f),LinearLayout.LayoutParams(0,-2,1f))
