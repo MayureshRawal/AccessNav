@@ -74,6 +74,7 @@ import com.mayureshraval.accessnav.nav.NavRepository
 import com.mayureshraval.accessnav.nav.NavSnapshot
 import com.mayureshraval.accessnav.nav.ExternalRerouteLogic
 import com.mayureshraval.accessnav.nav.NearbySearchLogic
+import com.mayureshraval.accessnav.nav.LiveDestinationSearch
 import com.mayureshraval.accessnav.nav.OrientationMath
 import com.mayureshraval.accessnav.nav.OsrmRouter
 import com.mayureshraval.accessnav.nav.RoadLevelOverlay
@@ -419,6 +420,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             mapLibreWebView?.evaluateJavascript("if(window.onNetworkRestored) window.onNetworkRestored();", null)
             if (mapReady) jsEval("setSatellite($satelliteOn);") else if (!mapLibreOn && webView?.progress==100) webView?.reload()
         }
+        if (wasOffline != offline && viewsReady) {
+            if (mode == Mode.API_3D && searchInput.hasFocus() && !navActive && (!isRouteLocked() || searchEditingWhileLocked)) {
+                scheduleSuggestions(searchInput.text.toString().trim())
+            } else if (mode == Mode.MINIMAL && minSearchInput.hasFocus() && (!isRouteLocked() || searchEditingWhileLocked)) {
+                scheduleMinimalSuggestions(minSearchInput.text.toString().trim())
+            }
+        }
         updateMapStatus()
         if (layerPopupOpen) mapPanel.refresh()
     }
@@ -471,8 +479,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var compassListening = false
     private var screenVisible = false
     private var searchGen = 0
-    private var suggestGen = 0
-    private var minSuggestGen = 0
+    @Volatile private var suggestGen = 0
+    @Volatile private var minSuggestGen = 0
     private var suppressSearchWatch = false
     private var suppressMinSearchWatch = false
     private var viewsReady = false
@@ -501,8 +509,21 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private var calibrationCompletionArmed = false
     private var calibrationFeedbackSent = false
     private var accurateSince = 0L
-    private val suggestCache = object : LinkedHashMap<String, List<SearchSuggestion>>(40, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<SearchSuggestion>>?): Boolean = size > 36
+    // Two workers at most, and only the newest queued query survives fast typing.
+    private val suggestionExecutor = java.util.concurrent.ThreadPoolExecutor(
+        2, 2, 30L, java.util.concurrent.TimeUnit.SECONDS,
+        java.util.concurrent.ArrayBlockingQueue<Runnable>(1),
+        java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy(),
+    ).apply { allowCoreThreadTimeOut(true) }
+    private val jsSuggestionRequests = java.util.concurrent.ConcurrentHashMap<Int, java.util.concurrent.CompletableFuture<String>>()
+    private val jsSuggestionId = java.util.concurrent.atomic.AtomicInteger()
+    private val placesSigningFingerprint by lazy {
+        runCatching {
+            val info = host.packageManager.getPackageInfo(host.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            val signer = info.signingInfo?.apkContentsSigners?.firstOrNull() ?: return@runCatching null
+            java.security.MessageDigest.getInstance("SHA-1").digest(signer.toByteArray())
+                .joinToString("") { "%02X".format(Locale.US, it.toInt() and 0xff) }
+        }.getOrNull()
     }
     private val uiHandler = Handler(Looper.getMainLooper())
     private val arrivalPoll = object : Runnable {
@@ -1013,9 +1034,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             setPadding(ui.dp(12), ui.dp(10), ui.dp(4), ui.dp(10))
             setOnFocusChangeListener { _, hasFocus ->
                 val editable = !isRouteLocked() || searchEditingWhileLocked
-                if (hasFocus && isEnabled && editable && text.toString().trim().length < 3) {
-                    renderMinimalSuggestions(quickLocationSuggestions())
-                }
+                if (hasFocus && isEnabled && editable) scheduleMinimalSuggestions(text.toString().trim())
             }
             setOnClickListener {
                 if (isRouteLocked() && !searchEditingWhileLocked) {
@@ -1023,9 +1042,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     return@setOnClickListener
                 }
                 val editable = !isRouteLocked() || searchEditingWhileLocked
-                if (isEnabled && editable && text.toString().trim().length < 3) {
-                    renderMinimalSuggestions(quickLocationSuggestions())
-                }
+                if (isEnabled && editable) scheduleMinimalSuggestions(text.toString().trim())
             }
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_GO) {
@@ -1058,7 +1075,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 suppressMinSearchWatch = false
                 minSearchClearBtn.visibility = View.GONE
                 minSearchInput.requestFocus()
-                renderMinimalSuggestions(quickLocationSuggestions())
+                scheduleMinimalSuggestions("")
             }
         }
         minGoBtn = ui.text("Go", 13f, Palette.ON_ACCENT, Ui.Weight.BOLD).apply {
@@ -1657,9 +1674,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             setPadding(ui.dp(14), ui.dp(11), ui.dp(4), ui.dp(11))
             setOnFocusChangeListener { _, hasFocus ->
                 val editable = !isRouteLocked() || searchEditingWhileLocked
-                if (hasFocus && isEnabled && editable && text.toString().trim().length < 3 && !navActive) {
-                    renderSuggestions(quickLocationSuggestions())
-                }
+                if (hasFocus && isEnabled && editable && !navActive) scheduleSuggestions(text.toString().trim())
                 syncBottomChrome()
             }
             setOnClickListener {
@@ -1668,9 +1683,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     return@setOnClickListener
                 }
                 val editable = !isRouteLocked() || searchEditingWhileLocked
-                if (isEnabled && editable && text.toString().trim().length < 3 && !navActive) {
-                    renderSuggestions(quickLocationSuggestions())
-                }
+                if (isEnabled && editable && !navActive) scheduleSuggestions(text.toString().trim())
             }
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_GO) {
@@ -1703,7 +1716,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 suppressSearchWatch = false
                 searchClearBtn.visibility = View.GONE
                 searchInput.requestFocus()
-                renderSuggestions(quickLocationSuggestions())
+                scheduleSuggestions("")
             }
         }
         pinBtn = ui.text("📍 Pin", 12f, Palette.TEXT, Ui.Weight.BOLD).apply {
@@ -2575,6 +2588,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     override fun onHide() {
         ThemeDecor.setRiding(false)
         screenVisible = false
+        hideSuggestions()
+        hideMinimalSuggestions()
         stopPractice()
         stopArrivalPoll()
         calDialog?.dismiss()
@@ -2597,8 +2612,13 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         stopPractice()
         stopArrivalPoll()
         cancelGmapsDestPrompt()
+        suggestGen++
+        minSuggestGen++
         suggestRunnable?.let { uiHandler.removeCallbacks(it) }
         minSuggestRunnable?.let { uiHandler.removeCallbacks(it) }
+        suggestionExecutor.shutdownNow()
+        jsSuggestionRequests.values.forEach { it.complete("[]") }
+        jsSuggestionRequests.clear()
         saveActiveNavState()
         voice.shutdown()
         if (!navActive || !prefs.mapsView3d) {
@@ -2969,6 +2989,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     }
 
     private inner class MapJsBridge {
+        @JavascriptInterface
+        fun onJsSearchSuggestions(requestId: Int, payload: String) {
+            if (payload.length <= 65_536) jsSuggestionRequests.remove(requestId)?.complete(payload)
+        }
+
         @JavascriptInterface
         fun onMapReady() {
             host.runOnUiThread {
@@ -6689,12 +6714,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         return out
     }
 
-    private fun suggestCacheKey(query: String, origin: GeoPoint?): String {
-        val q = query.trim().lowercase(Locale.US)
-        val o = origin?.let { String.format(Locale.US, "%.2f,%.2f", it.latitude, it.longitude) }.orEmpty()
-        return "$q|$o"
-    }
-
     private fun offlinePlaces(query:String,origin:GeoPoint?,category:HelpPlace?=null):List<SearchSuggestion> =
         com.mayureshraval.accessnav.nav.RegionPlaces.search(localMaps.regions.map { it.dir },query,category)
             .map { place ->
@@ -6706,7 +6725,6 @@ class MapsScreen(host: MainActivity) : Screen(host) {
     private fun querySuggestions(
         query: String,
         origin: GeoPoint?,
-        onPartial: ((List<SearchSuggestion>) -> Unit)? = null,
     ): List<SearchSuggestion> {
         if (offlineMode) return (quickLocationSuggestions()+favoriteSearchSuggestions()).filter { it.title.contains(query,true) } + offlinePlaces(query,origin)
         val effOrigin = origin ?: run {
@@ -6727,8 +6745,8 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             NearbySearchLogic.RankedItem(s.title, s.subtitle, s.point?.latitude, s.point?.longitude, s.distanceMeters, s)
         }
 
-        // Run Google Places + 0-API Overpass in parallel, and stream Places results to UI immediately without blocking on Overpass/Nominatim.
-        val k = apiKey
+        // Explicit search: Google Places and 0-API Overpass can complete in parallel.
+        val k = if (prefs.isMapsManualLimitReached() || prefs.allMapsKeysExhaustedToday()) "" else apiKey
         val places = java.util.concurrent.atomic.AtomicReference<List<SearchSuggestion>>(emptyList())
         val osm = java.util.concurrent.atomic.AtomicReference<List<SearchSuggestion>>(emptyList())
         val placesThread = if (k.isNotEmpty()) {
@@ -6749,18 +6767,11 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             null
         }
 
-        placesThread?.let { runCatching { it.join(2_200L) } }
+        // Explicit searches wait for the bounded HTTP operations instead of silently
+        // losing a Google response which was slower than the old 2.2 second join.
+        placesThread?.let { runCatching { it.join() } }
         val initialPlaces = places.get()
-        if ((initialPlaces.isNotEmpty() || localLandmark.isNotEmpty()) && onPartial != null) {
-            val fast = NearbySearchLogic.mergeAndSortClosestFirst(
-                (localLandmark + initialPlaces).map(toRanked),
-                emptyList(),
-                query = query,
-            ).map { it.payload }
-            onPartial.invoke((prefix + localLandmark + fast.filterNot { it in localLandmark }).take(6))
-        }
-
-        osmThread?.let { runCatching { it.join(if (initialPlaces.isNotEmpty()) 700L else 1_800L) } }
+        osmThread?.let { runCatching { it.join(if (initialPlaces.isNotEmpty()) 700L else 3_500L) } }
 
         var merged = NearbySearchLogic.mergeAndSortClosestFirst(
             (localLandmark + places.get()).map(toRanked),
@@ -6768,7 +6779,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             query = query,
         ).map { it.payload }
 
-        if (onPartial == null && merged.none { NearbySearchLogic.isExactName(query, it.title) }) {
+        if (merged.isEmpty() && k.isNotBlank()) {
+            merged = fetchJsSearchSuggestions(query, effOrigin) { true }
+        }
+        if (merged.none { NearbySearchLogic.isExactName(query, it.title) }) {
             // Named destinations can sit outside the nearby providers' search area.
             val nomItems = fetchNominatimSuggestions(query, effOrigin, radiusKm = 50.0, bounded = false)
             merged = NearbySearchLogic.mergeAndSortClosestFirst(
@@ -6784,6 +6798,76 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             ).map { it.payload }
         }
         return (prefix + localLandmark + merged.filterNot { it in localLandmark }).take(6)
+    }
+
+    /** Live type-ahead is a separate, autocomplete-first flow; do not wait for text
+     * search/Overpass before asking Google for predictions, nor discard late results. */
+    private fun queryLiveSuggestions(query: String, origin: GeoPoint?, offline: Boolean, current: () -> Boolean): List<SearchSuggestion> {
+        val saved = (quickLocationSuggestions() + favoriteSearchSuggestions() + recentSearchSuggestions())
+            .filter { it.title.contains(query, true) || (!it.isYourLocationAction && it.subtitle.contains(query, true)) }
+        if (offline) return (saved + offlinePlaces(query, origin)).distinctBy { it.placeId ?: "${it.title}|${it.subtitle}|${it.point}" }.take(6)
+        val k = if (prefs.isMapsManualLimitReached() || prefs.allMapsKeysExhaustedToday()) "" else apiKey
+        // Keep the existing explicit named landmark fallback for live search.
+        if (NearbySearchLogic.isExactName(query, "Morbe Dam")) {
+            val point = GeoPoint(18.9108577, 73.2621651)
+            return listOf(SearchSuggestion("Morbe Dam", "Chowk, Raigad · OpenStreetMap", null, point,
+                origin?.let { distanceMeters(it, point).toInt() })) + saved
+        }
+        val results = LiveDestinationSearch.firstAvailable(current,
+            { if (k.isBlank()) emptyList() else fetchPlacesAutocomplete(query, origin, k) },
+            { if (k.isBlank()) emptyList() else fetchJsSearchSuggestions(query, origin, current) },
+            { if (k.isBlank() || origin == null) emptyList() else fetchPlacesTextSearch(query, origin, k, radiusMeters = 50_000.0, preferRelevance = true) },
+            { fetchGeocoderSuggestions(query, origin) },
+            { if (origin == null || query.length < 3) emptyList() else fetchOverpassNearbyPois(query, origin) },
+        )
+        if (!current()) return emptyList()
+        // Google's prediction order is relevance-ranked, and distinct same-name
+        // branches must not be collapsed merely because they don't have coordinates yet.
+        return (results + saved).distinctBy { it.placeId ?: "${it.title}|${it.subtitle}|${it.point}" }.take(6)
+    }
+
+    private fun showSuggestionStatus(card: LinearLayout, message: String, minimal: Boolean) {
+        card.removeAllViews()
+        card.addView(ui.text(message, 12f, Palette.MUTED).apply {
+            setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12))
+        })
+        card.visibility = View.VISIBLE
+        if (!minimal) syncBottomChrome()
+    }
+
+    /** The on-screen Google Maps JavaScript key may permit Places (New) while REST
+     * is restricted. Use its supported Places text-search method as a fallback,
+     * returning coordinates so selecting a result doesn't require REST details. */
+    private fun fetchJsSearchSuggestions(query: String, origin: GeoPoint?, current: () -> Boolean): List<SearchSuggestion> {
+        if (!current() || host.isDestroyed) return emptyList()
+        val id = jsSuggestionId.incrementAndGet()
+        val answer = java.util.concurrent.CompletableFuture<String>()
+        jsSuggestionRequests[id] = answer
+        host.runOnUiThread {
+            if (!current() || host.isDestroyed || !screenVisible || offlineMode || mapLibreOn || !mapReady || webView == null) {
+                jsSuggestionRequests.remove(id)?.complete("[]")
+            } else {
+                val loc = origin?.let { "{lat:${it.latitude},lng:${it.longitude}}" } ?: "null"
+                jsEval("if(window.fetchJsSearchSuggestions) window.fetchJsSearchSuggestions($id,${JSONObject.quote(query)},$loc); else AccessBridge.onJsSearchSuggestions($id,'[]');")
+            }
+        }
+        return try {
+            val arr = JSONArray(answer.get(5L, java.util.concurrent.TimeUnit.SECONDS))
+            (0 until arr.length()).mapNotNull { i ->
+                val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                val title = obj.optString("title").trim()
+                val lat = obj.optDouble("lat", Double.NaN)
+                val lng = obj.optDouble("lng", Double.NaN)
+                if (title.isBlank() || lat !in -90.0..90.0 || lng !in -180.0..180.0) return@mapNotNull null
+                val point = GeoPoint(lat, lng)
+                SearchSuggestion(title, obj.optString("subtitle"), obj.optString("id").takeIf { it.isNotBlank() },
+                    point, origin?.let { distanceMeters(it, point).toInt() })
+            }
+        } catch (_: Exception) {
+            emptyList()
+        } finally {
+            jsSuggestionRequests.remove(id)
+        }
     }
 
     private fun routeToHelp(item: SearchSuggestion, onUse: () -> Unit = {}) {
@@ -7114,59 +7198,31 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun scheduleMinimalSuggestions(query: String) {
         minSuggestRunnable?.let { uiHandler.removeCallbacks(it) }
-        if (query.isEmpty()) {
-            if (minSearchInput.hasFocus()) {
-                renderMinimalSuggestions(quickLocationSuggestions())
-            } else {
-                hideMinimalSuggestions()
-            }
-            return
-        }
-        if (query.length < 2) {
-            renderMinimalSuggestions(quickLocationSuggestions())
-            return
-        }
-        if (currentPos == null) seedInitialLocation()
-        val origin = rawGpsPos ?: currentPos
-        val cKey = suggestCacheKey(query, origin)
-        val cached = synchronized(suggestCache) { suggestCache[cKey] }
-        if (cached != null) {
-            renderMinimalSuggestions(cached)
-            return
-        }
-        val r = Runnable { fetchMinimalSuggestions(query) }
-        minSuggestRunnable = r
-        uiHandler.postDelayed(r, 110L)
-    }
-
-    private fun fetchMinimalSuggestions(query: String) {
         val gen = ++minSuggestGen
-        if (currentPos == null) seedInitialLocation()
-        val origin = rawGpsPos ?: currentPos
-        val cKey = suggestCacheKey(query, origin)
-        synchronized(suggestCache) { suggestCache[cKey] }?.let { cached ->
-            renderMinimalSuggestions(cached)
+        if (query.length < 2) {
+            if (minSearchInput.hasFocus()) renderMinimalSuggestions(quickLocationSuggestions())
+            else hideMinimalSuggestions()
             return
         }
-        Thread {
-            val items = querySuggestions(query, origin) { partial ->
-                if (partial.isNotEmpty()) {
-                    host.runOnUiThread {
-                        if (gen == minSuggestGen) renderMinimalSuggestions(partial)
-                    }
+        if (currentPos == null) seedInitialLocation()
+        val origin = rawGpsPos ?: currentPos
+        val offline = !OfflineRouteCache.isNetworkAvailable(host)
+        showSuggestionStatus(minSuggestionsCard, "Searching places…", minimal = true)
+        val current = { gen == minSuggestGen }
+        minSuggestRunnable = Runnable {
+            suggestionExecutor.execute {
+                if (!current()) return@execute
+                val items = queryLiveSuggestions(query, origin, offline, current)
+                host.runOnUiThread {
+                    if (!LiveDestinationSearch.accepts(gen, minSuggestGen, query, minSearchInput.text.toString(),
+                            screenVisible && mode == Mode.MINIMAL && !host.isDestroyed,
+                            !isRouteLocked() || searchEditingWhileLocked)) return@runOnUiThread
+                    if (items.isEmpty()) showSuggestionStatus(minSuggestionsCard,
+                        if (offline) "No saved places found." else "No suggestions. Tap Go to search the full name.", minimal = true)
+                    else renderMinimalSuggestions(items)
                 }
             }
-            if (items.isNotEmpty()) {
-                synchronized(suggestCache) {
-                    if (suggestCache.size > 24) suggestCache.keys.firstOrNull()?.let { suggestCache.remove(it) }
-                    suggestCache[cKey] = items
-                }
-            }
-            host.runOnUiThread {
-                if (gen != minSuggestGen) return@runOnUiThread
-                renderMinimalSuggestions(items)
-            }
-        }.start()
+        }.also { uiHandler.postDelayed(it, LiveDestinationSearch.DEBOUNCE_MS) }
     }
 
     private fun renderMinimalSuggestions(items: List<SearchSuggestion>) {
@@ -7504,79 +7560,35 @@ class MapsScreen(host: MainActivity) : Screen(host) {
 
     private fun scheduleSuggestions(query: String) {
         suggestRunnable?.let { uiHandler.removeCallbacks(it) }
-        if (offlineMode) {
-            val revision=++suggestGen
-            if (query.length<2) renderSuggestions(quickLocationSuggestions()) else {
-                val origin=currentPos
-                val saved=favoriteSearchSuggestions().filter { it.title.contains(query,true) }
-                suggestRunnable=Runnable {
-                    kotlin.concurrent.thread {
-                        val hits=offlinePlaces(query,origin)
-                        host.runOnUiThread {
-                            if (revision==suggestGen && offlineMode && !navActive) renderSuggestions(saved+hits)
-                        }
-                    }
-                }.also { uiHandler.postDelayed(it,180) }
-            }
-            return
-        }
+        val gen = ++suggestGen
         if (navActive) {
             hideSuggestions()
             return
         }
-        if (query.isEmpty()) {
-            if (searchInput.hasFocus()) {
-                renderSuggestions(quickLocationSuggestions())
-            } else {
-                hideSuggestions()
-            }
-            return
-        }
         if (query.length < 2) {
-            renderSuggestions(quickLocationSuggestions())
+            if (searchInput.hasFocus()) renderSuggestions(quickLocationSuggestions())
+            else hideSuggestions()
             return
         }
         if (currentPos == null) seedInitialLocation()
         val origin = rawGpsPos ?: currentPos
-        val cKey = suggestCacheKey(query, origin)
-        val cached = synchronized(suggestCache) { suggestCache[cKey] }
-        if (cached != null) {
-            renderSuggestions(cached)
-            return
-        }
-        val r = Runnable { fetchSuggestions(query) }
-        suggestRunnable = r
-        uiHandler.postDelayed(r, 110L)
-    }
-
-    private fun fetchSuggestions(query: String) {
-        val gen = ++suggestGen
-        if (currentPos == null) seedInitialLocation()
-        val origin = rawGpsPos ?: currentPos
-        val cKey = suggestCacheKey(query, origin)
-        synchronized(suggestCache) { suggestCache[cKey] }?.let { cached ->
-            renderSuggestions(cached)
-            return
-        }
-        Thread {
-            val items = querySuggestions(query, origin) { partial ->
-                if (partial.isNotEmpty()) {
-                    host.runOnUiThread {
-                        if (gen == suggestGen && !navActive) renderSuggestions(partial)
-                    }
+        val offline = offlineMode || !OfflineRouteCache.isNetworkAvailable(host)
+        showSuggestionStatus(suggestionsCard, if (offline) "Searching saved places…" else "Searching places…", minimal = false)
+        val current = { gen == suggestGen }
+        suggestRunnable = Runnable {
+            suggestionExecutor.execute {
+                if (!current()) return@execute
+                val items = queryLiveSuggestions(query, origin, offline, current)
+                host.runOnUiThread {
+                    if (!LiveDestinationSearch.accepts(gen, suggestGen, query, searchInput.text.toString(),
+                            screenVisible && mode == Mode.API_3D && !host.isDestroyed && !navActive,
+                            !isRouteLocked() || searchEditingWhileLocked)) return@runOnUiThread
+                    if (items.isEmpty()) showSuggestionStatus(suggestionsCard,
+                        if (offline) "No saved places found. Download an offline region." else "No suggestions. Try a fuller name or tap Search.", minimal = false)
+                    else renderSuggestions(items)
                 }
             }
-            if (items.isNotEmpty()) {
-                synchronized(suggestCache) {
-                    if (suggestCache.size > 24) suggestCache.keys.firstOrNull()?.let { suggestCache.remove(it) }
-                    suggestCache[cKey] = items
-                }
-            }
-            host.runOnUiThread {
-                if (gen != suggestGen || navActive) return@runOnUiThread
-                renderSuggestions(items)
-            }
-        }.start()
+        }.also { uiHandler.postDelayed(it, LiveDestinationSearch.DEBOUNCE_MS) }
     }
 
     private fun renderSuggestions(items: List<SearchSuggestion>) {
@@ -7652,6 +7664,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
         }.start()
     }
 
+    /** Identify the installed package and actual signing certificate for Android-restricted Places keys. */
+    private fun HttpURLConnection.identifyPlacesClient() {
+        setRequestProperty("X-Android-Package", host.packageName)
+        placesSigningFingerprint?.let { setRequestProperty("X-Android-Cert", it) }
+    }
+
     /** Google Places text search supports name relevance for destinations and distance for nearby services. */
     private fun fetchPlacesTextSearch(query: String, origin: GeoPoint, key: String, slow: Boolean = false, radiusMeters: Double = 15_000.0, preferRelevance: Boolean = false): List<SearchSuggestion> {
         var curKey = key.trim()
@@ -7683,6 +7701,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                     setRequestProperty("X-Goog-Api-Key", curKey)
+                    identifyPlacesClient()
                     setRequestProperty("X-Goog-FieldMask", "places.id,places.displayName,places.formattedAddress,places.location,places.photos")
                 }
                 conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
@@ -7763,11 +7782,12 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                 val url = URL("https://places.googleapis.com/v1/places:autocomplete")
                 val conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
-                    connectTimeout = 2_000
-                    readTimeout = 2_200
+                    connectTimeout = 3_500
+                    readTimeout = 5_000
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                     setRequestProperty("X-Goog-Api-Key", curKey)
+                    identifyPlacesClient()
                     setRequestProperty(
                         "X-Goog-FieldMask",
                         "suggestions.placePrediction.placeId,suggestions.placePrediction.structuredFormat,suggestions.placePrediction.text,suggestions.placePrediction.distanceMeters",
@@ -7799,8 +7819,10 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     val distM = pred.optInt("distanceMeters", -1).takeIf { it > 0 }
                     out += SearchSuggestion(main, sec, pid, null, distM)
                 }
-                return out.sortedBy { it.distanceMeters ?: Int.MAX_VALUE }
-            } catch (_: Exception) {
+                // Preserve Google relevance; distance is shown separately on each row.
+                return out
+            } catch (e: Exception) {
+                AppLog.d("Maps", "Places Autocomplete error: ${e.javaClass.simpleName}")
                 return emptyList()
             }
         }
@@ -7829,6 +7851,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                     connectTimeout = 5_000
                     readTimeout = 5_000
                     setRequestProperty("X-Goog-Api-Key", curKey)
+                    identifyPlacesClient()
                     setRequestProperty("X-Goog-FieldMask", "location,displayName,formattedAddress,photos")
                 }
                 val code = conn.responseCode
@@ -11007,6 +11030,25 @@ class MapsScreen(host: MainActivity) : Screen(host) {
                       } catch (error) {
                         console.warn('Places API (New) search unavailable: ' + (error && error.message ? error.message : error));
                       }
+                    };
+
+                    window.fetchJsSearchSuggestions = async function(requestId, query, origin) {
+                      let rows = [];
+                      try {
+                        if (PlaceApi) {
+                          const request = { textQuery: query, fields: ['id', 'displayName', 'formattedAddress', 'location'],
+                            region: 'IN', maxResultCount: 5 };
+                          if (origin) request.locationBias = origin;
+                          const result = await PlaceApi.searchByText(request);
+                          rows = (result && result.places || []).filter(p => p.location && p.displayName).map(p => ({
+                            id: p.id || '', title: p.displayName, subtitle: p.formattedAddress || '',
+                            lat: p.location.lat(), lng: p.location.lng()
+                          }));
+                        }
+                      } catch (error) {
+                        console.warn('Places (New) suggestions unavailable: ' + (error && error.message ? error.message : error));
+                      }
+                      AccessBridge.onJsSearchSuggestions(requestId, JSON.stringify(rows));
                     };
 
                     AccessBridge.onMapReady();
