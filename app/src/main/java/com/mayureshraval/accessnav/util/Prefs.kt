@@ -530,6 +530,44 @@ class Prefs(context: Context) {
         get() = sp.getFloat("font_letter_spacing", 0f).coerceIn(-0.05f, 0.2f)
         set(v) = sp.edit().putFloat("font_letter_spacing", v.coerceIn(-0.05f, 0.2f)).apply()
 
+    /** Only visual settings used by Design Studio's portable pack. */
+    internal data class StudioVisualSettings(
+        val theme: Int, val visualTheme: Int, val accent: String,
+        val intensity: Int, val decorations: Boolean,
+        val themeImage: String?, val themeColors: String?, val lightText: Boolean,
+        val background: Int, val secondary: Int, val highlight: Int,
+        val fontStyle: String, val fontPath: String?, val fontSize: Float,
+        val fontOpacity: Float, val fontSpacing: Float, val fontLetterSpacing: Float,
+        val appIconColor: String,
+    )
+
+    internal fun studioVisualSettings() = StudioVisualSettings(
+        theme, visualTheme, accent, themeIntensity, themeDecorations,
+        customThemeImage, customThemeColors, customThemeLightText,
+        customThemeBackground, customThemeSecondary, customThemeHighlight,
+        fontStyle, customFontPath, fontSizeScale, fontOpacity, fontLineSpacing, fontLetterSpacing,
+        appIconColor,
+    )
+
+    /** Single commit; never consumes arbitrary keys supplied by an imported JSON object. */
+    internal fun applyStudioVisualSettings(s: StudioVisualSettings): Boolean =
+        sp.edit()
+            .putInt(K_THEME, s.theme).putInt("visual_theme", s.visualTheme).putString(K_ACCENT, s.accent)
+            .putInt("theme_decoration_intensity", s.intensity.coerceIn(0, 2))
+            .putBoolean("theme_decorative_backgrounds", s.decorations)
+            .putString("custom_theme_image", s.themeImage).putString("custom_theme_colors", s.themeColors)
+            .putBoolean("custom_theme_light_text", s.lightText)
+            .putInt("custom_theme_background", s.background)
+            .putInt("custom_theme_secondary", s.secondary)
+            .putInt("custom_theme_highlight", s.highlight)
+            .putString("font_style", s.fontStyle).putString("custom_font_path", s.fontPath)
+            .putFloat("font_size_scale", s.fontSize.coerceIn(0.75f, 1.5f))
+            .putFloat("font_opacity", s.fontOpacity.coerceIn(0.35f, 1f))
+            .putFloat("font_line_spacing", s.fontSpacing.coerceIn(0.9f, 1.6f))
+            .putFloat("font_letter_spacing", s.fontLetterSpacing.coerceIn(-0.05f, 0.2f))
+            .putString("app_icon_color", s.appIconColor)
+            .commit()
+
     /** Look for a new release when the app starts. */
     var checkUpdatesOnLaunch: Boolean
         get() = sp.getBoolean(K_UPDATE_AUTO, true)
