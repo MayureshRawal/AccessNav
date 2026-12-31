@@ -175,6 +175,16 @@ object DesignStudio {
     private val undoStack = ArrayDeque<String>()
     private val redoStack = ArrayDeque<String>()
     private var activeInspectorFlush: (() -> Unit)? = null
+    private var activeBarCancel: (() -> Unit)? = null
+
+    internal fun cancelBarDraft() {
+        val cancel = activeBarCancel
+        activeBarCancel = null
+        if (cancel != null) {
+            flushActiveInspector()
+            cancel()
+        }
+    }
     private var styleClipboard: ElementStyle? = null
     private val liveViewsByTab = mutableMapOf<String, MutableMap<String, java.lang.ref.WeakReference<View>>>()
     private val warnedLegacyTabs = mutableSetOf<String>()
@@ -248,6 +258,31 @@ object DesignStudio {
             }
         }
     }
+
+    private data class DraftState(
+        val styles: String, val undo: List<String>, val redo: List<String>, val clipboard: ElementStyle?,
+    )
+
+    private fun beginDraft(ctx: Context) = StudioDraftCheckpoint(
+        DraftState(captureState(ctx), undoStack.toList(), redoStack.toList(), styleClipboard?.copy())
+    )
+
+    private fun restoreDraft(ctx: Context, state: DraftState) {
+        restoreState(ctx, state.styles)
+        undoStack.clear(); undoStack.addAll(state.undo)
+        redoStack.clear(); redoStack.addAll(state.redo)
+        styleClipboard = state.clipboard?.copy()
+    }
+
+    private fun draftFooter(ui: Ui, cancel: () -> Unit, apply: () -> Unit): View =
+        ui.hstack(8,
+            ui.button("Cancel", Ui.Btn.SECONDARY, 44, cancel),
+            ui.button("Apply", Ui.Btn.PRIMARY, 44, apply),
+            weighted = true,
+        ).apply {
+            background = ui.rounded(Palette.SHEET, 0, Palette.BORDER)
+            setPadding(ui.dp(12), ui.dp(5), ui.dp(12), ui.dp(8))
+        }
 
     /** Records a snapshot before mutating any style (capped at 100 steps). */
     fun pushHistory(ctx: Context) {
@@ -1447,6 +1482,7 @@ object DesignStudio {
 
     /** Half-screen live Element Inspector that keeps the selected element visible in the upper half. */
     fun showElementInspectorSheet(host: MainActivity, tabKey: String, path: String, target: View) {
+        if (host.tabBarEditActive && tabKey != "_TABBAR_") { host.toast("Apply or cancel Bottom Bar Studio first"); return }
         if (!canEditNow()) { host.toast("Park before editing the design"); return }
         val policy = StudioNodes.policy(target)
         if (StudioNodes.key(target) != path || policy == StudioIdentity.Policy.PROTECTED) {
@@ -1457,8 +1493,11 @@ object DesignStudio {
         val density = host.resources.displayMetrics.density
         val screenH = host.resources.displayMetrics.heightPixels
         val sheetH = (screenH * 0.46f).toInt()
-        val s = elementStyles(host, tabKey)[path]?.copy() ?: ElementStyle()
+        var s = elementStyles(host, tabKey)[path]?.copy() ?: ElementStyle()
+        val checkpoint = beginDraft(host)
         var dialog: android.app.Dialog? = null
+        var previewChanged = false
+        var resetPending = false
 
         // Highlight target element clearly while inspecting
         val origFg = target.foreground
@@ -1494,12 +1533,15 @@ object DesignStudio {
             statusLine?.text = "Node: $tabKey · $path$lk$gp  (Undo: $undoCount · Redo: $redoCount)"
         }
         fun liveApply() {
+            if (!checkpoint.isOpen) return
             if (!canEditNow()) { host.toast("Park before editing the design"); return }
             if (!pushedThisSession) {
                 pushHistory(host)
                 pushedThisSession = true
             }
             dirty = true
+            previewChanged = true
+            resetPending = false
             saveElementStyle(host, tabKey, path, s, recordHistory = false)
             updateUndoStatus()
             applySingleElementStyle(target, s, density)
@@ -1516,14 +1558,41 @@ object DesignStudio {
             }
         }
 
+        fun closeEditor(apply: Boolean, rebuild: Boolean = true) {
+            if (!checkpoint.isOpen) return
+            if (apply) checkpoint.apply() else checkpoint.cancel { restoreDraft(host, it) }
+            activeInspectorFlush = null
+            target.foreground = origFg
+            if (scrollChild != null) {
+                scrollChild.setPadding(scrollChild.paddingLeft, scrollChild.paddingTop, scrollChild.paddingRight, origPadBottom)
+            }
+            dialog?.dismiss()
+            if (rebuild && previewChanged && !host.isFinishing && !host.isDestroyed) {
+                if (host.tabBarEditActive && tabKey == "_TABBAR_") host.refreshTabBarLive()
+                else host.reapplyStudioUi()
+            }
+            if (rebuild && previewChanged) host.toast(if (apply) "Changes applied" else "Changes cancelled")
+        }
+
+        fun switchEditor(action: () -> Unit) {
+            if (resetPending) { host.toast("Apply or Cancel the staged reset first"); return }
+            if (previewChanged) {
+                android.app.AlertDialog.Builder(host)
+                    .setTitle("Apply current changes?")
+                    .setMessage("Apply this element before opening another editor, or stay here and use Cancel to discard.")
+                    .setNegativeButton("Stay", null)
+                    .setPositiveButton("Apply and open") { _, _ -> closeEditor(true, rebuild = false); action() }
+                    .show()
+            } else { closeEditor(true, rebuild = false); action() }
+        }
+
         val parentView = target.parent as? View
         val parentPath = parentView?.let { StudioNodes.key(it) }.orEmpty()
 
         val navRow = LinearLayout(ui.ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         if (parentPath.isNotEmpty() && parentView != null && StudioNodes.policy(parentView) != StudioIdentity.Policy.PROTECTED) {
             navRow.addView(ui.button("↑ Parent", Ui.Btn.SECONDARY, 32) {
-                dialog?.dismiss()
-                showElementInspectorSheet(host, tabKey, parentPath, parentView)
+                switchEditor { showElementInspectorSheet(host, tabKey, parentPath, parentView) }
             }.apply { setPadding(ui.dp(10), 0, ui.dp(10), 0) },
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(32)).apply { marginEnd = ui.dp(6) })
         }
@@ -1535,8 +1604,7 @@ object DesignStudio {
                 val childKey = StudioNodes.key(child) ?: continue
                 if (StudioNodes.policy(child) == StudioIdentity.Policy.PROTECTED) continue
                 childRow.addView(ui.button("Child $i", Ui.Btn.SECONDARY, 30) {
-                    dialog?.dismiss()
-                    showElementInspectorSheet(host, tabKey, childKey, child)
+                    switchEditor { showElementInspectorSheet(host, tabKey, childKey, child) }
                 }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
                     LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(30)).apply { marginEnd = ui.dp(4) })
             }
@@ -1606,8 +1674,7 @@ object DesignStudio {
                 host.toast("Style pasted")
             },
             ui.button("Layers", Ui.Btn.SECONDARY, 32) {
-                dialog?.dismiss()
-                showLayersSheet(host, tabKey)
+                switchEditor { showLayersSheet(host, tabKey) }
             },
             weighted = true,
         )
@@ -1667,6 +1734,8 @@ object DesignStudio {
                     s.shadowSpread = restored.shadowSpread; s.shadowColor = restored.shadowColor; s.gradient = restored.gradient
                     s.textSizeSp = restored.textSizeSp; s.textBold = restored.textBold; s.textUppercase = restored.textUppercase
                     s.textEffect = restored.textEffect; s.hidden = restored.hidden; s.locked = restored.locked; s.groupName = restored.groupName
+                    previewChanged = true
+                    resetPending = false
                     dirty = false; pushedThisSession = false
                     applySingleElementStyle(target, s, density)
                     if (tabKey == "_TABBAR_") host.refreshTabBarLive()
@@ -1689,23 +1758,21 @@ object DesignStudio {
                     s.shadowSpread = restored.shadowSpread; s.shadowColor = restored.shadowColor; s.gradient = restored.gradient
                     s.textSizeSp = restored.textSizeSp; s.textBold = restored.textBold; s.textUppercase = restored.textUppercase
                     s.textEffect = restored.textEffect; s.hidden = restored.hidden; s.locked = restored.locked; s.groupName = restored.groupName
+                    previewChanged = true
+                    resetPending = false
                     dirty = false; pushedThisSession = false
                     applySingleElementStyle(target, s, density)
                     if (tabKey == "_TABBAR_") host.refreshTabBarLive()
                     updateUndoStatus()
                     host.toast("Redid")
                 }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
-                ui.button("Save", Ui.Btn.PRIMARY, 32) {
-                    saveElementStyle(host, tabKey, path, s, recordHistory = !pushedThisSession)
-                    dirty = false
-                    dialog?.dismiss()
-                    host.toast("Saved")
-                }.apply { setPadding(ui.dp(10), 0, ui.dp(10), 0) },
                 ui.button("Reset", Ui.Btn.SECONDARY, 32) {
                     clearElementStyle(host, tabKey, path)
+                    previewChanged = true
+                    resetPending = true
+                    s = ElementStyle()
                     dirty = false
-                    dialog?.dismiss()
-                    host.reapplyStudioUi()
+                    host.toast("Reset staged. Apply to refresh or Cancel to restore.")
                 }.apply { setPadding(ui.dp(8), 0, ui.dp(8), 0) },
             ),
             statusLine,
@@ -1752,9 +1819,9 @@ object DesignStudio {
             if (s.imgReplacePath.isNotBlank()) {
                 items += ui.button("Restore Original Image", Ui.Btn.SECONDARY, 34) {
                     s.imgReplacePath = ""
-                    saveElementStyle(host, tabKey, path, s)
-                    dialog?.dismiss()
-                    host.reapplyStudioUi()
+                    liveApply()
+                    resetPending = true
+                    host.toast("Original image staged. Apply to refresh or Cancel to restore.")
                 }
             }
         }
@@ -1922,7 +1989,7 @@ object DesignStudio {
         // Build YT-Music-style collapsible HALF-SCREEN sheet (tap or slide handle bar down to minimize!)
         val d = android.app.Dialog(host)
         d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
-        val miniH = ui.dp(54)
+        val miniH = ui.dp(112)
         var collapsed = false
         val body = ui.vstack(9, *items.toTypedArray()).apply {
             setPadding(ui.dp(16), ui.dp(6), ui.dp(16), ui.dp(18))
@@ -1989,32 +2056,17 @@ object DesignStudio {
             }
             addView(handleBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(contentScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            addView(draftFooter(ui, { closeEditor(false) }, { closeEditor(true) }))
         }
         d.setContentView(sheetRoot)
-        d.setOnDismissListener {
-            activeInspectorFlush = null
-            if (dirty) {
-                saveElementStyle(host, tabKey, path, s, recordHistory = !pushedThisSession)
-                dirty = false
-            }
-            target.foreground = origFg
-            if (scrollChild != null) {
-                scrollChild.setPadding(scrollChild.paddingLeft, scrollChild.paddingTop, scrollChild.paddingRight, origPadBottom)
-            }
-        }
+        d.setOnDismissListener { closeEditor(false) }
         d.window?.apply {
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0))
             clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             setGravity(Gravity.BOTTOM)
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, sheetH)
         }
-        activeInspectorFlush = {
-            if (dirty) {
-                saveElementStyle(host, tabKey, path, s, recordHistory = !pushedThisSession)
-                dirty = false
-            }
-            d.dismiss()
-        }
+        activeInspectorFlush = { closeEditor(false) }
         d.show()
         dialog = d
     }
@@ -2167,6 +2219,7 @@ object DesignStudio {
     fun showScreenSheet(host: MainActivity, tab: MainActivity.Tab) = showScreenSheet(host, tab, null)
 
     fun showScreenSheet(host: MainActivity, tab: MainActivity.Tab, searchAnchor: String?) {
+        if (host.tabBarEditActive) { host.toast("Apply or cancel Bottom Bar Studio first"); return }
         if (!canEditNow()) { host.toast("Park before editing the design"); return }
         val ui = host.ui
         val s = screenStyle(host, tab.name)
@@ -2193,6 +2246,7 @@ object DesignStudio {
                 s.enterAnim = anims[it]
             },
             ui.hstack(8,
+                ui.button("Cancel", Ui.Btn.SECONDARY, 44) { dialog?.dismiss() },
                 ui.button("Apply", Ui.Btn.PRIMARY, 44) {
                     saveScreenStyle(host, tab.name, s)
                     dialog?.dismiss()
@@ -2272,6 +2326,7 @@ object DesignStudio {
             sliderRow(ui, "Text Shadow Blur", 0, 14, t.textShadowR) { t.textShadowR = it },
             sliderRow(ui, "Image / Icon Tile Radius", 0, 36, t.imgRadius) { t.imgRadius = it },
             ui.hstack(8,
+                ui.button("Cancel", Ui.Btn.SECONDARY, 46) { dialog?.dismiss() },
                 ui.button("Apply Live", Ui.Btn.PRIMARY, 46) {
                     saveTokens(host, t)
                     dialog?.dismiss()
@@ -2346,6 +2401,7 @@ object DesignStudio {
                 ui.text("Move any section up/down and hide what you don't want. Tip: enable Edit Mode from the top bar to drag items directly on screen.", 12f, Palette.MUTED),
                 listHost,
                 ui.hstack(8,
+                    ui.button("Cancel", Ui.Btn.SECONDARY, 46) { dialog?.dismiss() },
                     ui.button("Save Layout", Ui.Btn.PRIMARY, 46) {
                         t.homeOrder = order
                         t.homeHidden = hidden
@@ -2374,7 +2430,9 @@ object DesignStudio {
         val ui = host.ui
         val screenH = host.resources.displayMetrics.heightPixels
         val sheetH = (screenH * 0.46f).toInt()
-        val miniH = ui.dp(54)
+        val miniH = ui.dp(112)
+        cancelBarDraft()
+        val checkpoint = beginDraft(host)
         val t = tokens(host).copy()
         val order = t.tabOrder.toMutableList()
         val styles = listOf("dock", "pill", "floating", "flat")
@@ -2382,6 +2440,7 @@ object DesignStudio {
         var collapsed = false
 
         fun applyLive() {
+            if (!checkpoint.isOpen) return
             if (!pushedThisSession) {
                 pushHistory(host)
                 pushedThisSession = true
@@ -2450,9 +2509,6 @@ object DesignStudio {
                 host.refreshTabBarLive()
                 renderTabs()
             }.apply { setPadding(ui.dp(10), 0, ui.dp(10), 0) },
-            ui.button("Done", Ui.Btn.PRIMARY, 32) {
-                host.mountTabBarSheet(null, 0)
-            }.apply { setPadding(ui.dp(12), 0, ui.dp(12), 0) },
         )
 
         val body = ui.vstack(9,
@@ -2512,6 +2568,16 @@ object DesignStudio {
             }
             addView(handleBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(contentScroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+            addView(draftFooter(ui, {
+                host.mountTabBarSheet(null, 0)
+                host.toast("Bottom bar changes cancelled")
+            }, {
+                flushActiveInspector()
+                checkpoint.apply()
+                activeBarCancel = null
+                host.mountTabBarSheet(null, 0)
+                host.toast("Bottom bar changes applied")
+            }))
         }
 
         fun setCollapsed(collapse: Boolean) {
@@ -2540,6 +2606,7 @@ object DesignStudio {
             }
         }
 
+        activeBarCancel = { checkpoint.cancel { restoreDraft(host, it) } }
         host.mountTabBarSheet(sheetRoot, sheetH)
         SettingsSearchFocus.reveal(sheetRoot, searchAnchor)
     }
