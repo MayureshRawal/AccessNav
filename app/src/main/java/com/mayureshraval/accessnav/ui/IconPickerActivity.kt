@@ -31,6 +31,25 @@ import java.net.URLEncoder
  */
 class IconPickerActivity : Activity() {
 
+    private val foregroundUpdates by lazy {
+        com.mayureshraval.accessnav.update.ForegroundUpdateMonitor(
+            this, { com.mayureshraval.accessnav.BuildConfig.VERSION_NAME },
+            { com.mayureshraval.accessnav.util.Prefs(this).checkUpdatesOnLaunch },
+        )
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!com.mayureshraval.accessnav.util.SimHooks.isSim &&
+            com.mayureshraval.accessnav.util.Prefs(this).checkUpdatesOnLaunch) foregroundUpdates.start()
+    }
+
+    override fun onPause() {
+        foregroundUpdates.stop()
+        super.onPause()
+    }
+
+
     private lateinit var webView: WebView
 
     @SuppressLint("SetJavaScriptEnabled")

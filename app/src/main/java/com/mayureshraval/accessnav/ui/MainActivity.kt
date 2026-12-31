@@ -132,7 +132,6 @@ class MainActivity : Activity() {
             }
             getSystemService(android.app.NotificationManager::class.java)
                 ?.cancel(com.mayureshraval.accessnav.update.PostUpdate.NOTIFICATION)
-            if (savedInstanceState == null) checkForUpdateOnLaunch()
             openRefillFrom(intent)
             openMaintenanceFrom(intent)
             openOfflineMapFrom(intent)
@@ -492,82 +491,56 @@ class MainActivity : Activity() {
         (screens["maps"] as? MapsScreen)?.onDestroyMap()
         try { unregisterReceiver(bluetoothReceiver) } catch (_: Exception) {}
         bluetoothSheet?.dismiss()
-        Updater.removeListener(launchCheckListener)
+        stopForegroundUpdateChecks()
         super.onDestroy()
     }
 
-    private var launchCheckPending = false
-    private var launchUpdate: com.mayureshraval.accessnav.update.Release? = null
-    private var awaitingInstallPermission: com.mayureshraval.accessnav.update.Release? = null
-    private var autoDownloadedVersion: String? = null
+    // A passive banner, not an install/download prompt, on every eligible foreground screen.
+    private var updateChip: TextView? = null
+    private var updateMonitor: com.mayureshraval.accessnav.update.ForegroundUpdateMonitor? = null
+    private val updateListener: (Updater.State) -> Unit = { refreshUpdateChip() }
+    private val updateRideListener: () -> Unit = { runOnUiThread { if (resumed) refreshUpdateChip() } }
 
-    private val launchCheckListener: (Updater.State) -> Unit = { state ->
-        if (launchCheckPending) {
-            when (state) {
-                is Updater.State.Available -> {
-                    launchCheckPending = false
-                    launchUpdate = state.release
-                    autoStartLaunchUpdate()
-                }
-                is Updater.State.UpToDate, is Updater.State.Failed -> launchCheckPending = false
-                else -> Unit
-            }
+    private fun startForegroundUpdateChecks() {
+        if (!::ui.isInitialized || com.mayureshraval.accessnav.util.SimHooks.isSim) return
+        Updater.removeListener(updateListener)
+        Updater.addListener(updateListener)
+        DashService.removeStateListener(updateRideListener)
+        DashService.addStateListener(updateRideListener)
+        if (prefs.checkUpdatesOnLaunch) {
+            val monitor = updateMonitor ?: com.mayureshraval.accessnav.update.ForegroundUpdateMonitor(
+                this, { versionName() }, { prefs.checkUpdatesOnLaunch && setupComplete() },
+            ).also { updateMonitor = it }
+            monitor.start()
         }
+        refreshUpdateChip()
     }
 
-    private fun checkForUpdateOnLaunch() {
-        if (!prefs.checkUpdatesOnLaunch || com.mayureshraval.accessnav.util.SimHooks.isSim) return
-        launchCheckPending = true
-        Updater.addListener(launchCheckListener)
-        when (val state = Updater.state) {
-            is Updater.State.Available -> launchCheckListener(state)
-            is Updater.State.Downloading, is Updater.State.Installing -> launchCheckPending = false
-            else -> Updater.check(versionName())
+    private fun stopForegroundUpdateChecks() {
+        updateMonitor?.stop()
+        Updater.removeListener(updateListener)
+        DashService.removeStateListener(updateRideListener)
+    }
+
+    internal fun updateCheckPreferenceChanged() {
+        if (resumed) {
+            if (prefs.checkUpdatesOnLaunch) startForegroundUpdateChecks() else updateMonitor?.stop()
         }
+        refreshUpdateChip()
     }
 
-    private fun autoStartLaunchUpdate() {
-        val release = launchUpdate ?: return
-        if (!resumed || isFinishing || isDestroyed) return
-        launchUpdate = null
-        if (packageManager.canRequestPackageInstalls()) {
-            if (autoDownloadedVersion != release.version) {
-                autoDownloadedVersion = release.version
-                toast("Downloading update v${release.version}…")
-                beginUpdate(release)
-            } else {
-                showLaunchUpdateDialog(release)
-            }
-        } else {
-            showLaunchUpdateDialog(release)
+    private fun refreshUpdateChip() {
+        val chip = updateChip ?: return
+        val release = Updater.availableRelease
+        val moving = (DashService.liveBike?.speedKmh ?: 0) >= 5
+        val navigating = com.mayureshraval.accessnav.nav.NavRepository.current != null
+        val visible = resumed && release != null && currentTab != Tab.MAPS && !moving && !navigating &&
+            !DesignStudio.editMode && !tabBarEditActive
+        if (visible && release != null) {
+            chip.text = "Update v${release.version}"
+            chip.contentDescription = "Update available v${release.version}. Open Updates."
         }
-    }
-
-    private fun showLaunchUpdateDialog(release: com.mayureshraval.accessnav.update.Release) {
-        if (!resumed || isFinishing || isDestroyed) return
-        ThemeDialogBuilder(this, dialogTheme)
-            .setTitle("Update Required: AccessNav ${release.version}")
-            .setMessage(release.notes.take(1800).ifBlank { "A newer signed release is ready to install." })
-            .setCancelable(false)
-            .setPositiveButton("Install Now") { _, _ ->
-                if (packageManager.canRequestPackageInstalls()) beginUpdate(release)
-                else {
-                    val settings = Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        android.net.Uri.parse("package:$packageName"))
-                    awaitingInstallPermission = release
-                    try {
-                        startActivity(settings)
-                    } catch (_: android.content.ActivityNotFoundException) {
-                        awaitingInstallPermission = null
-                        openUrl(release.pageUrl)
-                    }
-                }
-            }.show()
-    }
-
-    private fun beginUpdate(release: com.mayureshraval.accessnav.update.Release) {
-        showSettingsPage(SettingsScreen.PAGE_UPDATES)
-        Updater.install(this, release)
+        chip.visibility = if (visible) View.VISIBLE else View.GONE
     }
 
     fun openUrl(url: String) {
@@ -608,11 +581,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         resumed = true
-        awaitingInstallPermission?.let {
-            awaitingInstallPermission = null
-            if (packageManager.canRequestPackageInstalls()) beginUpdate(it)
-        }
-        autoStartLaunchUpdate()
+        startForegroundUpdateChecks()
         com.mayureshraval.accessnav.nav.NavRepository.addExternalListener(externalRouteListener)
         if (!openMapsForNewGoogleRide()) current?.onShow()
         checkBluetooth()
@@ -620,6 +589,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         resumed = false
+        stopForegroundUpdateChecks()
         com.mayureshraval.accessnav.nav.NavRepository.removeExternalListener(externalRouteListener)
         current?.onHide()
         // Picks up a theme change, and anything the app changed while open.
@@ -907,6 +877,23 @@ class MainActivity : Activity() {
                 DesignStudio.showLayersSheet(this@MainActivity, key)
             }
         }
+        val availabilityChip = TextView(this).apply {
+            textSize = 11f
+            typeface = ui.selectedTypeface(Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(Palette.ON_ACCENT)
+            background = ui.rounded(Palette.ACCENT, 12, Palette.BORDER)
+            setPadding(ui.dp(8), ui.dp(4), ui.dp(8), ui.dp(4))
+            maxLines = 1
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            setOnClickListener {
+                showTab(Tab.SETTINGS)
+                showSettingsPage(SettingsScreen.PAGE_UPDATES)
+            }
+        }
+        updateChip = availabilityChip
         val studioBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -919,6 +906,7 @@ class MainActivity : Activity() {
                 addView(layersBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(26)).apply { marginEnd = ui.dp(4) })
                 addView(barBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(26)).apply { marginEnd = ui.dp(6) })
             }
+            addView(availabilityChip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(26)).apply { marginEnd = ui.dp(6) })
             addView(editToggle, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ui.dp(26)).apply { marginEnd = ui.dp(6) })
             addView(dotsBtn, LinearLayout.LayoutParams(ui.dp(30), ui.dp(26)))
         }
@@ -1118,7 +1106,7 @@ class MainActivity : Activity() {
     private fun screen(key: String, make: () -> Screen): Screen = screens.getOrPut(key, make)
 
     private fun swapTo(next: Screen) {
-        if (current === next) { next.onShow(); return }
+        if (current === next) { next.onShow(); refreshUpdateChip(); return }
         if (resumed) current?.onHide()
         ThemeDecor.setRiding(false)
         current = next
@@ -1128,7 +1116,11 @@ class MainActivity : Activity() {
         val screenScope = screens.entries.firstOrNull { it.value === next }?.key ?: next.javaClass.name
         DesignStudio.applyScreenStyle(next.view, DesignStudio.screenStyle(this, tabKey), resources.displayMetrics.density, tabKey)
         DesignStudio.attachElementInspector(this, next.view, tabKey, screenScope)
-        if (resumed) next.onShow()
+        if (resumed) {
+            next.onShow()
+            updateMonitor?.navigationChanged()
+            refreshUpdateChip()
+        }
     }
 
     fun showTab(tab: Tab, recordHistory: Boolean = true) {
@@ -1138,6 +1130,7 @@ class MainActivity : Activity() {
         }
         prevBikeSectionForHistory = bikeSection
         currentTab = tab
+        refreshUpdateChip()
         tabDock.visibility = View.VISIBLE
         padContent()
         applyBottomTabSelection(tab)

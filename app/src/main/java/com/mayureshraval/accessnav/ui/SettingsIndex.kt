@@ -94,7 +94,7 @@ object SettingsIndex {
         Entry("Restore From Backup", "Bring everything back from a zip", "Settings › Backup & Restore", page(SettingsKeys.BACKUP), "restore import new phone"),
         Entry("Back Up After Every Trip", "A fresh backup each time a ride is saved", "Settings › Backup & Restore", page(SettingsKeys.BACKUP), "auto backup automatic"),
         Entry("Check For Updates", "Look for a new version", "Settings › Updates", page(SettingsKeys.UPDATES), "update upgrade new version download install"),
-        Entry("Check On Launch", "Once a day, when the app opens", "Settings › Updates", page(SettingsKeys.UPDATES), "auto update"),
+        Entry("Automatic Update Checks", "On foreground and screen changes, periodically while open", "Settings › Updates", page(SettingsKeys.UPDATES), "auto update check on launch periodic", "Automatic Update Checks|Check On Launch"),
         // Troubleshooting
         Entry("Dash Test", "Check turn icons and text on your dash", "Settings › Troubleshooting", page(SettingsKeys.TROUBLESHOOTING), "test icons arrows display"),
         Entry("Traffic Side", "Left or right: roundabout and U-turn icons", "Settings › Troubleshooting", page(SettingsKeys.TROUBLESHOOTING), "left right hand drive roundabout uturn"),
