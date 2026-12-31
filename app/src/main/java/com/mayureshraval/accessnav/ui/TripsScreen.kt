@@ -181,7 +181,7 @@ class TripsScreen(host: MainActivity) : Screen(host) {
                 addHeaderView(ui.vstack(gap, *top), null, false)
                 val footer = ui.vstack(gap, *bottom)
                 footerView = footer
-                addFooterView(footer, null, false)
+                addFooterView(footer, null, true)
                 adapter = historyAdapter
                 setOnItemClickListener { _, _, position, _ ->
                     (currentRows.getOrNull(position - headerViewsCount) as? TripHistoryRow.Ride)?.let {
@@ -428,7 +428,7 @@ class TripsScreen(host: MainActivity) : Screen(host) {
             view.post { if (visible && view.isAttachedToWindow) focus(view, anchor) }
         } else {
             // Settings live in the one native ListView footer; the search target is a child of it.
-            history.setSelection(history.headerViewsCount + currentRows.size)
+            history.setSelectionFromTop(history.headerViewsCount + currentRows.size, 0)
             fun waitForFooter(attempt: Int) {
                 if (!visible) return
                 if (footer.isAttachedToWindow) focus(footer, anchor)
