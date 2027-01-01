@@ -1378,7 +1378,7 @@ class MapsScreen(host: MainActivity) : Screen(host) {
             ui.styleSlider(this)
             val speeds = com.mayureshraval.accessnav.trips.ReplayClock.speeds
             max = speeds.lastIndex
-            progress = speeds.indexOf(timelineSpeedFactor).coerceAtLeast(0)
+            progress = speeds.indexOfFirst { it == timelineSpeedFactor }.coerceAtLeast(0)
             contentDescription = "Playback speed, up to 200 times"
             progressTintList = android.content.res.ColorStateList.valueOf(0xFF38BDF8.toInt())
             thumbTintList = android.content.res.ColorStateList.valueOf(0xFF93C5FD.toInt())
