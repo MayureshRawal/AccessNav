@@ -1203,10 +1203,12 @@ class MainActivity : Activity() {
         points: List<com.mayureshraval.accessnav.trips.RoutePoint>,
         events: List<com.mayureshraval.accessnav.trips.ReplayEvent> = emptyList(),
         jerks: List<com.mayureshraval.accessnav.roadsense.Jerk> = emptyList(),
+        header: com.mayureshraval.accessnav.trips.ReplayHeader? = null,
+        paths: List<List<com.mayureshraval.accessnav.trips.RoutePoint>> = listOf(points),
     ) {
         showTab(Tab.MAPS)
         val maps = screen("maps") { MapsScreen(this) } as MapsScreen
-        maps.startTimelineReplay(label, points, events, jerks)
+        maps.startTimelineReplay(label, points, events, jerks, header, paths)
     }
 
     /** A titled explanation, for the ⓘ notes. */
