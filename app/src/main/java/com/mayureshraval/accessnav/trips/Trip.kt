@@ -122,7 +122,8 @@ object TripMerge {
             stopSeconds = first.stopSeconds + second.stopSeconds + gap + ((resumed - second.start) / 1000),
             legs = joinLegs(first, second),
             stopList = joinStops(first, second),
-            movedAt = first.movedAt ?: second.movedAt,
+            // Never move an older/manual ride's start to the next ride's first movement.
+            movedAt = first.movedAt,
         ).tidy()
     }
 
