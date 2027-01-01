@@ -42,6 +42,31 @@ object TripStore {
         if (i >= 0) list[i] = trip
     }
 
+    /** Reject stale geocoding results after a trip was merged or split, and retain
+     * edits made while the lookup was running. */
+    internal fun updatePlaceNames(ctx: Context, expected: Trip, start: String?, end: String?, replaceCoarse: Boolean) {
+        val changed = synchronized(lock) {
+            val list = load(ctx)
+            val index = list.indexOfFirst { it.id == expected.id }
+            if (index < 0) return@synchronized false
+            val current = list[index]
+            if (current.end != expected.end || current.distanceKm != expected.distanceKm ||
+                current.startLat != expected.startLat || current.startLng != expected.startLng ||
+                current.endLat != expected.endLat || current.endLng != expected.endLng) return@synchronized false
+            val coarse = replaceCoarse && current.startPlace != null && current.startPlace == current.endPlace
+            val next = current.copy(
+                startPlace = if (coarse || current.startPlace == null) start ?: current.startPlace else current.startPlace,
+                endPlace = if (coarse || current.endPlace == null) end ?: current.endPlace else current.endPlace,
+            )
+            if (next == current) return@synchronized false
+            val replacement = list.toMutableList().apply { this[index] = next }
+            if (!save(ctx, replacement)) return@synchronized false
+            cache = replacement
+            true
+        }
+        if (changed) main.post { listeners.forEach { it() } }
+    }
+
     /** Joins the ride [firstId] with the one after it, routes included. */
     fun mergeWithNext(ctx: Context, firstId: Long): Trip? {
         val all = all(ctx)
@@ -56,7 +81,7 @@ object TripStore {
         val merged = synchronized(lock) {
             val list = load(ctx)
             val parts = TripBulkMerge.parts(list, ids) ?: return@synchronized null
-            if (RouteRecorder.recordingId in ids) return@synchronized null
+            if (RouteRecorder.recordingId?.let { it in ids } == true) return@synchronized null
             val m = TripBulkMerge.merged(parts)
             val replacement = (list.filterNot { it.id in ids } + m).sortedByDescending { it.start }
             val success = RouteStore.joinSelected(ctx, parts.map { it.id }) {
@@ -139,14 +164,12 @@ object TripStore {
         if (ids.isEmpty()) return 0
         val count = synchronized(lock) {
             val list = load(ctx)
-            if (RouteRecorder.recordingId in ids || list.count { it.id in ids } != ids.size) return@synchronized 0
+            if (RouteRecorder.recordingId?.let { it in ids } == true || list.count { it.id in ids } != ids.size) return@synchronized 0
             val replacement = list.filterNot { it.id in ids }
             if (!save(ctx, replacement)) return@synchronized 0
             cache = replacement.toMutableList()
-            ids.forEach { id ->
-                RouteStore.delete(ctx, id)
-                removeUnmergeBackup(ctx, id)
-            }
+            ids.forEach { id -> runCatching { RouteStore.delete(ctx, id) } }
+            removeUnmergeBackups(ctx, ids)
             ids.size
         }
         if (count > 0) main.post { listeners.forEach { it() } }
@@ -210,22 +233,23 @@ object TripStore {
             val root = JSONObject(f.readText())
             val entry = root.remove(mergedId.toString()) as? JSONObject
             val previous = entry?.optJSONObject("previous")
-            previous?.keys()?.forEach { key -> root.put(key, previous.get(key)) }
+            if (previous != null) previous.keys().forEach { key -> root.put(key, previous.get(key)) }
             writeAtomically(f, root.toString())
         } catch (e: Exception) {
             AppLog.d("Trips", "Could not restore earlier merge history: $e")
         }
     }
 
-    private fun removeUnmergeBackup(ctx: Context, mergedId: Long) {
+    private fun removeUnmergeBackup(ctx: Context, mergedId: Long) = removeUnmergeBackups(ctx, setOf(mergedId))
+
+    private fun removeUnmergeBackups(ctx: Context, ids: Set<Long>) {
         try {
             val f = backupFile(ctx)
             if (!f.exists()) return
             val root = JSONObject(f.readText())
-            if (root.has(mergedId.toString())) {
-                root.remove(mergedId.toString())
-                writeAtomically(f, root.toString())
-            }
+            var changed = false
+            ids.forEach { if (root.remove(it.toString()) != null) changed = true }
+            if (changed) writeAtomically(f, root.toString())
         } catch (_: Exception) {
         }
     }
