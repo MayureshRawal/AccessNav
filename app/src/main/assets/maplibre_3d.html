@@ -531,7 +531,7 @@
         type: 'line',
         source: 'active-route',
         paint: {
-          'line-color': '#0d47a1',
+          'line-color': ['case', ['==', ['get','estimated'], true], '#6D28D9', '#0d47a1'],
           'line-width': ['interpolate', ['linear'], ['zoom'], 12, 7.5, 18, 13],
           'line-opacity': 0.94,
         },
@@ -542,7 +542,7 @@
         type: 'line',
         source: 'active-route',
         paint: {
-          'line-color': '#1a73e8',
+          'line-color': ['case', ['==', ['get','estimated'], true], '#C084FC', '#1a73e8'],
           'line-width': ['interpolate', ['linear'], ['zoom'], 12, 4.8, 18, 8.6],
           'line-opacity': 0.98,
         },
@@ -756,19 +756,27 @@
     const spans = (payload && Array.isArray(payload.spans)) ? payload.spans : [];
     const alts = (payload && Array.isArray(payload.alts)) ? payload.alts : [];
 
-    // Active route
-    if (pts.length >= 2) {
-      map.getSource('active-route').setData({
-        type: 'FeatureCollection',
-        features: [{
-          type: 'Feature',
-          properties: {},
-          geometry: { type: 'LineString', coordinates: pts.map(p => [p.lng, p.lat]) },
-        }],
-      });
-    } else {
-      map.getSource('active-route').setData({ type: 'FeatureCollection', features: [] });
+    // Historical gaps have no invented straight connector; estimated roads
+    // remain visually distinct from recorded route geometry.
+    const gapKinds = new Map(((payload && payload.replayGaps) || []).map(g => [g.i, g.kind]));
+    const activeFeatures = [];
+    let run = [], estimated = false;
+    function flushRoute() {
+      if (run.length >= 2) activeFeatures.push({type: 'Feature', properties: {estimated},
+        geometry: {type: 'LineString', coordinates: run}});
+      run = [];
     }
+    for (let i = 0; i < pts.length - 1; i++) {
+      const kind = gapKinds.get(i);
+      if (kind === 'UNKNOWN' || kind === 'BREAK') { flushRoute(); continue; }
+      const nextEstimated = kind === 'ESTIMATED';
+      if (run.length && nextEstimated !== estimated) flushRoute();
+      estimated = nextEstimated;
+      if (!run.length) run.push([pts[i].lng, pts[i].lat]);
+      run.push([pts[i+1].lng, pts[i+1].lat]);
+    }
+    flushRoute();
+    map.getSource('active-route').setData({type: 'FeatureCollection', features: activeFeatures});
 
     // Traffic spans on active route (always show jam/slow on route preview or when traffic is ON)
     const trafficFeats = [];
@@ -778,11 +786,14 @@
         const sIdx = Math.max(0, Math.min(pts.length - 1, sp.s || 0));
         const eIdx = Math.max(sIdx, Math.min(pts.length - 1, sp.e || 0));
         if (eIdx <= sIdx) continue;
-        trafficFeats.push({
-          type: 'Feature',
-          properties: { c: sp.c },
-          geometry: { type: 'LineString', coordinates: pts.slice(sIdx, eIdx + 1).map(p => [p.lng, p.lat]) },
-        });
+        let start = sIdx;
+        for (let i = sIdx; i <= eIdx; i++) {
+          if (i === eIdx || gapKinds.has(i)) {
+            if (i > start) trafficFeats.push({type: 'Feature', properties: {c: sp.c},
+              geometry: {type: 'LineString', coordinates: pts.slice(start, i + 1).map(p => [p.lng,p.lat])}});
+            start = i + 1;
+          }
+        }
       }
     }
     map.getSource('route-traffic')?.setData({ type: 'FeatureCollection', features: trafficFeats });
@@ -814,6 +825,8 @@
 
     if (payload && payload.dest && Number.isFinite(payload.dest.lat) && Number.isFinite(payload.dest.lng)) {
       window.setDest(payload.dest.lat, payload.dest.lng);
+    } else if (pts.length === 0) {
+      window.setDest(null, null);
     }
 
     if (payload && payload.fit && pts.length >= 2) {
