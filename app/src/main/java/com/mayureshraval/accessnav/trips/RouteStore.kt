@@ -69,6 +69,60 @@ object RouteStore {
         synchronized(thumbs) { thumbs.remove(firstId); thumbs.remove(secondId) }
     }
 
+    /**
+     * Stage all selected route files before altering any of them. Keep every
+     * original until the trip metadata has been saved; restore the first file
+     * if that save fails. Missing routes are valid (manually logged rides).
+     */
+    internal fun joinSelected(ctx: Context, ids: List<Long>, commit: () -> Boolean): Boolean {
+        if (ids.size < 2 || ids.distinct().size != ids.size) return false
+        val first = file(ctx, ids.first())
+        val sources = ids.map { file(ctx, it) }.filter { it.exists() }
+        if (sources.isEmpty()) return commit()
+        var staged: File? = null
+        var original: File? = null
+        var installed = false
+        var committed = false
+        try {
+            val temp = File.createTempFile("merge-", ".tmp", dir(ctx))
+            staged = temp
+            temp.outputStream().buffered().use { out ->
+                sources.forEach { source ->
+                    source.inputStream().buffered().use { it.copyTo(out) }
+                    // Older imported files may not have a final newline.
+                    out.write('\n'.code)
+                }
+            }
+            if (first.exists()) {
+                val backup = File.createTempFile("merge-original-", ".tmp", dir(ctx))
+                original = backup
+                first.copyTo(backup, overwrite = true)
+            }
+            if (!temp.renameTo(first)) return false
+            installed = true
+            committed = commit()
+            if (!committed) return false
+            ids.drop(1).forEach { id -> file(ctx, id).delete() }
+            return true
+        } catch (e: Exception) {
+            AppLog.d("Route", "Could not merge selected routes: $e")
+            return committed
+        } finally {
+            staged?.delete()
+            var keepOriginal = false
+            if (installed && !committed) {
+                val backup = original
+                if (backup == null) first.delete()
+                else if (!backup.renameTo(first)) {
+                    keepOriginal = true
+                    AppLog.d("Route", "Could not restore original route; recovery copy retained")
+                }
+            }
+            if (!keepOriginal) original?.delete()
+            synchronized(thumbs) { ids.forEach { thumbs.remove(it) } }
+        }
+    }
+
     /** Splits [mergedId]'s route file back across unmerged [pieces] by timestamp. */
     fun split(ctx: Context, mergedId: Long, pieces: List<Trip>) {
         val f = file(ctx, mergedId)
