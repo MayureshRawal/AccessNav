@@ -674,6 +674,7 @@ class MainActivity : Activity() {
     @Deprecated("Back navigates through tab and sub-screen history before exiting")
     override fun onBackPressed() {
         if (tabBarEditActive) { mountTabBarSheet(null, 0); return }
+        if (current is TripsScreen && (current as TripsScreen).clearSelectionIfOpen()) return
         if (current is MapsScreen && (current as MapsScreen).clearRouteIfOpen()) return
         if (current is TripDetailScreen) {
             showTab(Tab.TRIPS, recordHistory = false)
