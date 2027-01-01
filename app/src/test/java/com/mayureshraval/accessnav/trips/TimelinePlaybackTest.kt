@@ -18,7 +18,7 @@ class TimelinePlaybackTest {
         assertEquals(d[1], clock.frame(90_000.0).metres, .01)
         assertEquals(180_000.0, ReplayClock.advance(175_000.0, 1000.0, 200.0, clock.durationMs), .01)
         assertEquals(150_000.0, clock.elapsedAt((d[2] + d[3]) / 2), .01)
-        assertTrue(listOf(30.0,60.0,80.0,100.0,200.0).all { it in ReplayClock.speeds })
+        assertTrue(listOf(30.0,60.0,80.0,100.0,200.0).all { expected -> ReplayClock.speeds.any { it == expected } })
     }
 
     @Test fun missingGpsReconstructsAlongConnectedRoadWithoutChangingHistory() {
