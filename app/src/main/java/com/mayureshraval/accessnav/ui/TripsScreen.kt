@@ -5,6 +5,8 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
+import android.widget.CheckBox
+import android.content.res.ColorStateList
 import android.widget.Switch
 import android.widget.AbsListView
 import android.widget.BaseAdapter
@@ -28,6 +30,8 @@ import com.mayureshraval.accessnav.trips.TripFormat
 import com.mayureshraval.accessnav.trips.RouteStore
 import com.mayureshraval.accessnav.trips.TripLog
 import com.mayureshraval.accessnav.trips.TripStore
+import com.mayureshraval.accessnav.trips.TripSelection
+import com.mayureshraval.accessnav.trips.TripBulkMerge
 import com.mayureshraval.accessnav.util.Places
 import java.util.Locale
 
@@ -83,6 +87,30 @@ class TripsScreen(host: MainActivity) : Screen(host) {
     private var pendingSetting: Pair<String, (View, String) -> Unit>? = null
     private val historyAdapter = HistoryAdapter()
     private var currentRows: List<TripHistoryRow> = emptyList()
+    private var currentAllTrips: List<Trip> = emptyList()
+    private val selection = TripSelection()
+    private var selectionBusy = false
+    private val selectionCount = ui.text("", 15f, Palette.TEXT, Ui.Weight.BOLD)
+    private val selectionAll = ui.button("Select all", Ui.Btn.SECONDARY, 40) { toggleAllRides() }
+    private val selectionCancel = ui.button("Cancel", Ui.Btn.SECONDARY, 40) { clearRideSelection() }
+    private val selectionMerge = ui.button("Merge", Ui.Btn.PRIMARY, 46) { confirmMergeSelection() }
+    private val selectionDelete = ui.button("Delete", Ui.Btn.DANGER, 46) { confirmDeleteSelection() }
+    private val selectionBar = LinearLayout(ui.ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        background = ui.rounded(Palette.SURFACE, 16, Palette.BORDER)
+        setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8))
+        visibility = View.GONE
+        addView(LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(selectionCount, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(selectionAll)
+            addView(selectionCancel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = ui.dp(4) })
+        })
+        addView(ui.hstack(8, selectionMerge, selectionDelete, weighted = true), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = ui.dp(5)
+        })
+    }
     private var currentKmpl = 50.0
     private var currentFuelPrice: Double? = null
     private var current24Hour = false
@@ -148,7 +176,11 @@ class TripsScreen(host: MainActivity) : Screen(host) {
                     getTrips = { TripStore.all(app).sortedBy { it.rideStart } },
                     getPoints = { RouteStore.points(app, it) })
             },
-            ui.segmented(listOf("All", "Starred"), 0, fill = true) { starredOnly = it == 1; render() },
+            ui.segmented(listOf("All", "Starred"), 0, fill = true) {
+                if (starredOnly != (it == 1)) clearRideSelection()
+                starredOnly = it == 1
+                render()
+            },
         )
         val bottom = arrayOf(
             empty,
@@ -167,7 +199,7 @@ class TripsScreen(host: MainActivity) : Screen(host) {
                 zeroRow,
             ),
         )
-        view = if (studioLayout) host.page(*top, list, *bottom) else {
+        val historyContent = if (studioLayout) host.page(*top, list, *bottom) else {
             val gap = DesignStudio.tokens(host).let { if (it.cardEnabled) it.cardGap else 14 }
             // ListView owns the complete scroll (including controls), not a second
             // scroll nested in a ScrollView. Only a small number of ride/day views exist.
@@ -186,8 +218,13 @@ class TripsScreen(host: MainActivity) : Screen(host) {
                 adapter = historyAdapter
                 setOnItemClickListener { _, _, position, _ ->
                     (currentRows.getOrNull(position - headerViewsCount) as? TripHistoryRow.Ride)?.let {
-                        host.showTrip(it.trip.id)
+                        onRideTap(it.trip.id)
                     }
+                }
+                setOnItemLongClickListener { _, _, position, _ ->
+                    (currentRows.getOrNull(position - headerViewsCount) as? TripHistoryRow.Ride)?.let {
+                        onRideLongPress(it.trip.id)
+                    } ?: false
                 }
                 setOnScrollListener(object : AbsListView.OnScrollListener {
                     override fun onScrollStateChanged(view: AbsListView, state: Int) {
@@ -202,6 +239,132 @@ class TripsScreen(host: MainActivity) : Screen(host) {
                     }
                     override fun onScroll(view: AbsListView, first: Int, visible: Int, total: Int) = Unit
                 })
+            }
+        }
+        // Non-scrolling action bar: available even at the bottom of a long history.
+        view = LinearLayout(ui.ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(selectionBar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = ui.dp(12); marginEnd = ui.dp(12)
+            })
+            addView(historyContent, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        }
+    }
+
+    private fun visibleRideIds(): Set<Long> = currentRows.filterIsInstance<TripHistoryRow.Ride>().map { it.trip.id }.toSet()
+
+    private fun onRideTap(id: Long) {
+        if (selectionBusy) return
+        if (selection.active) {
+            selection.toggle(id)
+            refreshSelectionUi()
+        } else host.showTrip(id)
+    }
+
+    private fun onRideLongPress(id: Long): Boolean {
+        if (DesignStudio.editMode) return false
+        if (!selectionBusy) {
+            selection.toggle(id)
+            refreshSelectionUi()
+        }
+        return true
+    }
+
+    private fun toggleAllRides() {
+        if (selectionBusy) return
+        selection.toggleAll(visibleRideIds())
+        refreshSelectionUi()
+    }
+
+    private fun clearRideSelection() {
+        selection.clear()
+        refreshSelectionUi()
+    }
+
+    internal fun clearSelectionIfOpen(): Boolean {
+        if (selectionBusy) return true
+        if (!selection.active) return false
+        clearRideSelection()
+        return true
+    }
+
+    private fun refreshSelectionUi() {
+        val active = selection.active || selectionBusy
+        selectionBar.visibility = if (active) View.VISIBLE else View.GONE
+        selectionCount.text = if (selectionBusy) "Working…" else "${selection.count} selected"
+        selectionAll.text = if (selection.allSelected(visibleRideIds())) "Clear all" else "Select all"
+        selectionMerge.isEnabled = !selectionBusy && selection.count >= 2
+        selectionDelete.isEnabled = !selectionBusy && selection.active
+        selectionAll.isEnabled = !selectionBusy
+        selectionCancel.isEnabled = !selectionBusy
+        listOf(selectionMerge, selectionDelete, selectionAll, selectionCancel).forEach { it.alpha = if (it.isEnabled) 1f else .5f }
+        // Only repaint visible rows; recycled off-screen rows bind by trip ID.
+        val rows = historyView ?: list
+        for (i in 0 until rows.childCount) {
+            when (val row = rows.getChildAt(i)) {
+                is RideRow -> row.bindSelection()
+                is DayRow -> row.bindSelection()
+            }
+        }
+    }
+
+    private fun confirmMergeSelection() {
+        val ids = selection.snapshot()
+        if (selectionBusy || ids.size < 2) return
+        val parts = TripBulkMerge.parts(currentAllTrips, ids)
+        if (parts == null) {
+            ThemeDialogBuilder(host, host.dialogTheme)
+                .setTitle("Select consecutive rides")
+                .setMessage("A merged ride represents one continuous trip. Select consecutive rides in All history, without skipping or overlapping other rides. Unselected rides won't be included.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+        ThemeDialogBuilder(host, host.dialogTheme)
+            .setTitle("Merge ${ids.size} rides?")
+            .setMessage("The selected rides will be joined in chronological order. Gaps between them count as stops. Their GPS routes and trip data are kept, and you can undo the merge from the new ride.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Merge") { _, _ -> runBulkAction(ids, merge = true) }
+            .show()
+    }
+
+    private fun confirmDeleteSelection() {
+        val ids = selection.snapshot()
+        if (selectionBusy || ids.isEmpty()) return
+        val count = ids.size
+        ThemeDialogBuilder(host, host.dialogTheme)
+            .setTitle("Delete $count ${if (count == 1) "ride" else "rides"}?")
+            .setMessage("Permanently delete only the selected rides and their saved GPS routes, including any selected starred rides. This cannot be undone.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Delete") { _, _ -> runBulkAction(ids, merge = false) }
+            .show()
+    }
+
+    private fun runBulkAction(ids: Set<Long>, merge: Boolean) {
+        if (selectionBusy || ids.isEmpty()) return
+        selectionBusy = true
+        refreshSelectionUi()
+        val app = host.applicationContext
+        snapshotWorker.execute {
+            val success = runCatching {
+                if (merge) TripStore.mergeSelected(app, ids) != null
+                else TripStore.deleteSelected(app, ids) == ids.size
+            }.getOrDefault(false)
+            main.post {
+                selectionBusy = false
+                if (success) {
+                    selection.clear()
+                    deferredHistory = null
+                    invalidateThumbnails()
+                }
+                if (!host.isDestroyed) {
+                    refreshSelectionUi()
+                    if (visible) {
+                        if (success) host.toast(if (merge) "${ids.size} rides merged" else "${ids.size} rides deleted")
+                        else host.toast("Couldn't ${if (merge) "merge" else "delete"} the selected rides. Refresh and try again.")
+                        render()
+                    }
+                }
             }
         }
     }
@@ -287,6 +450,7 @@ class TripsScreen(host: MainActivity) : Screen(host) {
 
     override fun onHide() {
         visible = false
+        clearRideSelection()
         scrollingHistory = false
         deferredHistory = null
         pendingSetting = null
@@ -352,6 +516,7 @@ class TripsScreen(host: MainActivity) : Screen(host) {
 
     private fun applyHistory(data: HistorySnapshot) {
         val all = data.all
+        currentAllTrips = all
         val (km, n) = TripFormat.monthTotals(all)
         monthKm.updateText(if (km < 10) String.format(Locale.US, "%.1f", km) else km.toInt().toString())
         monthRides.updateText(n.toString())
@@ -388,6 +553,7 @@ class TripsScreen(host: MainActivity) : Screen(host) {
         val oldAnchor = currentRows.getOrNull(first - 1)?.stableId
         val sameFilter = hasRendered && currentFilter == data.starred
         currentRows = data.rows
+        selection.retain(visibleRideIds())
         currentKmpl = data.kmpl
         currentFuelPrice = data.price
         current24Hour = data.is24
@@ -413,6 +579,7 @@ class TripsScreen(host: MainActivity) : Screen(host) {
             // The editor's real (non-recycled) views are now present.
             DesignStudio.attachElementInspector(host, view, "TRIPS", "trips")
         }
+        refreshSelectionUi()
         revealPendingSetting()
     }
 
@@ -479,7 +646,10 @@ class TripsScreen(host: MainActivity) : Screen(host) {
             })
         }
 
+        fun bindSelection() { timeline.isEnabled = !selection.active && !selectionBusy }
+
         fun bind(item: TripHistoryRow.Day) {
+            bindSelection()
             if (previous == item && previousKmpl == currentKmpl && previousPrice == currentFuelPrice) return
             previous = item
             previousKmpl = currentKmpl
@@ -579,6 +749,17 @@ class TripsScreen(host: MainActivity) : Screen(host) {
         }
         private val sub = ui.text("", 12f, Palette.MUTED)
         private val star = ui.text("★", 18f, Palette.WARN)
+        private var lastSelectionLook: Boolean? = null
+        private val checkbox = CheckBox(ui.ctx).apply {
+            visibility = View.GONE
+            buttonTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(Palette.ACCENT, Palette.MUTED),
+            )
+            minHeight = ui.dp(48)
+            isFocusable = false
+            setOnClickListener { trip?.let { onRideTap(it.id) } }
+        }
         private val km = small("")
         private val duration = small("")
         private val average = small("")
@@ -596,7 +777,9 @@ class TripsScreen(host: MainActivity) : Screen(host) {
             minimumHeight = ui.dp(100)
             isClickable = true
             isFocusable = true
-            setOnClickListener { trip?.let { host.showTrip(it.id) } }
+            setOnClickListener { trip?.let { onRideTap(it.id) } }
+            setOnLongClickListener { trip?.let { onRideLongPress(it.id) } ?: false }
+            addView(checkbox, LayoutParams(ui.dp(40), ui.dp(48)).apply { marginEnd = ui.dp(2) })
             addView(thumb, LayoutParams(ui.dp(72), ui.dp(72)).apply { marginEnd = ui.dp(12) })
             val heading = LinearLayout(ui.ctx).apply {
                 orientation = HORIZONTAL
@@ -615,12 +798,31 @@ class TripsScreen(host: MainActivity) : Screen(host) {
             addView(body, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }
 
+        fun bindSelection() {
+            val t = trip ?: return
+            val active = (selection.active || selectionBusy) && !DesignStudio.editMode
+            val checked = active && selection.contains(t.id)
+            checkbox.visibility = if (active) View.VISIBLE else View.GONE
+            checkbox.isChecked = checked
+            checkbox.isEnabled = !selectionBusy
+            checkbox.contentDescription = "Select " + TripFormat.title(t)
+            if (!studioLayout && lastSelectionLook != checked) {
+                background = if (checked) ui.pressable(Palette.ACCENT_BG, 18, Palette.ACCENT)
+                    else ui.pressable(Palette.SURFACE, 18, Palette.BORDER)
+                lastSelectionLook = checked
+            }
+        }
+
         fun bind(t: Trip) {
-            if (trip == t && bound24 == current24Hour && boundEpoch == thumbnailEpoch) return
+            if (trip == t && bound24 == current24Hour && boundEpoch == thumbnailEpoch) {
+                bindSelection()
+                return
+            }
             val epochChanged = boundEpoch != thumbnailEpoch
             bound24 = current24Hour
             boundEpoch = thumbnailEpoch
             trip = t
+            bindSelection()
             val newKey = ThumbKey(t)
             val changed = key != newKey || epochChanged
             key = newKey
