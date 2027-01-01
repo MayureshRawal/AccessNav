@@ -2,6 +2,7 @@ package com.mayureshraval.accessnav.ui
 
 import android.text.format.DateFormat
 import com.mayureshraval.accessnav.trips.Route
+import com.mayureshraval.accessnav.trips.ReplayHeader
 import com.mayureshraval.accessnav.trips.RideHistoryAnalysis
 import com.mayureshraval.accessnav.trips.RouteStore
 import com.mayureshraval.accessnav.trips.Trip
@@ -46,6 +47,8 @@ internal object TodayTimeline {
                 val events = trip.jerks.filter { it.at in midnight until nextMidnight }
                 RideHistoryAnalysis.forRide(RouteStore.ridePaths(trip, routes.getValue(trip.id)), events)
             }
+            val dateText = day.format(DateTimeFormatter.ofPattern("d MMM yyyy", java.util.Locale.US))
+            val dayHeader = ReplayHeader.fromTrips(dateText, midnight, nextMidnight, trips, routes)
             host.runOnUiThread {
                 if (!dialog.isShowing || host.isFinishing || host.isDestroyed) return@runOnUiThread
                 body.removeAllViews()
@@ -103,7 +106,7 @@ internal object TodayTimeline {
                             .sortedBy { it.atMs }
                         val dayJerks = trips.flatMap { it.jerks }.sortedBy { it.at }
                         dialog.dismiss()
-                        host.playTimelineOnMap("$dayLabel · full timeline", allDayPts, dayEvents, dayJerks)
+                        host.playTimelineOnMap("$dayLabel · full timeline", allDayPts, dayEvents, dayJerks, dayHeader, ridePaths)
                     })
                 }
                 body.addView(ui.button("Export day", Ui.Btn.SECONDARY, 44) {
@@ -136,7 +139,9 @@ internal object TodayTimeline {
                             ui.button("▶ Play on Maps", Ui.Btn.PRIMARY, 42) {
                                 val rideEvents = com.mayureshraval.accessnav.trips.RideEventLog.load(app, trip.id)
                                 dialog.dismiss()
-                                host.playTimelineOnMap(TripFormat.title(trip), recorded, rideEvents, trip.jerks)
+                                host.playTimelineOnMap(TripFormat.title(trip), recorded, rideEvents, trip.jerks,
+                                    ReplayHeader.fromTrips(dateText, midnight, nextMidnight, listOf(trip), routes),
+                                    RouteStore.ridePaths(trip, recorded))
                             },
                             ui.button("Open in Google Maps", Ui.Btn.SECONDARY, 42) {
                                 TripMapExport.openDirections(host, recorded)
