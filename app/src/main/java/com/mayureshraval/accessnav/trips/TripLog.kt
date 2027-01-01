@@ -308,12 +308,7 @@ object TripLog {
                 val endPlace = fromRoute1
                     ?: trip.endLat?.let { Places.name(app, it, trip.endLng ?: return@let null) }
                 if (startPlace != null || endPlace != null) {
-                    // Keep any rename or star made in the meantime.
-                    val now = TripStore.all(app).firstOrNull { it.id == trip.id } ?: return@Thread
-                    TripStore.update(app, now.copy(
-                        startPlace = startPlace ?: now.startPlace,
-                        endPlace = endPlace ?: now.endPlace,
-                    ))
+                    TripStore.updatePlaceNames(app, trip, startPlace, endPlace, replaceCoarse = false)
                 }
             }.start()
         }
@@ -343,12 +338,7 @@ object TripLog {
                 val start = t.startPlace ?: r0 ?: t.startLat?.let { Places.name(app, it, t.startLng ?: return@let null) }
                 val end = t.endPlace ?: r1 ?: t.endLat?.let { Places.name(app, it, t.endLng ?: return@let null) }
                 if (start == t.startPlace && end == t.endPlace) continue
-                val current = TripStore.all(app).firstOrNull { it.id == t.id } ?: continue
-                val sameCoarse = current.startPlace != null && current.startPlace == current.endPlace
-                TripStore.update(app, current.copy(
-                    startPlace = if (sameCoarse || current.startPlace == null) start else current.startPlace,
-                    endPlace = if (sameCoarse || current.endPlace == null) end else current.endPlace,
-                ))
+                TripStore.updatePlaceNames(app, t, start, end, replaceCoarse = true)
                 AppLog.d("Places", "Found the place names of an older ride")
             }
         }.start()
